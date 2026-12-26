@@ -1,0 +1,530 @@
+From 93181cb988c8f3a220471c0ea691788c3113d9a4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 23:24:03 +0000
+Subject: [PATCH 14/14] feat: save an Xtream provider's whole guide, and keep a
+ channel's badges on one line
+
+---
+ packages/core/src/builtins/m3u/fetch.ts       | 14 ++-
+ packages/core/src/builtins/m3u/guide.ts       | 81 ++++++++++++++--
+ packages/core/src/builtins/xtream/addon.ts    | 66 ++++++++++++-
+ packages/core/src/builtins/xtream/api.ts      | 16 ++++
+ .../web/src/app/live-tv/_components/guide.tsx |  6 +-
+ .../web/src/features/live-tv/channel-list.tsx |  2 +-
+ .../src/features/live-tv/channel-marks.tsx    | 96 ++++++++-----------
+ packages/web/src/features/live-tv/live-tv.ts  |  3 +
+ 8 files changed, 213 insertions(+), 71 deletions(-)
+
+diff --git a/packages/core/src/builtins/m3u/fetch.ts b/packages/core/src/builtins/m3u/fetch.ts
+index 6dc731e53..14665f06e 100644
+--- a/packages/core/src/builtins/m3u/fetch.ts
++++ b/packages/core/src/builtins/m3u/fetch.ts
+@@ -27,8 +27,18 @@ const LIMITS = {
+     maxBytes: appConfig.builtins.m3u.guideMaxBytes,
+     maxBytesEnv: 'BUILTIN_M3U_GUIDE_MAX_BYTES',
+   }),
++  /** Read as it comes and never held, so only a runaway one is refused. */
++  library: () => ({
++    timeout: WHOLE_TIMEOUT_MS,
++    timeoutEnv: 'the time a whole guide may take',
++    maxBytes: 2_000_000_000,
++    maxBytesEnv: 'the size a whole guide may have',
++  }),
+ };
+ 
++/** A provider's whole guide can be large, and slow to be put together. */
++export const WHOLE_TIMEOUT_MS = 10 * 60_000;
++
+ export class TooLargeError extends Error {
+   constructor(maxBytes: number, env: string) {
+     super(`larger than ${maxBytes} bytes, past ${env}`);
+@@ -41,7 +51,8 @@ export class TooLargeError extends Error {
+  */
+ export async function* download(
+   url: string,
+-  kind: keyof typeof LIMITS
++  kind: keyof typeof LIMITS,
++  headers: Record<string, string> = {}
+ ): AsyncGenerator<Buffer> {
+   const { timeout, timeoutEnv, maxBytes, maxBytesEnv } = LIMITS[kind]();
+   const abort = new AbortController();
+@@ -53,6 +64,7 @@ export async function* download(
+       headers: {
+         'User-Agent':
+           appConfig.builtins.m3u.userAgent ?? appConfig.http.defaultUserAgent,
++        ...headers,
+       },
+     });
+     if (!res.ok) throw new Error(`answered ${res.status}`);
+diff --git a/packages/core/src/builtins/m3u/guide.ts b/packages/core/src/builtins/m3u/guide.ts
+index d073fcf7e..c150a5334 100644
+--- a/packages/core/src/builtins/m3u/guide.ts
++++ b/packages/core/src/builtins/m3u/guide.ts
+@@ -1,3 +1,5 @@
++import { promisify } from 'node:util';
++import { deflate, inflate } from 'node:zlib';
+ import { Cache } from '../../utils/cache.js';
+ import {
+   createLogger,
+@@ -16,14 +18,15 @@ import {
+   scheduleBytes,
+   unpack,
+ } from '../livetv/index.js';
+-import { TooLargeError, download, textOf } from './fetch.js';
++import { TooLargeError, WHOLE_TIMEOUT_MS, download, textOf } from './fetch.js';
+ import { MAX_NAME } from './playlist.js';
+ import { MAX_NAMES, type XmltvProgramme, readXmltv } from './xmltv.js';
+ 
+ const logger = createLogger('m3u');
+ 
+ const DAY = 86_400;
+-const STALE_SECONDS = DAY;
++/** A saved guide answers this long past its refresh, while a provider is out. */
++const STALE_SECONDS = 5 * DAY;
+ /** How long a guide that failed waits before it is tried again. */
+ const RETRY_SECONDS = 3600;
+ /** Programmes kept ahead; Stremio and Jellyfin show a week. */
+@@ -66,6 +69,8 @@ export interface Wants {
+   /** A hash of the keys and days back, telling playlists' wants apart. */
+   id: string;
+   daysBack: number;
++  /** A provider's whole guide, however long, read for this playlist alone. */
++  whole?: { headers: Record<string, string> };
+ }
+ 
+ /** What a read of a guide found; its programmes are stored apart. */
+@@ -139,6 +144,14 @@ const reread = Cache.getInstance<string, true>(
+ );
+ 
+ /** A guide's read for everyone, or a playlist's own; hashed, as URLs may hold logins. */
++/** Programmes of a whole guide held as they are; past this they are packed. */
++const HELD_PROGRAMMES = 40_000;
++/** A whole guide's programmes at most, a few weeks of a large provider's. */
++const MAX_WHOLE_PROGRAMMES = 4_000_000;
++
++const deflated = promisify<string, { level: number }, Buffer>(deflate);
++const inflated = promisify<Buffer, Buffer>(inflate);
++
+ const readKey = (url: string, wants?: Wants) =>
+   getSimpleTextHash(wants ? `${url}\n${wants.id}` : url);
+ 
+@@ -272,6 +285,31 @@ async function read(
+   let elements = 0;
+   let metaBytes = 0;
+   let capped = false;
++  /** A whole guide's programmes by channel, packed away in turn to save memory. */
++  const packedAway = new Map<string, Buffer[]>();
++  let stored = 0;
++  const packAway = async () => {
++    for (const [channel, list] of found) {
++      const parts = packedAway.get(channel) ?? [];
++      parts.push(await deflated(JSON.stringify(list), { level: 1 }));
++      packedAway.set(channel, parts);
++    }
++    found.clear();
++    stored += count;
++    count = 0;
++  };
++  async function* text() {
++    for await (const chunk of textOf(
++      wants?.whole
++        ? download(url, 'library', wants.whole.headers)
++        : download(url, 'guide'),
++      true
++    )) {
++      // Between pieces, as nothing is being read then.
++      if (wants?.whole && count >= HELD_PROGRAMMES) await packAway();
++      yield chunk;
++    }
++  }
+ 
+   /** Whether the meta has room; a read for everyone fails without. */
+   const fits = (bytes: number) => {
+@@ -287,7 +325,7 @@ async function read(
+     if (kept.size >= SHARED_CHANNELS && !wants) throw new LargeError();
+     if (fits(idBytes(id))) kept.add(id);
+   };
+-  await readXmltv(textOf(download(url, 'guide'), true), {
++  await readXmltv(text(), {
+     channel({ id, names: displayNames }) {
+       elements++;
+       const lower = id.toLowerCase();
+@@ -329,7 +367,11 @@ async function read(
+         count -= list.length - near.length;
+         found.set(channel, (list = near));
+       }
+-      if (count >= appConfig.builtins.m3u.guideMaxProgrammes) {
++      if (
++        wants?.whole
++          ? stored + count >= MAX_WHOLE_PROGRAMMES
++          : count >= appConfig.builtins.m3u.guideMaxProgrammes
++      ) {
+         if (!wants) throw new LargeError();
+         if (!capped) {
+           capped = true;
+@@ -357,8 +399,15 @@ async function read(
+   const filled: [string, string][][] = [];
+   let row: [string, string][] = [];
+   let bytes = 0;
+-  for (const [channel, list] of found) {
+-    found.delete(channel); // Freed as it goes.
++  for (const channel of new Set([...packedAway.keys(), ...found.keys()])) {
++    const list = found.get(channel) ?? [];
++    for (const part of packedAway.get(channel)?.reverse() ?? [])
++      list.unshift(
++        ...(JSON.parse((await inflated(part)).toString()) as XmltvProgramme[])
++      );
++    // Freed as it goes.
++    found.delete(channel);
++    packedAway.delete(channel);
+     const schedule = scheduleOf(list, from, to, now);
+     if (!schedule.starts.length) continue;
+     const packed = await pack(encodeSchedule(schedule));
+@@ -389,6 +438,17 @@ async function read(
+   return { key: readId, channels, names };
+ }
+ 
++/** Clears the read a new one replaces, once pages still using it are done. */
++function dropRows(old: GuideMeta): void {
++  const last = Math.max(-1, ...old.channels.values());
++  setTimeout(() => {
++    void (async () => {
++      for (let row = 0; row <= last; row++)
++        await rows.delete(`${old.key}\n${row}`);
++    })().catch(() => undefined);
++  }, 60_000).unref();
++}
++
+ const pending = new Map<string, Promise<GuideMeta>>();
+ 
+ /**
+@@ -422,9 +482,14 @@ function load(
+         }
+       },
+       // Covers the download, then storing its schedules.
+-      appConfig.builtins.m3u.guideTimeout + 60_000
++      (wants?.whole ? WHOLE_TIMEOUT_MS : appConfig.builtins.m3u.guideTimeout) +
++        60_000
+     )
+   )
++    .then((fresh) => {
++      if (old && !fresh.failed && old.key !== fresh.key) dropRows(old);
++      return fresh;
++    })
+     .catch(async (err) => {
+       // Left unmarked, for the next request to queue again.
+       if (err instanceof BusyError) throw err;
+@@ -483,7 +548,7 @@ async function current(
+  * is too large for one or the playlist's catch-up goes back further.
+  */
+ export async function guideOf(url: string, wants: Wants): Promise<GuideMeta> {
+-  if (wants.daysBack <= SHARED_BACK_DAYS) {
++  if (!wants.whole && wants.daysBack <= SHARED_BACK_DAYS) {
+     const shared = await current(url, wants.id);
+     if (!shared.large) return shared;
+   }
+diff --git a/packages/core/src/builtins/xtream/addon.ts b/packages/core/src/builtins/xtream/addon.ts
+index a922791ec..0cdefebd5 100644
+--- a/packages/core/src/builtins/xtream/addon.ts
++++ b/packages/core/src/builtins/xtream/addon.ts
+@@ -14,6 +14,7 @@ import {
+   nameOf,
+   searchLineup,
+ } from './lineup.js';
++import { type GuideMeta, guideOf, schedulesIn } from '../m3u/guide.js';
+ import { cachedTable, soonOf, tableOf } from './guide.js';
+ import {
+   EMPTY,
+@@ -34,6 +35,8 @@ const CATALOG_ID = 'xtream';
+ const PAGE_SIZE = 100;
+ const MAX_IDS = 200;
+ const DAY = 86_400;
++/** Catch-up kept in the saved guide at most. */
++const MAX_DAYS_BACK = 14;
+ /** A window starting within this is answered from what's on soon. */
+ const SOON = 6 * 3600;
+ /** How long a table near now may take before what's on soon is asked for too. */
+@@ -55,6 +58,10 @@ export class XtreamAddon {
+       groupsOf(this.client),
+       longestCatchupOf(this.client),
+     ]);
++    // Begun as the add-on is, so the guide is there by the time it is opened.
++    void lineupOf(this.client)
++      .then((lineup) => this.savedGuide(lineup))
++      .catch(() => undefined);
+     return {
+       id: `aiostreams.${this.prefix.slice(0, -1)}`,
+       version: '1.0.0',
+@@ -226,11 +233,68 @@ export class XtreamAddon {
+     };
+   }
+ 
++  /**
++   * The provider's whole guide, saved here and read again behind what is shown.
++   * Asked for channel by channel instead, many providers soon refuse.
++   */
++  private savedGuide(lineup: Lineup): Promise<GuideMeta> {
++    const { url, headers } = this.client.guideFile();
++    const daysBack = Math.min(
++      MAX_DAYS_BACK,
++      lineup.epgArchiveDays.reduce((most, days) => Math.max(most, days), 1)
++    );
++    return guideOf(url, {
++      keys: lineup.epgIds.map((id) => `i:${id.toLowerCase()}`),
++      // The same whichever channels come and go, so those don't blank it.
++      id: 'xtream',
++      daysBack,
++      whole: { headers },
++    });
++  }
++
++  /**
++   * The channels' programmes in a window, by guide id index: from the saved
++   * guide, or channel by channel where the provider has none to save.
++   */
++  private async schedules(
++    lineup: Lineup,
++    indexes: number[],
++    from: number,
++    to: number
++  ): Promise<Map<number, Schedule>> {
++    const epgs = [
++      ...new Set(indexes.map((i) => lineup.epgOf[i]).filter((e) => e >= 0)),
++    ];
++    if (!epgs.length) return new Map();
++    let timer: NodeJS.Timeout | undefined;
++    const saved = await Promise.race([
++      this.savedGuide(lineup).catch(() => undefined),
++      new Promise<undefined>((resolve) => {
++        timer = setTimeout(
++          () => resolve(undefined),
++          appConfig.builtins.xtream.pageWait
++        );
++      }),
++    ]);
++    clearTimeout(timer);
++    // Still on its way: the next page has it.
++    if (!saved) return new Map();
++    if (saved.failed) return this.askedFor(lineup, indexes, from, to);
++    const known = epgs.filter((e) =>
++      saved.channels.has(lineup.epgIds[e].toLowerCase())
++    );
++    const found = await schedulesIn(
++      saved,
++      known.map((e) => lineup.epgIds[e].toLowerCase())
++    );
++    return new Map(known.map((e, i) => [e, found[i]]));
++  }
++
+   /**
+    * The channels' programmes in a window, by guide id index; the past only
+    * matters with catch-up.
+    */
+-  private async schedules(
++  private async askedFor(
+     lineup: Lineup,
+     indexes: number[],
+     from: number,
+diff --git a/packages/core/src/builtins/xtream/api.ts b/packages/core/src/builtins/xtream/api.ts
+index f8703e4c0..d0fae83b1 100644
+--- a/packages/core/src/builtins/xtream/api.ts
++++ b/packages/core/src/builtins/xtream/api.ts
+@@ -231,6 +231,22 @@ export class XtreamClient {
+     return `${encodeURIComponent(this.login.username)}/${encodeURIComponent(this.login.password)}`;
+   }
+ 
++  /** Every channel's programmes in one XMLTV file, and what to ask for it with. */
++  guideFile(): { url: string; headers: Record<string, string> } {
++    const url = new URL(`${this.base}/xmltv.php`);
++    url.searchParams.set('username', this.login.username);
++    url.searchParams.set('password', this.login.password);
++    return {
++      url: url.toString(),
++      headers: {
++        'User-Agent':
++          appConfig.builtins.xtream.userAgent ??
++          appConfig.http.defaultUserAgent,
++        ...(this.authorization && { Authorization: this.authorization }),
++      },
++    };
++  }
++
+   liveUrl(streamId: number, format: string): string {
+     return `${this.base}/live/${this.path()}/${streamId}.${format}`;
+   }
+diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
+index aa67d6803..c4066eae9 100644
+--- a/packages/web/src/app/live-tv/_components/guide.tsx
++++ b/packages/web/src/app/live-tv/_components/guide.tsx
+@@ -20,7 +20,9 @@ const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
+ /** Left held this long goes back in time rather than to the groups. */
+ const HOLD_MS = 600;
+ const RULER = 32;
+-const CHANNEL_COLUMN = 304;
++/** A phone's width, where the programmes need the room more. */
++const NARROW = window.innerWidth < 700;
++const CHANNEL_COLUMN = NARROW ? 256 : 392;
+ const PX_PER_MINUTE = 5;
+ const MINUTE = 60_000;
+ const DAY = 24 * 60 * MINUTE;
+@@ -636,7 +638,7 @@ const GuideRow = React.memo(function GuideRow({
+             <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
+               {channel.Name}
+             </span>
+-            <ChannelMarks channel={channel} stacked />
++            <ChannelMarks channel={channel} brief={NARROW} />
+           </>
+         ) : (
+           <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
+diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
+index 32905fe78..88ee30fb0 100644
+--- a/packages/web/src/features/live-tv/channel-list.tsx
++++ b/packages/web/src/features/live-tv/channel-list.tsx
+@@ -376,7 +376,7 @@ const ChannelRow = React.memo(function ChannelRow({
+                 className="flex-none text-xs text-[--muted]"
+               />
+             )}
+-            <ChannelMarks channel={channel} stacked />
++            <ChannelMarks channel={channel} />
+           </p>
+           {current ? (
+             <>
+diff --git a/packages/web/src/features/live-tv/channel-marks.tsx b/packages/web/src/features/live-tv/channel-marks.tsx
+index 4cb8ecd80..776c0b786 100644
+--- a/packages/web/src/features/live-tv/channel-marks.tsx
++++ b/packages/web/src/features/live-tv/channel-marks.tsx
+@@ -46,79 +46,59 @@ export function QualityBadge({
+   );
+ }
+ 
+-/** After a channel's name: whether its programmes can be played back, its quality and its frame rate. */
++/** After a channel's name, in a line: whether its programmes can be played back, its sound, quality and frame rate. */
+ export function ChannelMarks({
+   channel,
+-  stacked = false,
++  brief = false,
+   inverted,
+   className,
+ }: {
+   channel: BaseItemDto;
+-  /** The frame rate under the quality, where a row is short on width. */
+-  stacked?: boolean;
++  /** Only its quality, where a row is short on width. */
++  brief?: boolean;
+   inverted?: boolean;
+   className?: string;
+ }) {
+-  const {
+-    quality,
+-    measured,
+-    catchup,
+-    fps,
+-    fpsMeasured,
+-    surround,
+-    surroundMeasured,
+-  } = marksOf(channel);
++  const marks = marksOf(channel);
++  const { quality, measured, fpsMeasured, surroundMeasured } = marks;
++  const { catchup, fps, surround } = brief ? ({} as StationMarks) : marks;
+   if (!quality && !catchup && !fps && !surround) return null;
+   return (
+     <span
+       data-ui="channel-marks"
+       className={cn('ms-auto flex flex-none items-center gap-1', className)}
+     >
+-      <span
+-        className={cn(
+-          'flex items-center gap-1',
+-          stacked && 'flex-col justify-center'
+-        )}
+-      >
+-        {catchup && (
+-          <span
+-            data-ui="catchup-mark"
+-            title={t`Catch-up`}
+-            aria-label={t`Catch-up`}
+-            className="flex size-4 items-center justify-center rounded-full bg-white/15 text-[0.7rem]"
+-          >
+-            <BiHistory aria-hidden />
+-          </span>
+-        )}
+-        {surround && (
+-          <QualityBadge
+-            quality="5.1"
+-            measured={surroundMeasured}
+-            inverted={inverted}
+-          />
+-        )}
+-      </span>
+-      <span
+-        className={cn(
+-          'flex gap-0.5',
+-          stacked ? 'flex-col items-stretch text-center' : 'items-center gap-1'
+-        )}
+-      >
+-        {quality && (
+-          <QualityBadge
+-            quality={quality}
+-            measured={measured}
+-            inverted={inverted}
+-          />
+-        )}
+-        {!!fps && (
+-          <QualityBadge
+-            quality={t`${fps}fps`}
+-            measured={fpsMeasured}
+-            inverted={inverted}
+-          />
+-        )}
+-      </span>
++      {catchup && (
++        <span
++          data-ui="catchup-mark"
++          title={t`Catch-up`}
++          aria-label={t`Catch-up`}
++          className="flex size-4 items-center justify-center rounded-full bg-white/15 text-[0.7rem]"
++        >
++          <BiHistory aria-hidden />
++        </span>
++      )}
++      {surround && (
++        <QualityBadge
++          quality="5.1"
++          measured={surroundMeasured}
++          inverted={inverted}
++        />
++      )}
++      {quality && (
++        <QualityBadge
++          quality={quality}
++          measured={measured}
++          inverted={inverted}
++        />
++      )}
++      {!!fps && (
++        <QualityBadge
++          quality={t`${fps}fps`}
++          measured={fpsMeasured}
++          inverted={inverted}
++        />
++      )}
+     </span>
+   );
+ }
+diff --git a/packages/web/src/features/live-tv/live-tv.ts b/packages/web/src/features/live-tv/live-tv.ts
+index bdad3a8ac..822e1b5f9 100644
+--- a/packages/web/src/features/live-tv/live-tv.ts
++++ b/packages/web/src/features/live-tv/live-tv.ts
+@@ -343,6 +343,9 @@ export function useSchedules(
+       enabled: (opts.enabled ?? true) && ids.length > 0,
+       placeholderData: keepPreviousData,
+       staleTime: 10 * 60_000,
++      // A guide being downloaded for the first time fills in as it arrives.
++      refetchInterval: (query: { state: { data?: BaseItemDtoQueryResult } }) =>
++        query.state.data && !query.state.data.Items?.length ? 30_000 : false,
+     })),
+     combine: mergeSchedules,
+   });
+-- 
+2.43.0
+

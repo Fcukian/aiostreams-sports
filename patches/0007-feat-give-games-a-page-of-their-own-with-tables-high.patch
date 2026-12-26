@@ -1,7 +1,7 @@
 From 1818ab419ee63a7de90091f79df822e3032964e2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 19:22:58 +0000
-Subject: [PATCH 07/11] feat: give games a page of their own, with tables,
+Subject: [PATCH 07/14] feat: give games a page of their own, with tables,
  highlights, alerts and sports from the guide
 
 ---

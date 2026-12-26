@@ -1,0 +1,864 @@
+From 3fe71ceee6311e3ab5beadee08139aae03388b56 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 22:07:30 +0000
+Subject: [PATCH 12/14] feat: let the viewer's device ask the sports feed where
+ it refuses the server
+
+---
+ packages/core/src/jellyfin/sports/feed.ts     |  83 ++++++++++----
+ packages/core/src/jellyfin/sports/index.ts    |   1 +
+ .../core/src/jellyfin/sports/relay.test.ts    | 102 +++++++++++++++++
+ packages/core/src/jellyfin/sports/relay.ts    |  97 ++++++++++++++++
+ packages/server/src/routes/jellyfin/sports.ts |  95 ++++++++++++++--
+ .../web/src/app/sports/_components/views.tsx  |   3 +-
+ packages/web/src/features/sports/relay.ts     | 105 ++++++++++++++++++
+ packages/web/src/features/sports/sports.ts    |  33 ++++--
+ packages/web/src/lib/jellyfin/client.ts       |   7 +-
+ 9 files changed, 489 insertions(+), 37 deletions(-)
+ create mode 100644 packages/core/src/jellyfin/sports/relay.test.ts
+ create mode 100644 packages/core/src/jellyfin/sports/relay.ts
+ create mode 100644 packages/web/src/features/sports/relay.ts
+
+diff --git a/packages/core/src/jellyfin/sports/feed.ts b/packages/core/src/jellyfin/sports/feed.ts
+index 0bd7ec9e2..a709d46ff 100644
+--- a/packages/core/src/jellyfin/sports/feed.ts
++++ b/packages/core/src/jellyfin/sports/feed.ts
+@@ -20,6 +20,15 @@ import {
+   sideOf,
+   type FeedTeam,
+ } from './parse.js';
++import {
++  answersOf,
++  AskDevice,
++  feedRefusesServer,
++  noteFeedAnswer,
++  noteFeedRefusal,
++  noteNeeds,
++  readRelayed,
++} from './relay.js';
+ import type { GameSide, SportsGame, SportsTeam } from './types.js';
+ 
+ const logger = createLogger('sports');
+@@ -52,8 +61,8 @@ const refused = new Map<string, { error: Error; until: number }>();
+ /** Said once in a while, as every open page asks again. */
+ let warned = 0;
+ 
+-async function ask(url: string, accept = 'application/json') {
+-  const res = await makeRequest(url, {
++const request = (url: string, accept = 'application/json') =>
++  makeRequest(url, {
+     timeout: TIMEOUT_MS,
+     headers: {
+       accept,
+@@ -62,14 +71,29 @@ async function ask(url: string, accept = 'application/json') {
+     // Many people can ask for one scoreboard, which isn't a loop.
+     ignoreRecursion: true,
+   });
++
++async function ask(url: string, accept: string) {
++  const res = await request(url, accept);
+   if (!res.ok) throw new Error(`The sports feed answered ${res.status}`);
+   return res;
+ }
+ 
++/** The feed's answer, by way of the viewer's device where it refuses this server. */
++async function readUrl(url: string): Promise<unknown> {
++  if (feedRefusesServer()) return readRelayed(url);
++  const res = await request(url);
++  if (res.status === 403) {
++    noteFeedRefusal();
++    return readRelayed(url);
++  }
++  if (!res.ok) throw new Error(`The sports feed answered ${res.status}`);
++  noteFeedAnswer();
++  return res.json();
++}
++
+ const feedBase = () => appConfig.jellyfin.sportsFeedUrl.replace(/\/+$/, '');
+ 
+-const read = async (path: string): Promise<unknown> =>
+-  (await ask(`${feedBase()}/${path}`)).json();
++const read = (path: string) => readUrl(`${feedBase()}/${path}`);
+ 
+ /** How long what was read holds good: until a score can move, or the next game begins. */
+ function ttlOf(list: SportsGame[], month: boolean): number {
+@@ -89,7 +113,7 @@ function ttlOf(list: SportsGame[], month: boolean): number {
+ 
+ /** A league's games of a day or a month. */
+ async function datedGames(league: string, date: string): Promise<SportsGame[]> {
+-  const key = `${league}|${date}`;
++  const key = `${answersOf()}${league}|${date}`;
+   const cached = await games.get(key);
+   if (cached) return cached;
+   const refusal = refused.get(key);
+@@ -108,6 +132,7 @@ async function datedGames(league: string, date: string): Promise<SportsGame[]> {
+         return list;
+       })
+       .catch((error: Error) => {
++        if (error instanceof AskDevice) throw error;
+         if (refused.size > 2_000) refused.clear();
+         refused.set(key, { error, until: Date.now() + REFUSED_MS });
+         throw error;
+@@ -115,7 +140,7 @@ async function datedGames(league: string, date: string): Promise<SportsGame[]> {
+       .finally(() => pending.delete(key));
+     pending.set(key, load);
+   }
+-  return load;
++  return load.catch(noteNeeds);
+ }
+ 
+ async function leagueGames(
+@@ -160,7 +185,10 @@ export async function sportsGames(
+         lists.push(
+           await leagueGames(asked, from, to).catch((error: Error) => {
+             failed.push(asked);
+-            if (Date.now() - warned > 5 * 60_000) {
++            if (
++              !(error instanceof AskDevice) &&
++              Date.now() - warned > 5 * 60_000
++            ) {
+               warned = Date.now();
+               logger.warn(
+                 { league: asked, err: error.message },
+@@ -189,9 +217,10 @@ export async function sportsGames(
+ }
+ 
+ export async function sportsTeams(league: string): Promise<SportsTeam[]> {
+-  const cached = await teams.get(league);
++  const key = `${answersOf()}${league}`;
++  const cached = await teams.get(key);
+   if (cached) return cached;
+-  const body = (await read(`${league}/teams?limit=1000`)) as {
++  const body = (await read(`${league}/teams?limit=1000`).catch(noteNeeds)) as {
+     sports?: { leagues?: { teams?: { team?: FeedTeam }[] }[] }[];
+   };
+   const sport = league.split('/')[0];
+@@ -200,7 +229,7 @@ export async function sportsTeams(league: string): Promise<SportsTeam[]> {
+     .filter((side): side is GameSide => !!side)
+     .map((side) => ({ ...side, league }))
+     .sort((a, b) => a.name.localeCompare(b.name));
+-  await teams.set(league, list, TEAMS_TTL);
++  await teams.set(key, list, TEAMS_TTL);
+   return list;
+ }
+ 
+@@ -213,10 +242,11 @@ function kept<T>(name: string, most: number) {
+   );
+   const loading = new Map<string, Promise<T | undefined>>();
+   return async (
+-    key: string,
++    name: string,
+     ttl: number,
+     load: () => Promise<T | undefined>
+   ): Promise<T | undefined> => {
++    const key = `${answersOf()}${name}`;
+     const held = await store.get(key);
+     if (held) return held.value;
+     let pending = loading.get(key);
+@@ -229,10 +259,22 @@ function kept<T>(name: string, most: number) {
+         .finally(() => loading.delete(key));
+       loading.set(key, pending);
+     }
+-    return pending;
++    return pending.catch(noteNeeds);
+   };
+ }
+ 
++/** Both, or all that either needs asked, so the device asks once. */
++async function together<A, B>(a: Promise<A>, b: Promise<B>): Promise<[A, B]> {
++  const settled = await Promise.allSettled([a, b]);
++  const errors = settled.flatMap((s) =>
++    s.status === 'rejected' ? [s.reason as Error] : []
++  );
++  const asks = errors.flatMap((e) => (e instanceof AskDevice ? e.urls : []));
++  if (asks.length) throw new AskDevice(asks);
++  if (errors.length) throw errors[0];
++  return Promise.all([a, b]);
++}
++
+ const detailsKept = kept<GameDetails>('details', 300);
+ const tablesKept = kept<SportsTable>('tables', 200);
+ const clipsKept = kept<LeagueClip[]>('clips', 100);
+@@ -250,10 +292,10 @@ export async function sportsTable(
+       /^(football\/nfl|basketball\/nba|hockey\/nhl|baseball\/mlb)$/.test(
+         league
+       );
+-    const res = await ask(
+-      `${base}/${league}/standings${divided ? '?level=3' : ''}`
++    return parseTable(
++      league,
++      await readUrl(`${base}/${league}/standings${divided ? '?level=3' : ''}`)
+     );
+-    return parseTable(league, await res.json());
+   });
+ }
+ 
+@@ -263,7 +305,10 @@ const UPLOADS = 'https://www.youtube.com/feeds/videos.xml?channel_id=';
+ export async function leagueClips(league: string): Promise<LeagueClip[]> {
+   const clips = await clipsKept(league, CLIPS_TTL, async () => {
+     const lists = await Promise.all([
+-      read(`${league}/news`).then(parseNews, () => []),
++      read(`${league}/news`).then(parseNews, (error: Error) => {
++        if (error instanceof AskDevice) throw error;
++        return [];
++      }),
+       ...(NUVIO_SPORTS.clips[league] ?? []).map(([id, name]) =>
+         ask(`${UPLOADS}${encodeURIComponent(id)}`, 'application/xml')
+           .then((res) => res.text())
+@@ -287,10 +332,10 @@ export async function gameDetails(
+     return undefined;
+   const ttl = game.state === 'in' ? LIVE_TTL * 2 : IDLE_TTL;
+   return detailsKept(`${game.id}|${game.state}`, ttl, async () => {
+-    const [body, clips] = await Promise.all([
++    const [body, clips] = await together(
+       read(`${game.league}/summary?event=${event}`),
+-      game.state === 'post' ? leagueClips(game.league) : [],
+-    ]);
++      game.state === 'post' ? leagueClips(game.league) : Promise.resolve([])
++    );
+     const details = parseDetails(game, body);
+     return {
+       ...details,
+diff --git a/packages/core/src/jellyfin/sports/index.ts b/packages/core/src/jellyfin/sports/index.ts
+index 2c2e82b76..45a60f13b 100644
+--- a/packages/core/src/jellyfin/sports/index.ts
++++ b/packages/core/src/jellyfin/sports/index.ts
+@@ -14,3 +14,4 @@ export {
+ export * from './picks.js';
+ export { NUVIO_SPORTS } from './nuvio-data.js';
+ export { plain as plainWords } from './match.js';
++export { takeRelayed, withDevice, type RelayedAnswer } from './relay.js';
+diff --git a/packages/core/src/jellyfin/sports/relay.test.ts b/packages/core/src/jellyfin/sports/relay.test.ts
+new file mode 100644
+index 000000000..f6238557c
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/relay.test.ts
+@@ -0,0 +1,102 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++let status = 403;
++const asked = vi.fn();
++vi.mock('../../utils/http/index.js', () => ({
++  makeRequest: async (url: string) => {
++    asked(url);
++    return {
++      ok: status === 200,
++      status,
++      json: async () => ({ events: [] }),
++      text: async () => '',
++    };
++  },
++}));
++
++vi.mock('../../config/index.js', () => ({
++  config: {
++    http: { defaultUserAgent: 'test' },
++    jellyfin: { sportsFeedUrl: 'https://feed.test/apis/site/v2/sports' },
++  },
++}));
++vi.mock('../../logging/logger.js', () => ({
++  createLogger: () => ({ warn: () => {} }),
++}));
++vi.mock('../../utils/cache.js', () => ({
++  Cache: {
++    getInstance: () => {
++      const held = new Map<string, unknown>();
++      return {
++        get: async (key: string) => held.get(key),
++        set: async (key: string, value: unknown) => void held.set(key, value),
++      };
++    },
++  },
++}));
++
++const FROM = Date.UTC(2026, 11, 26, 18);
++const TO = FROM + 3_600_000;
++const board = (id: string) => ({
++  events: [
++    {
++      id,
++      date: '2026-12-26T18:30Z',
++      competitions: [
++        {
++          status: { type: { state: 'pre' } },
++          competitors: ['home', 'away'].map((homeAway, i) => ({
++            homeAway,
++            team: { id: `${i}`, displayName: `Team ${i}` },
++          })),
++        },
++      ],
++    },
++  ],
++});
++
++describe('a feed that refuses the server', () => {
++  let relay: typeof import('./relay.js');
++  let feed: typeof import('./feed.js');
++  beforeEach(async () => {
++    vi.resetModules();
++    asked.mockClear();
++    status = 403;
++    relay = await import('./relay.js');
++    feed = await import('./feed.js');
++  });
++  const league = 'soccer/eng.1';
++  const games = (user: string) =>
++    relay.withDevice(user, () => feed.sportsGames([league], FROM, TO));
++
++  it("is asked by the viewer's device, whose answers are its user's alone", async () => {
++    const first = await games('a');
++    expect(first.needs).toHaveLength(1);
++    expect(first.needs[0]).toContain(`${league}/scoreboard?dates=20261226`);
++    relay.takeRelayed('a', [{ url: first.needs[0], body: board('7') }]);
++    const second = await games('a');
++    expect(second.needs).toEqual([]);
++    expect(second.value.games.map((g) => g.id)).toEqual([`${league}:7`]);
++    expect((await games('b')).needs).toEqual(first.needs);
++    // Refused once, it isn't asked again for a while.
++    expect(asked).toHaveBeenCalledTimes(1);
++  });
++  it('tells each of two who asked at once what is needed', async () => {
++    await games('a');
++    const both = await Promise.all([games('a'), games('a')]);
++    expect(both.map((r) => r.needs.length)).toEqual([1, 1]);
++  });
++  it('gives up on what the device was refused too', async () => {
++    const { needs } = await games('a');
++    relay.takeRelayed('a', [{ url: needs[0], error: '403' }]);
++    const { needs: more, value } = await games('a');
++    expect(more).toEqual([]);
++    expect(value.failed).toEqual([league]);
++  });
++  it('needs no device where the feed answers', async () => {
++    status = 200;
++    const { needs, value } = await games('a');
++    expect(needs).toEqual([]);
++    expect(value.failed).toEqual([]);
++  });
++});
+diff --git a/packages/core/src/jellyfin/sports/relay.ts b/packages/core/src/jellyfin/sports/relay.ts
+new file mode 100644
+index 000000000..a0f9018a7
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/relay.ts
+@@ -0,0 +1,97 @@
++import { AsyncLocalStorage } from 'node:async_hooks';
++
++/*
++ * A feed can turn a server away and still answer the people using it, as
++ * ESPN's does those in data centres. The viewer's own device then asks it, as a
++ * sports app would, and hands the server what it was told. Each user's answers
++ * are theirs alone, as nothing vouches for them.
++ */
++
++interface Asker {
++  user: string;
++  needs: Set<string>;
++}
++
++type Answer = { body: unknown } | { error: string };
++
++export interface RelayedAnswer {
++  url: string;
++  body?: unknown;
++  error?: string;
++}
++
++/** What the viewer's device has to ask for before this can be read. */
++export class AskDevice extends Error {
++  constructor(readonly urls: string[]) {
++    super('The sports feed refuses this server');
++  }
++}
++
++const KEPT_MS = 60_000;
++/** Long enough for all of one page's requests, and too short to go stale. */
++const USED_MS = 10_000;
++const REFUSED_MS = 60 * 60_000;
++const MOST_KEPT = 4_000;
++
++const askers = new AsyncLocalStorage<Asker>();
++const given = new Map<string, { answer: Answer; until: number }>();
++let refusedUntil = 0;
++
++export const feedRefusesServer = () => refusedUntil > Date.now();
++export const noteFeedRefusal = () => {
++  refusedUntil = Date.now() + REFUSED_MS;
++};
++export const noteFeedAnswer = () => {
++  refusedUntil = 0;
++};
++
++/** Whose answers these are: everyone's, unless devices do the asking. */
++export const answersOf = () =>
++  feedRefusesServer() ? `${askers.getStore()?.user ?? ''}|` : '';
++
++/** Runs what may need the device, and says what it is to ask for. */
++export async function withDevice<T>(
++  user: string,
++  run: () => Promise<T>
++): Promise<{ value: T; needs: string[] }> {
++  const asker: Asker = { user, needs: new Set() };
++  const value = await askers.run(asker, run);
++  return { value, needs: [...asker.needs] };
++}
++
++/** Passes on what a shared request found it needs to each who waited for it. */
++export function noteNeeds(error: unknown): never {
++  if (error instanceof AskDevice)
++    for (const url of error.urls) askers.getStore()?.needs.add(url);
++  throw error;
++}
++
++/** What the device was told, or that it has to ask. */
++export function readRelayed(url: string): unknown {
++  const asker = askers.getStore();
++  if (!asker) throw new Error('The sports feed answered 403');
++  const key = `${asker.user}|${url}`;
++  const held = given.get(key);
++  if (!held || held.until < Date.now()) throw new AskDevice([url]);
++  if ('error' in held.answer)
++    throw new Error(
++      `The sports feed refuses this server, and the viewer's device got: ${held.answer.error}`
++    );
++  held.until = Math.min(held.until, Date.now() + USED_MS);
++  return held.answer.body;
++}
++
++export function takeRelayed(user: string, answers: RelayedAnswer[]): void {
++  const now = Date.now();
++  for (const [key, { until }] of given) if (until < now) given.delete(key);
++  for (const { url, body, error } of answers) {
++    if (given.size >= MOST_KEPT) return;
++    given.set(`${user}|${url}`, {
++      answer:
++        body && typeof body === 'object'
++          ? { body }
++          : { error: (error ?? 'nothing').slice(0, 100) },
++      until: now + KEPT_MS,
++    });
++  }
++}
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+index f8e11a0c7..299acac41 100644
+--- a/packages/server/src/routes/jellyfin/sports.ts
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -1,4 +1,5 @@
+-import { Router, type Request } from 'express';
++import { gunzipSync } from 'node:zlib';
++import express, { Router, type Request, type Response } from 'express';
+ import {
+   betterPicture,
+   buildChannelItem,
+@@ -29,6 +30,9 @@ import {
+   sportsLeague,
+   sportsTeams,
+   stripInternal,
++  takeRelayed,
++  withDevice,
++  type RelayedAnswer,
+ } from '@aiostreams/core';
+ import { jf, qlist, qs, type JellyfinRequestContext } from './context.js';
+ import { decodeForRequest, stationItems } from './items.js';
+@@ -52,6 +56,46 @@ const MOST_CLIP_LEAGUES = 8;
+ const GUIDE_LEAD_MS = 3 * 3_600_000;
+ const GUIDE_TAIL_MS = 3_600_000;
+ 
++const MOST_RELAYED = 200;
++const RELAY_BYTES = 12 * 1024 * 1024;
++
++/**
++ * As `jf`, for what is read from the feed. Where that refuses the server, a
++ * device that says it can ask is told what to ask for in place of an answer.
++ */
++const fed = (
++  handler: (
++    req: Request,
++    res: Response,
++    ctx: JellyfinRequestContext
++  ) => Promise<void>
++) =>
++  jf(async (req, res, ctx) => {
++    if (qs(req, 'Relay') !== '1') return handler(req, res, ctx);
++    let answer = () => {};
++    // Held until it is known whether anything was missing from it.
++    const held = {
++      code: 200,
++      status(code: number) {
++        held.code = code;
++        return held;
++      },
++      json(body: unknown) {
++        answer = () => void res.status(held.code).json(body);
++        return held;
++      },
++    };
++    const { needs } = await withDevice(ctx.scope(), () =>
++      handler(req, held as unknown as Response, ctx).catch((error: Error) => {
++        answer = () => {
++          throw error;
++        };
++      })
++    );
++    if (needs.length) res.json({ ask: needs });
++    else answer();
++  });
++
+ const leaguesOf = (req: Request) =>
+   [...new Set(qlist(req, 'Leagues'))]
+     .filter((id) => !!sportsLeague(id))
+@@ -79,7 +123,7 @@ router.get(
+ 
+ router.get(
+   '/AIOStreams/Sports/Teams',
+-  jf(async (req, res) => {
++  fed(async (req, res) => {
+     const league = leaguesOf(req)[0];
+     if (!league) {
+       res.status(400).json({ Message: 'Name a league' });
+@@ -136,7 +180,7 @@ async function guideEvents(
+ 
+ router.get(
+   '/AIOStreams/Sports/Games',
+-  jf(async (req, res, ctx) => {
++  fed(async (req, res, ctx) => {
+     const [from, to] = windowOf(req, MAX_WINDOW_MS);
+     const [{ games, failed, logos }, guide] = await Promise.all([
+       sportsGames(leaguesOf(req), from, to),
+@@ -155,7 +199,7 @@ router.get(
+ /** Apart from the games, which show without waiting for guides. */
+ router.get(
+   '/AIOStreams/Sports/Channels',
+-  jf(async (req, res, ctx) => {
++  fed(async (req, res, ctx) => {
+     const [from, to] = windowOf(req, MAX_CHANNEL_WINDOW_MS);
+     const [{ games }, guide, picks] = await Promise.all([
+       sportsGames(leaguesOf(req), from, to),
+@@ -261,7 +305,7 @@ router.get(
+ /** One game's page: events, numbers, line-ups, form and videos. */
+ router.get(
+   '/AIOStreams/Sports/Details',
+-  jf(async (req, res) => {
++  fed(async (req, res) => {
+     const id = qs(req, 'Game') ?? '';
+     const start = Date.parse(qs(req, 'Start') ?? '');
+     const league = leaguesOf(req)[0];
+@@ -286,7 +330,7 @@ router.get(
+ 
+ router.get(
+   '/AIOStreams/Sports/Table',
+-  jf(async (req, res) => {
++  fed(async (req, res) => {
+     const league = leaguesOf(req)[0];
+     const table = league && (await sportsTable(league).catch(() => undefined));
+     if (!table) {
+@@ -299,7 +343,7 @@ router.get(
+ 
+ router.get(
+   '/AIOStreams/Sports/Clips',
+-  jf(async (req, res) => {
++  fed(async (req, res) => {
+     const lists = await Promise.all(
+       leaguesOf(req)
+         .filter((id) => !sportsLeague(id)?.guide)
+@@ -316,6 +360,43 @@ router.get(
+   })
+ );
+ 
++/** What a device was told by the feed, which it asked for the server. */
++router.post(
++  '/AIOStreams/Sports/Relay',
++  express.raw({ type: ['text/plain', 'application/gzip'], limit: RELAY_BYTES }),
++  jf((req, res, ctx) => {
++    let answers: unknown;
++    try {
++      const sent = req.body as Buffer;
++      const text = req.is('application/gzip')
++        ? gunzipSync(sent, { maxOutputLength: 2 * RELAY_BYTES })
++        : sent;
++      answers = JSON.parse(text.toString('utf8'));
++    } catch {
++      answers = undefined;
++    }
++    if (!Array.isArray(answers)) {
++      res.status(400).json({ Message: 'Not what a device was told' });
++      return;
++    }
++    const base = new URL(appConfig.jellyfin.sportsFeedUrl).origin;
++    takeRelayed(
++      ctx.scope(),
++      (answers as RelayedAnswer[])
++        .slice(0, MOST_RELAYED)
++        .filter(
++          (a) => typeof a?.url === 'string' && a.url.startsWith(`${base}/`)
++        )
++        .map(({ url, body, error }) => ({
++          url,
++          body,
++          error: typeof error === 'string' ? error : undefined,
++        }))
++    );
++    res.status(204).end();
++  })
++);
++
+ /** Leagues' own channels, as NFL Network, among the user's. */
+ router.get(
+   '/AIOStreams/Sports/Networks',
+diff --git a/packages/web/src/app/sports/_components/views.tsx b/packages/web/src/app/sports/_components/views.tsx
+index ebac28b86..a5e347ddf 100644
+--- a/packages/web/src/app/sports/_components/views.tsx
++++ b/packages/web/src/app/sports/_components/views.tsx
+@@ -22,6 +22,7 @@ import {
+   type SportsLeague,
+   type SportsTeam,
+ } from '@/features/sports/sports';
++import { askSports } from '@/features/sports/relay';
+ import { bySport } from './follow-sheet';
+ 
+ function LeagueChip({
+@@ -136,7 +137,7 @@ export function VideosView({
+   const clips = useQuery({
+     queryKey: [...useKey(), 'sports-clips', asked.join()],
+     queryFn: () =>
+-      client.get<{ clips: GameVideo[] }>('/AIOStreams/Sports/Clips', {
++      askSports<{ clips: GameVideo[] }>(client, '/AIOStreams/Sports/Clips', {
+         Leagues: asked.join(),
+       }),
+     staleTime: 10 * 60_000,
+diff --git a/packages/web/src/features/sports/relay.ts b/packages/web/src/features/sports/relay.ts
+new file mode 100644
+index 000000000..cbf9afc22
+--- /dev/null
++++ b/packages/web/src/features/sports/relay.ts
+@@ -0,0 +1,105 @@
++import type { JellyfinClient } from '@/lib/jellyfin/client';
++
++/*
++ * The sports feed can refuse the server and still answer the viewer, so where
++ * the server says what it couldn't read, this device asks for it instead.
++ */
++
++type Query = Parameters<JellyfinClient['get']>[1];
++
++/** A game's page needs its game before the page itself. */
++const MOST_ROUNDS = 4;
++const AT_ONCE = 8;
++const TIMEOUT_MS = 12_000;
++/** Sent on in parts, as whole leagues' months are large. */
++const PART_CHARS = 1_500_000;
++const PART_ANSWERS = 40;
++
++/** One asking for all of a page's requests that need the same. */
++const asking = new Map<string, Promise<void>>();
++
++/** What the feed says, as JSON for the server. */
++async function answerOf(url: string): Promise<string> {
++  try {
++    const res = await fetch(url, {
++      credentials: 'omit',
++      signal: AbortSignal.timeout(TIMEOUT_MS),
++    });
++    if (!res.ok) return JSON.stringify({ url, error: String(res.status) });
++    const body = await res.text();
++    JSON.parse(body);
++    return `{"url":${JSON.stringify(url)},"body":${body}}`;
++  } catch (error) {
++    return JSON.stringify({ url, error: String(error) });
++  }
++}
++
++async function packed(text: string): Promise<Blob> {
++  const plain = new Blob([text], { type: 'text/plain' });
++  if (typeof CompressionStream === 'undefined') return plain;
++  const zipped = plain.stream().pipeThrough(new CompressionStream('gzip'));
++  return new Blob([await new Response(zipped).arrayBuffer()], {
++    type: 'application/gzip',
++  });
++}
++
++async function fetchFor(client: JellyfinClient, urls: string[]) {
++  const left = [...urls];
++  let part: string[] = [];
++  let chars = 0;
++  const send = async () => {
++    if (!part.length) return;
++    const text = `[${part.join()}]`;
++    part = [];
++    chars = 0;
++    await client.request('POST', '/AIOStreams/Sports/Relay', {
++      blob: await packed(text),
++    });
++  };
++  await Promise.all(
++    Array.from({ length: AT_ONCE }, async () => {
++      for (let url = left.shift(); url; url = left.shift()) {
++        const answer = await answerOf(url);
++        part.push(answer);
++        chars += answer.length;
++        if (chars > PART_CHARS || part.length >= PART_ANSWERS) await send();
++      }
++    })
++  );
++  await send();
++}
++
++async function askFor(client: JellyfinClient, urls: string[]) {
++  const mine = urls.filter((url) => !asking.has(url));
++  const others = urls.flatMap((url) => asking.get(url) ?? []);
++  if (mine.length) {
++    const done = fetchFor(client, mine).finally(() => {
++      for (const url of mine) asking.delete(url);
++    });
++    for (const url of mine) asking.set(url, done);
++    others.push(done);
++  }
++  await Promise.all(others);
++}
++
++/** Reads one of the server's sports pages, asking the feed for it where it can't. */
++export async function askSports<T>(
++  client: JellyfinClient,
++  path: string,
++  query?: Query,
++  signal?: AbortSignal
++): Promise<T> {
++  for (let round = 0; round < MOST_ROUNDS; round++) {
++    const found = await client.get<T | { ask: string[] }>(
++      path,
++      { ...query, Relay: 1 },
++      signal
++    );
++    const ask = (found as { ask?: string[] } | undefined)?.ask;
++    if (!ask) return found as T;
++    await askFor(client, ask);
++    signal?.throwIfAborted();
++  }
++  // Without being able to ask, the server says what it can.
++  return client.get<T>(path, query, signal);
++}
+diff --git a/packages/web/src/features/sports/sports.ts b/packages/web/src/features/sports/sports.ts
+index 4aea8dacd..c9f458ee5 100644
+--- a/packages/web/src/features/sports/sports.ts
++++ b/packages/web/src/features/sports/sports.ts
+@@ -14,6 +14,7 @@ import type {
+ } from '@aiostreams/core';
+ import { holdBack, type Held } from './hold-back';
+ import { useSportsPrefs } from './prefs';
++import { askSports } from './relay';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { useKey, useLiveTvView } from '@/lib/jellyfin/queries';
+ import { useFeature } from '@/lib/jellyfin/server-info';
+@@ -129,9 +130,13 @@ export function useTeams(league: string | undefined) {
+     queryKey: [...useKey(), 'sports-teams', league],
+     queryFn: async () =>
+       (
+-        await client.get<{ teams: SportsTeam[] }>('/AIOStreams/Sports/Teams', {
+-          Leagues: league,
+-        })
++        await askSports<{ teams: SportsTeam[] }>(
++          client,
++          '/AIOStreams/Sports/Teams',
++          {
++            Leagues: league,
++          }
++        )
+       ).teams,
+     enabled: !!league,
+     staleTime: 60 * 60_000,
+@@ -249,11 +254,12 @@ function useGamesOf(
+   return useQuery({
+     queryKey: [...useKey(), 'sports-games', ids, names, from, to],
+     queryFn: ({ signal }) =>
+-      client.get<{
++      askSports<{
+         games: SportsGame[];
+         failed: string[];
+         logos?: Record<string, string>;
+       }>(
++        client,
+         '/AIOStreams/Sports/Games',
+         {
+           Leagues: ids,
+@@ -330,7 +336,8 @@ export function useGameChannels(
+   return useQuery({
+     queryKey: [...useKey(), 'sports-channels', names, own, from, to],
+     queryFn: ({ signal }) =>
+-      client.get<{ matches: Record<string, GameChannel[]>; searched: number }>(
++      askSports<{ matches: Record<string, GameChannel[]>; searched: number }>(
++        client,
+         '/AIOStreams/Sports/Channels',
+         {
+           Leagues: names,
+@@ -384,7 +391,8 @@ export function useGameDetailsOptions() {
+       // Held back with the score, so neither tells of a goal before it is seen.
+       if (game.state === 'in' && scoreDelay && detailsSeen.has(game.id))
+         await new Promise((done) => setTimeout(done, scoreDelay * 1000));
+-      const details = await client.get<GameDetails>(
++      const details = await askSports<GameDetails>(
++        client,
+         '/AIOStreams/Sports/Details',
+         {
+           Leagues: game.league,
+@@ -414,7 +422,9 @@ export function useTable(league: string | undefined) {
+   return useQuery({
+     queryKey: [...useKey(), 'sports-table', league],
+     queryFn: () =>
+-      client.get<SportsTable>('/AIOStreams/Sports/Table', { Leagues: league }),
++      askSports<SportsTable>(client, '/AIOStreams/Sports/Table', {
++        Leagues: league,
++      }),
+     enabled: !!league && !fromGuide(league),
+     retry: false,
+     staleTime: 15 * 60_000,
+@@ -452,8 +462,13 @@ export function useGameLookup() {
+         To: new Date(start + 22 * 3_600_000).toISOString(),
+       };
+       const [listed, found] = await Promise.all([
+-        client.get<{ games: SportsGame[] }>('/AIOStreams/Sports/Games', query),
+-        client.get<{ matches: Record<string, GameChannel[]> }>(
++        askSports<{ games: SportsGame[] }>(
++          client,
++          '/AIOStreams/Sports/Games',
++          query
++        ),
++        askSports<{ matches: Record<string, GameChannel[]> }>(
++          client,
+           '/AIOStreams/Sports/Channels',
+           query
+         ),
+diff --git a/packages/web/src/lib/jellyfin/client.ts b/packages/web/src/lib/jellyfin/client.ts
+index 96ed7bfb6..85d94640b 100644
+--- a/packages/web/src/lib/jellyfin/client.ts
++++ b/packages/web/src/lib/jellyfin/client.ts
+@@ -165,6 +165,8 @@ export class JellyfinClient {
+     init: {
+       query?: Query;
+       body?: unknown;
++      /** Sent as it is, in place of a body. */
++      blob?: Blob;
+       keepalive?: boolean;
+       purpose?: Purpose;
+       signal?: AbortSignal;
+@@ -174,6 +176,7 @@ export class JellyfinClient {
+       Authorization: this.authorization,
+     };
+     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
++    if (init.blob) headers['Content-Type'] = init.blob.type;
+     if (hinted.has(this.base))
+       Object.assign(headers, hints(this.deviceName, init.purpose));
+     let res: Response;
+@@ -181,7 +184,9 @@ export class JellyfinClient {
+       res = await fetch(this.url(path, init.query), {
+         method,
+         headers,
+-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
++        body:
++          init.blob ??
++          (init.body === undefined ? undefined : JSON.stringify(init.body)),
+         keepalive: init.keepalive,
+         signal: init.signal,
+       });
+-- 
+2.43.0
+
