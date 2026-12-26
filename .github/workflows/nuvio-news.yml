@@ -1,0 +1,33 @@
+name: Nuvio news
+
+# The nightly build follows Nuvio + IPTV's sports lists by itself. Its screens are
+# written for another kind of app, so a release that changes those opens an issue
+# here, with what its notes say about sport, to decide what is worth having.
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Open an issue for a new release that changes sports
+        run: |
+          gh api repos/homelessbrian/NuvioPlusIPTV/releases/latest >release.json
+          tag=$(jq -r .tag_name release.json | tr -cd 'A-Za-z0-9._-')
+          title="Nuvio + IPTV $tag changes its Sports hub"
+          # Without what GitHub would turn into mentions and links to other issues.
+          jq -r '.body // ""' release.json | grep -iE '^\s*[-*•].*\b(sport|sports|game|games|league|score|scores|team|teams|fixture)' |
+            tr -d '@#' | head -n 40 >notes.md || true
+          [ -s notes.md ] || { echo "Nothing about sport in $tag"; exit 0; }
+          found=$(gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -Fxc "$title" || true)
+          [ "$found" = 0 ] || { echo "Already noted $tag"; exit 0; }
+          { cat notes.md; echo; echo "From https://github.com/homelessbrian/NuvioPlusIPTV/releases/tag/$tag"; } >body.md
+          gh issue create --title "$title" --body-file body.md

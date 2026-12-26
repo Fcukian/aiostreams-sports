@@ -1,0 +1,3081 @@
+From 37824ab7bd3f6f98ce9e0fb12ac971858bfd795d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 18:33:16 +0000
+Subject: [PATCH 05/10] feat: list a channel's copies as one, best first, with
+ what its picture really is
+
+---
+ .../core/src/jellyfin/channel-names.test.ts   |  74 ++
+ packages/core/src/jellyfin/channel-names.ts   | 107 +++
+ packages/core/src/jellyfin/index.ts           |   2 +
+ .../core/src/jellyfin/live-layout.test.ts     |   4 +-
+ packages/core/src/jellyfin/live-layout.ts     | 180 ++---
+ packages/core/src/jellyfin/stations.test.ts   | 120 ++++
+ packages/core/src/jellyfin/stations.ts        | 649 ++++++++++++++++++
+ packages/core/src/jellyfin/types.ts           |   2 +
+ .../server/src/routes/jellyfin/context.ts     |  21 +-
+ packages/server/src/routes/jellyfin/index.ts  |  11 +
+ packages/server/src/routes/jellyfin/items.ts  |  74 +-
+ .../server/src/routes/jellyfin/library.ts     |  33 +-
+ packages/server/src/routes/jellyfin/livetv.ts | 196 +++++-
+ .../server/src/routes/jellyfin/playback.ts    |  32 +-
+ .../server/src/routes/jellyfin/resolve.ts     |  61 +-
+ packages/server/src/routes/jellyfin/sports.ts |  23 +-
+ .../_components/arrange-list.tsx              |   3 +
+ .../web/src/app/arrange-channels/page.tsx     |  73 ++
+ .../live-tv/_components/channel-details.tsx   |  18 +-
+ .../web/src/app/live-tv/_components/guide.tsx |   4 +-
+ packages/web/src/app/player/page.tsx          |  37 +-
+ .../web/src/features/live-tv/channel-list.tsx |   2 +
+ .../src/features/live-tv/channel-marks.tsx    |  76 ++
+ packages/web/src/features/live-tv/copies.tsx  | 191 ++++++
+ packages/web/src/features/live-tv/layout.ts   |  31 +-
+ packages/web/src/lib/hosts/shell/picture.ts   |   2 +
+ packages/web/src/lib/hosts/tizen/player.ts    |   2 +
+ packages/web/src/lib/playback/controller.ts   |   2 +
+ packages/web/src/lib/playback/live-copies.ts  |  86 +++
+ .../web/src/lib/playback/live-recovery.ts     |  36 +-
+ packages/web/src/lib/playback/picture-size.ts |  11 +
+ packages/web/src/lib/playback/use-player.ts   |   1 +
+ packages/web/src/lib/playback/video.ts        |   3 +
+ 33 files changed, 1922 insertions(+), 245 deletions(-)
+ create mode 100644 packages/core/src/jellyfin/channel-names.test.ts
+ create mode 100644 packages/core/src/jellyfin/channel-names.ts
+ create mode 100644 packages/core/src/jellyfin/stations.test.ts
+ create mode 100644 packages/core/src/jellyfin/stations.ts
+ create mode 100644 packages/web/src/features/live-tv/channel-marks.tsx
+ create mode 100644 packages/web/src/features/live-tv/copies.tsx
+ create mode 100644 packages/web/src/lib/playback/live-copies.ts
+ create mode 100644 packages/web/src/lib/playback/picture-size.ts
+
+diff --git a/packages/core/src/jellyfin/channel-names.test.ts b/packages/core/src/jellyfin/channel-names.test.ts
+new file mode 100644
+index 000000000..916046c34
+--- /dev/null
++++ b/packages/core/src/jellyfin/channel-names.test.ts
+@@ -0,0 +1,74 @@
++import { describe, expect, it } from 'vitest';
++import { qualityLabel, readChannelName as read } from './channel-names.js';
++
++describe('channel names', () => {
++  it('tells the copies of BBC One as one', () => {
++    const names = [
++      'UK: BBC One FHD 50FPS',
++      'UK: BBC One FHD RAW',
++      'UK: BBC One HD 50FPS',
++      'UK: BBC One SD',
++      'UK| BBC ONE [FHD]',
++      'UK: BBC One ᶠᴴᴰ ⁵⁰ᶠᵖˢ',
++      'UK: FHD BBC One',
++      'UK - BBC One HEVC (Backup)',
++      '|UK| BBC One 1080p50',
++    ];
++    expect(new Set(names.map((n) => read(n).station))).toEqual(
++      new Set(['uk|bbcone'])
++    );
++    expect(names.slice(0, 4).map((n) => read(n).shown)).toEqual(
++      Array(4).fill('UK: BBC One')
++    );
++    expect(names.map((n) => read(n).height)).toEqual([
++      1080, 1080, 720, 576, 1080, 1080, 1080, 0, 1080,
++    ]);
++    expect(read(names[0]).fps).toBe(50);
++    expect(read(names[8]).fps).toBe(50);
++    expect(read(names[1]).raw).toBe(true);
++    expect(read(names[7]).backup).toBe(true);
++  });
++  it('keeps different stations apart', () => {
++    const names = [
++      'UK: BBC One',
++      'UK: BBC One +1',
++      'UK: BBC One Scotland',
++      'UK: BBC Two',
++      'US: BBC One',
++      'BBC One',
++      'UK: Sky Sports UHD 1',
++      'UK: Sky Sports 1 HD',
++      'UK: 4K 1',
++      'UK: 4K 2',
++      'UK: Film4',
++      'UK: Film4 +1',
++      'UK: 5USA',
++      'UK: 5Action',
++    ];
++    const stations = names.map((n) => read(`${n}`).station);
++    expect(new Set(stations).size).toBe(names.length);
++  });
++  it('leaves names alone that only look like a quality', () => {
++    for (const name of [
++      'HD',
++      'UK: 4K',
++      'UK: Channel 4',
++      'E4',
++      '24',
++      'UK: VIP',
++      'Fox',
++      'NBA TV',
++    ])
++      expect(read(name).shown).toBe(name);
++  });
++  it('names a size by its lines', () => {
++    expect([2160, 1080, 1088, 720, 576, 0].map(qualityLabel)).toEqual([
++      '4K',
++      'FHD',
++      'FHD',
++      'HD',
++      'SD',
++      undefined,
++    ]);
++  });
++});
+diff --git a/packages/core/src/jellyfin/channel-names.ts b/packages/core/src/jellyfin/channel-names.ts
+new file mode 100644
+index 000000000..0637be7d9
+--- /dev/null
++++ b/packages/core/src/jellyfin/channel-names.ts
+@@ -0,0 +1,107 @@
++/*
++ * What a provider writes in a channel's name beyond the station: a country, a
++ * quality, a codec, a copy. Read apart, so copies of a station can be told as
++ * one, and its name shown without them.
++ */
++
++export interface ChannelName {
++  /** The name without its quality, as `UK: BBC One`. */
++  shown: string;
++  /** The same for every copy of a station, and for no other. */
++  station: string;
++  /** Lines of picture the name promises, 0 where it doesn't say. */
++  height: number;
++  /** Frames a second it promises, 0 where it doesn't say. */
++  fps: number;
++  /** Sent on as the broadcaster made it, so better than a copy of the same size. */
++  raw: boolean;
++  backup: boolean;
++}
++
++/** What a promise of a size stands for, as sets are sold by. */
++const SIZES: [RegExp, number][] = [
++  [/^(8k|4320p?)$/, 4320],
++  [/^(4k|uhd|ultra ?hd|2160p?|3840p?)$/, 2160],
++  [/^(qhd|1440p?)$/, 1440],
++  [/^(fhd|full ?hd|1080[pi]?(\d\d)?)$/, 1080],
++  [/^(hd|hq|720p?(\d\d)?)$/, 720],
++  [/^(sd|lq|576[pi]?|540p?|480[pi]?|360p?)$/, 576],
++];
++
++const WORD =
++  '8k|4k|uhd|ultra ?hd|qhd|fhd|full ?hd|hd|hq|sd|lq|hdr(?:10)?|hlg|hevc|avc|h\\.? ?26[45]|x26[45]|raw|vip|backup|bkp|' +
++  '(?:4320|3840|2160|1440|1080|720|576|540|480|360)[pi]?(?:[256][050])?|(?:2[45]|30|50|60)(?:\\.\\d+)? ?fps';
++const TOKEN = `[\\[({|]?\\s*(?:${WORD})\\s*[\\])}|]?`;
++/** Only where a name ends or begins, so `Sky Sports UHD 1` keeps its own. */
++const TRAILING = new RegExp(`(?:[\\s:|_-]+|(?<=[\\])}]))(${TOKEN})\\s*$`, 'i');
++const LEADING = new RegExp(`^(${TOKEN})(?:\\s*[:|-]\\s*|\\s+)`, 'i');
++const COUNTRY =
++  /^\s*(?:[[(|]\s*([a-z]{2,3})\s*[\])|]\s*[:|-]?|([a-z]{2,3})\s*[:|]|([A-Z]{2,3})\s+-\s)\s*/i;
++
++const bare = (token: string) =>
++  token
++    .replace(/[[\](){}|]/g, '')
++    .trim()
++    .toLowerCase();
++
++export function readChannelName(name: string): ChannelName {
++  // Raised letters, as in ᶠᴴᴰ, are the same ones to a reader.
++  let rest = name.normalize('NFKC').replace(/\s+/g, ' ').trim();
++  const country = COUNTRY.exec(rest);
++  let prefix = '';
++  if (country) {
++    prefix = rest.slice(0, country[0].length);
++    rest = rest.slice(country[0].length);
++  }
++  const tokens: string[] = [];
++  for (let found = TRAILING.exec(rest); found; found = TRAILING.exec(rest)) {
++    const left = rest.slice(0, found.index).trim();
++    if (!left) break;
++    tokens.push(bare(found[1]));
++    rest = left;
++  }
++  for (let found = LEADING.exec(rest); found; found = LEADING.exec(rest)) {
++    const left = rest.slice(found[0].length).trim();
++    // "4K 1" is a channel's name; "FHD BBC One" is a quality's before one.
++    if (!/\p{L}{2}/u.test(left)) break;
++    tokens.push(bare(found[1]));
++    rest = left;
++  }
++  let height = 0;
++  let fps = 0;
++  for (const token of tokens) {
++    const size = SIZES.find(([re]) => re.test(token));
++    if (size) height = Math.max(height, size[1]);
++    const rate =
++      /^(\d\d)(?:\.\d+)? ?fps$/.exec(token) ?? /^\d{3,4}p(\d\d)$/.exec(token);
++    if (rate) fps = Math.max(fps, Number(rate[1]));
++  }
++  const code = (country?.[1] ?? country?.[2] ?? country?.[3] ?? '')
++    .toLowerCase()
++    .replace(/^gb$/, 'uk');
++  const station = rest
++    .normalize('NFD')
++    .replace(/[\u0300-\u036f]/g, '')
++    .toLowerCase()
++    .replace(/&/g, 'and')
++    // An hour behind is another channel, as is one with a plus of its own.
++    .replace(/\+/g, 'plus')
++    .replace(/[^\p{L}\p{N}]+/gu, '');
++  return {
++    shown: `${prefix}${rest}`.trim() || name,
++    station: station && `${code}|${station}`,
++    height,
++    fps,
++    raw: tokens.includes('raw'),
++    backup: tokens.includes('backup') || tokens.includes('bkp'),
++  };
++}
++
++/** A size as it is called, from the picture's real lines too. */
++export function qualityLabel(height: number): string | undefined {
++  if (height >= 4000) return '8K';
++  if (height >= 1800) return '4K';
++  if (height >= 1000) return 'FHD';
++  if (height >= 700) return 'HD';
++  return height > 0 ? 'SD' : undefined;
++}
+diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
+index 53bf22537..07541783d 100644
+--- a/packages/core/src/jellyfin/index.ts
++++ b/packages/core/src/jellyfin/index.ts
+@@ -20,3 +20,5 @@ export * from './suggestions/index.js';
+ export * from './livetv.js';
+ export * from './sports/index.js';
+ export * from './live-layout.js';
++export * from './stations.js';
++export * from './channel-names.js';
+diff --git a/packages/core/src/jellyfin/live-layout.test.ts b/packages/core/src/jellyfin/live-layout.test.ts
+index 776bb700d..7917a13d7 100644
+--- a/packages/core/src/jellyfin/live-layout.test.ts
++++ b/packages/core/src/jellyfin/live-layout.test.ts
+@@ -68,9 +68,7 @@ describe('editing', () => {
+     });
+     l = edit(l, { op: 'renameChannel', channel: 'tv|1', name: 'One' });
+     expect(m.channelShown(l, meta('1'))).toBe(false);
+-    expect(m.renamed(l, { type: 'tv', id: '1' })).toMatchObject({
+-      name: 'One',
+-    });
++    expect(l.channels['tv|1'].name).toBe('One');
+     l = edit(l, { op: 'hideChannels', channels: ['tv|1'], hidden: false });
+     l = edit(l, { op: 'renameChannel', channel: 'tv|1', name: null });
+     expect(l.channels).toEqual({});
+diff --git a/packages/core/src/jellyfin/live-layout.ts b/packages/core/src/jellyfin/live-layout.ts
+index 1a424391e..0c42f8e9c 100644
+--- a/packages/core/src/jellyfin/live-layout.ts
++++ b/packages/core/src/jellyfin/live-layout.ts
+@@ -6,12 +6,7 @@ import type { AIOStreams } from '../main/index.js';
+ import { Cache } from '../utils/cache.js';
+ import type { WatchScope } from '../watch-state/types.js';
+ import { genreOptions } from './library.js';
+-import {
+-  listChannels,
+-  liveCatalogs,
+-  searchChannels,
+-  type ListedChannel,
+-} from './livetv.js';
++import { listChannels, liveCatalogs, type ListedChannel } from './livetv.js';
+ 
+ /*
+  * How a user arranges Live TV: channels and groups hidden, renamed and moved,
+@@ -26,8 +21,17 @@ const LayoutSchema = z.object({
+   rev: z.string(),
+   channels: z.record(
+     Key,
+-    z.object({ hidden: z.literal(true).optional(), name: Text.optional() })
++    z.object({
++      hidden: z.literal(true).optional(),
++      name: Text.optional(),
++      /** Kept out of its station, as a channel of its own. */
++      apart: z.literal(true).optional(),
++      /** Played before the station's other copies. */
++      first: z.literal(true).optional(),
++    })
+   ),
++  /** Lists every copy of a station by itself. */
++  apart: z.boolean().optional(),
+   groups: z.record(
+     z.string(),
+     z.object({ hidden: z.literal(true).optional(), name: Text.optional() })
+@@ -108,6 +112,14 @@ export const LayoutEditSchema = z.discriminatedUnion('op', [
+     channel: Key,
+     member: z.boolean(),
+   }),
++  z.object({ op: z.literal('separate'), channel: Key, apart: z.boolean() }),
++  z.object({
++    op: z.literal('playFirst'),
++    /** The station's copies, of which `channel` alone is to go first; none where null. */
++    copies: z.array(Key).min(1).max(100),
++    channel: Key.nullable(),
++  }),
++  z.object({ op: z.literal('mergeCopies'), merge: z.boolean() }),
+   z.object({ op: z.literal('reset') }),
+ ]);
+ export type LayoutEdit = z.infer<typeof LayoutEditSchema>;
+@@ -187,17 +199,10 @@ export function movedPlaces(
+   return next;
+ }
+ 
+-const listed = Cache.getInstance<string, ListedChannel[]>(
+-  'jellyfin-live-arranged',
+-  300,
+-  'memory',
+-  { clone: false }
+-);
+-const LISTED_TTL = 5 * 60;
+ const MOST_CHANNELS = 20_000;
+ 
+ /** The whole list; one call reads only so many pages of each catalog. */
+-async function everyChannel(
++export async function everyChannel(
+   engine: AIOStreams,
+   scope: string,
+   genre?: string
+@@ -215,32 +220,20 @@ async function everyChannel(
+   }
+ }
+ 
+-/** A group's channels in the user's order, the hidden ones among them. */
+-async function arranged(
++/** A group's channels as its addon lists them, or as the user put them in one of theirs. */
++export async function groupChannels(
+   engine: AIOStreams,
+   scope: string,
+   layout: LiveLayout,
+   group: string
+ ): Promise<ListedChannel[]> {
+-  const key = `${scope}|${layout.rev}|${group}`;
+-  const cached = await listed.get(key);
+-  if (cached) return cached;
+-  const genre = genreOf(group);
+-  let channels = await everyChannel(engine, scope, genre);
+-  if (group.startsWith(OWN)) {
+-    const members = layout.own.find((g) => OWN + g.id === group)?.channels;
+-    const byKey = new Map(channels.map((c) => [liveChannelKey(c.meta), c]));
+-    channels = (members ?? [])
+-      .map((k) => byKey.get(k))
+-      .filter((c): c is ListedChannel => !!c);
+-  } else
+-    channels = arrange(
+-      channels,
+-      (c) => liveChannelKey(c.meta),
+-      layout.moved[group]
+-    );
+-  await listed.set(key, channels, LISTED_TTL);
+-  return channels;
++  const channels = await everyChannel(engine, scope, genreOf(group));
++  if (!group.startsWith(OWN)) return channels;
++  const members = layout.own.find((g) => OWN + g.id === group)?.channels;
++  const byKey = new Map(channels.map((c) => [liveChannelKey(c.meta), c]));
++  return (members ?? [])
++    .map((k) => byKey.get(k))
++    .filter((c): c is ListedChannel => !!c);
+ }
+ 
+ const genresOf = (meta: MetaPreview): string[] =>
+@@ -260,93 +253,6 @@ export function channelShown(layout: LiveLayout, meta: MetaPreview): boolean {
+   );
+ }
+ 
+-/** With the user's own name for it. */
+-export function renamed<M extends { type: string; id: string }>(
+-  layout: LiveLayout,
+-  meta: M
+-): M {
+-  const name = layout.channels[liveChannelKey(meta)]?.name;
+-  return name ? { ...meta, name } : meta;
+-}
+-
+-/** A group's channels as the user arranged them. */
+-export async function layoutChannels(
+-  engine: AIOStreams,
+-  scope: string,
+-  layout: LiveLayout,
+-  opts: {
+-    startIndex: number;
+-    limit: number;
+-    group?: string;
+-    /** Lists the hidden too, for arranging them. */
+-    withHidden?: boolean;
+-  }
+-): Promise<{ channels: ListedChannel[]; total: number }> {
+-  const group = opts.group ?? ALL_CHANNELS;
+-  const name = (c: ListedChannel) => ({ ...c, meta: renamed(layout, c.meta) });
+-  // Nothing moved or hidden, a page is read without the rest of the list.
+-  if (
+-    !opts.withHidden &&
+-    !group.startsWith(OWN) &&
+-    !layout.moved[group] &&
+-    !Object.values(layout.channels).some((c) => c.hidden) &&
+-    (group !== ALL_CHANNELS ||
+-      !Object.values(layout.groups).some((g) => g.hidden))
+-  ) {
+-    const page = await listChannels(engine, scope, {
+-      startIndex: opts.startIndex,
+-      limit: opts.limit,
+-      genre: genreOf(group),
+-    });
+-    return { channels: page.channels.map(name), total: page.total };
+-  }
+-  const all = await arranged(engine, scope, layout, group);
+-  const shown = opts.withHidden
+-    ? all
+-    : all.filter(({ meta }) =>
+-        group === ALL_CHANNELS
+-          ? channelShown(layout, meta)
+-          : !channelHidden(layout, meta)
+-      );
+-  return {
+-    channels: shown
+-      .slice(opts.startIndex, opts.startIndex + opts.limit)
+-      .map(name),
+-    total: shown.length,
+-  };
+-}
+-
+-/** Channels found by the user's names for them too, the hidden left out. */
+-export async function searchLayout(
+-  engine: AIOStreams,
+-  scope: string,
+-  layout: LiveLayout,
+-  term: string,
+-  limit: number
+-): Promise<ListedChannel[]> {
+-  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+-  const names = Object.values(layout.channels).some(({ name }) =>
+-    words.every((w) => name?.toLowerCase().includes(w))
+-  );
+-  const [found, all] = await Promise.all([
+-    searchChannels(engine, scope, term, limit),
+-    names ? arranged(engine, scope, layout, ALL_CHANNELS) : [],
+-  ]);
+-  const own = all.filter(({ meta }) => {
+-    const name = layout.channels[liveChannelKey(meta)]?.name?.toLowerCase();
+-    return !!name && words.every((w) => name.includes(w));
+-  });
+-  const seen = new Set<string>();
+-  return [...own, ...found]
+-    .filter(({ meta }) => {
+-      const key = liveChannelKey(meta);
+-      if (seen.has(key) || !channelShown(layout, meta)) return false;
+-      return !!seen.add(key);
+-    })
+-    .slice(0, limit)
+-    .map((c) => ({ ...c, meta: renamed(layout, c.meta) }));
+-}
+-
+ /** The groups in the user's order, theirs before the addons' until moved. */
+ export function layoutGroups(
+   engine: AIOStreams,
+@@ -408,6 +314,25 @@ export function applyLayoutEdit(
+         channels = put(channels, key, { hidden: edit.hidden || undefined });
+       return { ...layout, channels };
+     }
++    case 'separate':
++      return {
++        ...layout,
++        channels: put(layout.channels, edit.channel, {
++          apart: edit.apart || undefined,
++        }),
++      };
++    case 'playFirst': {
++      let channels = layout.channels;
++      for (const key of edit.copies)
++        channels = put(channels, key, {
++          first: key === edit.channel || undefined,
++        });
++      return { ...layout, channels };
++    }
++    case 'mergeCopies': {
++      const { apart: _, ...rest } = layout;
++      return edit.merge ? rest : { ...rest, apart: true };
++    }
+     case 'renameChannel':
+       return {
+         ...layout,
+@@ -507,9 +432,10 @@ const editing = new Map<string, Promise<unknown>>();
+ 
+ export async function editLiveLayout(
+   engine: AIOStreams,
+-  scope: string,
+   user: WatchScope,
+-  edit: LayoutEdit
++  edit: LayoutEdit,
++  /** The group's channels as the edit saw them. */
++  shownIn: (layout: LiveLayout, group: string) => Promise<string[]>
+ ): Promise<LiveLayout> {
+   const key = scopeKey(user);
+   const run = (editing.get(key) ?? Promise.resolve())
+@@ -519,9 +445,7 @@ export async function editLiveLayout(
+       const next = applyLayoutEdit(layout, edit, {
+         channels:
+           edit.op === 'moveChannel'
+-            ? (await arranged(engine, scope, layout, edit.group)).map((c) =>
+-                liveChannelKey(c.meta)
+-              )
++            ? await shownIn(layout, edit.group)
+             : undefined,
+         groups: layoutGroups(engine, layout).map((g) => g.id),
+       });
+diff --git a/packages/core/src/jellyfin/stations.test.ts b/packages/core/src/jellyfin/stations.test.ts
+new file mode 100644
+index 000000000..bb262e77d
+--- /dev/null
++++ b/packages/core/src/jellyfin/stations.test.ts
+@@ -0,0 +1,120 @@
++import { beforeAll, describe, expect, it, vi } from 'vitest';
++import type { LayoutEdit, LiveLayout } from './live-layout.js';
++import type { LiveQuality } from './stations.js';
++
++vi.mock('../db/repositories/jellyfin.js', () => ({ JellyfinRepository: {} }));
++vi.mock('../utils/cache.js', () => ({ Cache: { getInstance: () => ({}) } }));
++vi.mock('../utils/index.js', () => ({
++  createLogger: () => ({ warn() {} }),
++  appConfig: { mediaInfo: { ffprobePath: 'ffprobe' } },
++}));
++vi.mock('./library.js', () => ({}));
++vi.mock('./livetv.js', () => ({
++  catchupDaysOf: (m: { days?: number }) => m.days ?? 0,
++}));
++
++let m: typeof import('./stations.js');
++let l: typeof import('./live-layout.js');
++beforeAll(async () => {
++  m = await import('./stations.js');
++  l = await import('./live-layout.js');
++});
++
++const NOW = 1_800_000_000_000;
++const NAMES = [
++  'UK: BBC One SD',
++  'UK: BBC One FHD RAW',
++  'UK: BBC One HD 50FPS',
++  'UK: BBC One FHD 50FPS',
++  'UK: BBC Two HD',
++];
++const channels = NAMES.map((name, i) => ({
++  meta: { type: 'tv', id: `${i}`, name },
++  number: `${i}`,
++})) as never;
++const quality = (channels: LiveQuality['channels']): LiveQuality => ({
++  rev: 'q',
++  at: 0,
++  channels,
++});
++const order = (
++  layout: LiveLayout = l.NO_LAYOUT,
++  q = quality({}),
++  key = 'tv|0'
++) =>
++  m
++    .buildStations(channels, layout, q, NOW)
++    .get(key)!
++    .copies.map(
++      (c) => c.read.shown && c.listed.meta.name!.replace('UK: BBC One ', '')
++    );
++const edit = (e: LayoutEdit) => l.applyLayoutEdit(l.NO_LAYOUT, e);
++
++describe('stations', () => {
++  it('lists one BBC One, best copy first', () => {
++    const stations = m.buildStations(channels, l.NO_LAYOUT, quality({}), NOW);
++    expect(m.asStations(channels, stations).map((s) => s.name)).toEqual([
++      'UK: BBC One',
++      'UK: BBC Two',
++    ]);
++    expect(order()).toEqual(['FHD 50FPS', 'FHD RAW', 'HD 50FPS', 'SD']);
++    expect(m.marksOf(stations.get('tv|0')!)).toEqual({
++      quality: 'FHD',
++      smooth: true,
++      copies: 4,
++    });
++  });
++  it('believes the picture over the name', () => {
++    // The "FHD 50FPS" is really a 576-line one, and the "HD" really 1080.
++    const seen = quality({
++      'tv|3': { height: 576, fps: 25 },
++      'tv|2': { height: 1080, fps: 50 },
++    });
++    expect(order(l.NO_LAYOUT, seen)[0]).toBe('HD 50FPS');
++    const stations = m.buildStations(channels, l.NO_LAYOUT, seen, NOW);
++    expect(m.marksOf(stations.get('tv|0')!)).toMatchObject({
++      quality: 'FHD',
++      measured: true,
++    });
++  });
++  it('tries one that was down last, for a while', () => {
++    expect(
++      order(l.NO_LAYOUT, quality({ 'tv|3': { down: NOW - 60_000 } }))
++    ).toEqual(['FHD RAW', 'HD 50FPS', 'SD', 'FHD 50FPS']);
++    expect(
++      order(l.NO_LAYOUT, quality({ 'tv|3': { down: NOW - 3_600_000 } }))[0]
++    ).toBe('FHD 50FPS');
++  });
++  it('plays the one the user chose first, unless it is down', () => {
++    const layout = edit({
++      op: 'playFirst',
++      copies: ['tv|0', 'tv|1', 'tv|2', 'tv|3'],
++      channel: 'tv|1',
++    });
++    expect(order(layout)[0]).toBe('FHD RAW');
++    expect(order(layout, quality({ 'tv|1': { down: NOW } }))[0]).toBe(
++      'FHD 50FPS'
++    );
++  });
++  it('keeps one apart, or all of them', () => {
++    const one = m.buildStations(
++      channels,
++      edit({ op: 'separate', channel: 'tv|1', apart: true }),
++      quality({}),
++      NOW
++    );
++    expect(m.asStations(channels, one)).toHaveLength(3);
++    const all = m.buildStations(
++      channels,
++      edit({ op: 'mergeCopies', merge: false }),
++      quality({}),
++      NOW
++    );
++    expect(m.asStations(channels, all)).toHaveLength(5);
++  });
++  it('leaves out copies hidden by themselves', () => {
++    expect(
++      order(edit({ op: 'hideChannels', channels: ['tv|3'], hidden: true }))
++    ).toEqual(['FHD RAW', 'HD 50FPS', 'SD']);
++  });
++});
+diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
+new file mode 100644
+index 000000000..6bf2f6089
+--- /dev/null
++++ b/packages/core/src/jellyfin/stations.ts
+@@ -0,0 +1,649 @@
++import { execFile } from 'node:child_process';
++import { randomUUID } from 'node:crypto';
++import { z } from 'zod';
++import type { MetaPreview } from '../db/schemas.js';
++import { JellyfinRepository } from '../db/repositories/jellyfin.js';
++import type { AIOStreams } from '../main/index.js';
++import { Cache } from '../utils/cache.js';
++import { appConfig, createLogger } from '../utils/index.js';
++import type { WatchScope } from '../watch-state/types.js';
++import {
++  qualityLabel,
++  readChannelName,
++  type ChannelName,
++} from './channel-names.js';
++import {
++  ALL_CHANNELS,
++  arrange,
++  channelHidden,
++  channelShown,
++  everyChannel,
++  groupChannels,
++  liveChannelKey,
++  type LiveLayout,
++} from './live-layout.js';
++import {
++  catchupDaysOf,
++  caughtUp,
++  channelOf,
++  programmesFor,
++  type ChannelGuide,
++  type ListedChannel,
++} from './livetv.js';
++import type { ContentDescriptor, ProgramDescriptor } from './types.js';
++
++/*
++ * A provider lists a station several times, once for each quality. Here those
++ * copies are one station: listed once, playing its best copy, with the others
++ * behind it for when that one is down.
++ */
++
++const logger = createLogger('livetv');
++
++const QualitySchema = z.object({
++  rev: z.string(),
++  /** When a copy's place last changed, for lists of versions made before it. */
++  at: z.number(),
++  channels: z.record(
++    z.string(),
++    z.object({
++      /** The picture's real lines and frames a second, as it was last seen. */
++      height: z.number().optional(),
++      fps: z.number().optional(),
++      seen: z.number().optional(),
++      /** When it last failed to play. */
++      down: z.number().optional(),
++    })
++  ),
++});
++export type LiveQuality = z.infer<typeof QualitySchema>;
++const NO_QUALITY: LiveQuality = { rev: '', at: 0, channels: {} };
++
++const PREF = 'aiostreams:live-quality';
++const HELD_TTL = 60;
++/** A copy that was down is tried last for this long, and then in its place again. */
++const DOWN_MS = 30 * 60_000;
++const MOST_SEEN = 5_000;
++
++const held = Cache.getInstance<string, LiveQuality>(
++  'jellyfin-live-quality',
++  2_000,
++  'memory',
++  { clone: false }
++);
++const scopeKey = (scope: WatchScope) => `${scope.uuid}|${scope.profile}`;
++
++async function readQuality(scope: WatchScope): Promise<LiveQuality> {
++  const stored = await JellyfinRepository.getDisplayPrefs(scope, PREF, PREF);
++  const parsed = stored && QualitySchema.safeParse(stored);
++  return parsed && parsed.success ? parsed.data : NO_QUALITY;
++}
++
++export async function liveQuality(scope: WatchScope): Promise<LiveQuality> {
++  const key = scopeKey(scope);
++  const cached = await held.get(key);
++  if (cached) return cached;
++  const quality = await readQuality(scope);
++  await held.set(key, quality, HELD_TTL);
++  return quality;
++}
++
++export interface Seen {
++  height?: number;
++  fps?: number;
++  down?: boolean;
++}
++
++const writing = new Map<string, Promise<unknown>>();
++
++/** What playing or checking a copy showed of it. */
++export async function noteQuality(
++  scope: WatchScope,
++  channel: string,
++  seen: Seen
++): Promise<void> {
++  const key = scopeKey(scope);
++  const run = (writing.get(key) ?? Promise.resolve())
++    .catch(() => undefined)
++    .then(async () => {
++      const quality = await readQuality(scope);
++      const now = Date.now();
++      const { [channel]: was, ...rest } = quality.channels;
++      const next = seen.down
++        ? { ...was, down: now }
++        : {
++            height: seen.height ?? was?.height,
++            fps: seen.fps ?? was?.fps,
++            seen: now,
++          };
++      // The same again a moment later changes nothing worth writing.
++      if (
++        was &&
++        !seen.down &&
++        !was.down &&
++        was.height === next.height &&
++        was.fps === next.fps
++      )
++        return;
++      const channels = Object.fromEntries(
++        [...Object.entries(rest), [channel, next] as const].slice(-MOST_SEEN)
++      );
++      const saved = { rev: randomUUID(), at: now, channels };
++      await JellyfinRepository.setDisplayPrefs(scope, PREF, PREF, saved);
++      await held.set(key, saved, HELD_TTL);
++    });
++  writing.set(key, run);
++  try {
++    await run;
++  } finally {
++    if (writing.get(key) === run) writing.delete(key);
++  }
++}
++
++export interface Copy {
++  listed: ListedChannel;
++  key: string;
++  read: ChannelName;
++  /** Lines of picture: as seen, else as its name says. */
++  height: number;
++  fps: number;
++  /** Seen rather than promised. */
++  measured: boolean;
++  down: boolean;
++}
++
++export interface Station {
++  /** The copy it is listed as, whose id it keeps whichever copy is best. */
++  key: string;
++  listed: ListedChannel;
++  name: string;
++  /** Best first. */
++  copies: Copy[];
++}
++
++/** Better first: working, then by size as sets are sold by it, smoothness, and how it is sent. */
++export function betterCopy(a: Copy, b: Copy): number {
++  const tier = (c: Copy) =>
++    ['8K', '4K', 'FHD', 'HD', 'SD'].indexOf(qualityLabel(c.height) ?? 'SD');
++  return (
++    Number(a.down) - Number(b.down) ||
++    tier(a) - tier(b) ||
++    Number(b.fps >= 45) - Number(a.fps >= 45) ||
++    Number(b.read.raw) - Number(a.read.raw) ||
++    Number(a.read.backup) - Number(b.read.backup) ||
++    // Of two alike, one known to be what it says.
++    Number(b.measured) - Number(a.measured)
++  );
++}
++
++export function buildStations(
++  channels: ListedChannel[],
++  layout: LiveLayout,
++  quality: LiveQuality,
++  now = Date.now()
++): Map<string, Station> {
++  const byName = new Map<string, Copy[]>();
++  for (const listed of channels) {
++    const key = liveChannelKey(listed.meta);
++    const read = readChannelName(listed.meta.name ?? '');
++    const seen = quality.channels[key];
++    const own = layout.channels[key];
++    const copy: Copy = {
++      listed,
++      key,
++      read,
++      height: seen?.height ?? read.height,
++      fps: seen?.fps ?? read.fps,
++      measured: !!seen?.height,
++      down: !!seen?.down && now - seen.down < DOWN_MS,
++    };
++    const name =
++      layout.apart || own?.apart || !read.station
++        ? `=${key}`
++        : `${listed.meta.type}|${read.station}`;
++    const copies = byName.get(name);
++    if (copies) copies.push(copy);
++    else byName.set(name, [copy]);
++  }
++  const stations = new Map<string, Station>();
++  for (const copies of byName.values()) {
++    const [first] = copies;
++    const chosen = copies.find((c) => layout.channels[c.key]?.first);
++    // Its own hidden copies leave it, except the one it is listed as, which hides it all.
++    const kept = copies
++      .filter((c) => c === first || !channelHidden(layout, c.listed.meta))
++      .sort(
++        (a, b) =>
++          Number(a.down) - Number(b.down) ||
++          Number(b === chosen) - Number(a === chosen) ||
++          betterCopy(a, b)
++      );
++    const station: Station = {
++      key: first.key,
++      listed: first.listed,
++      name: first.read.shown,
++      copies: kept,
++    };
++    for (const copy of copies) stations.set(copy.key, station);
++  }
++  return stations;
++}
++
++const built = Cache.getInstance<string, Map<string, Station>>(
++  'jellyfin-live-stations',
++  200,
++  'memory',
++  { clone: false }
++);
++/** Short, so a copy that was down gets its place back about when it should. */
++const BUILT_TTL = 5 * 60;
++
++/** Every channel's station, by the key of any of its copies. */
++export async function stationsOf(
++  engine: AIOStreams,
++  scope: string,
++  layout: LiveLayout,
++  quality: LiveQuality
++): Promise<Map<string, Station>> {
++  const key = `${scope}|${layout.rev}|${quality.rev}`;
++  const cached = await built.get(key);
++  if (cached) return cached;
++  const stations = buildStations(
++    await everyChannel(engine, scope),
++    layout,
++    quality
++  );
++  await built.set(key, stations, BUILT_TTL);
++  return stations;
++}
++
++/** The stations of a list of channels, each once, where its first copy was. */
++export function asStations(
++  channels: ListedChannel[],
++  stations: Map<string, Station>
++): Station[] {
++  const listed = new Set<string>();
++  const out: Station[] = [];
++  for (const channel of channels) {
++    const station = stations.get(liveChannelKey(channel.meta));
++    if (!station || listed.has(station.key)) continue;
++    listed.add(station.key);
++    out.push(station);
++  }
++  return out;
++}
++
++/** With the user's own name for it. */
++export const stationName = (layout: LiveLayout, station: Station) =>
++  layout.channels[station.key]?.name ?? station.name;
++
++/** Its listed copy's entry, under the station's name. */
++export const stationMeta = (
++  layout: LiveLayout,
++  station: Station
++): MetaPreview => ({
++  ...station.listed.meta,
++  name: stationName(layout, station),
++});
++
++/** Everything a request needs to list Live TV as its user arranged it. */
++export interface LiveView {
++  engine: AIOStreams;
++  scope: string;
++  layout: LiveLayout;
++  quality: LiveQuality;
++  stations: Map<string, Station>;
++}
++
++/** Shown while any copy's group is, unless the station itself is hidden. */
++const stationShown = (layout: LiveLayout, station: Station, group: string) =>
++  !channelHidden(layout, station.listed.meta) &&
++  (group !== ALL_CHANNELS ||
++    station.copies.some((c) => channelShown(layout, c.listed.meta)));
++
++const lists = Cache.getInstance<string, Station[]>(
++  'jellyfin-live-lists',
++  300,
++  'memory',
++  { clone: false }
++);
++
++/** A group's stations in the user's order, the hidden only `withHidden`. */
++export async function listStations(
++  view: LiveView,
++  group = ALL_CHANNELS,
++  withHidden = false
++): Promise<Station[]> {
++  const { engine, scope, layout, quality, stations } = view;
++  const key = `${scope}|${layout.rev}|${quality.rev}|${group}`;
++  let all = await lists.get(key);
++  if (!all) {
++    all = arrange(
++      asStations(await groupChannels(engine, scope, layout, group), stations),
++      (s) => s.key,
++      layout.moved[group]
++    );
++    await lists.set(key, all, BUILT_TTL);
++  }
++  return withHidden
++    ? all
++    : all.filter((station) => stationShown(layout, station, group));
++}
++
++/** Stations named with every word of the term, led by the one numbered it. */
++export async function searchStations(
++  view: LiveView,
++  term: string,
++  limit: number
++): Promise<Station[]> {
++  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
++  if (!words.length) return [];
++  const all = await listStations(view);
++  const numbered = all.find((s) => s.listed.number === term.trim());
++  const named = all.filter((s) => {
++    // By the provider's name too, as someone may look for "BBC One FHD".
++    const text =
++      `${stationName(view.layout, s)} ${s.copies.map((c) => c.listed.meta.name).join(' ')}`.toLowerCase();
++    return s !== numbered && words.every((w) => text.includes(w));
++  });
++  return [...(numbered ? [numbered] : []), ...named].slice(0, limit);
++}
++
++export interface StationMarks {
++  /** What its best copy is, like `FHD`. */
++  quality?: string;
++  /** Seen playing or checked, not only what its name says. */
++  measured?: boolean;
++  smooth?: boolean;
++  copies?: number;
++  catchup?: boolean;
++}
++
++export function marksOf(station: Station): StationMarks {
++  const [best] = station.copies;
++  const quality = qualityLabel(best.height);
++  return {
++    ...(quality && { quality }),
++    ...(quality && best.measured && { measured: true }),
++    ...(best.fps >= 45 && { smooth: true }),
++    ...(station.copies.length > 1 && { copies: station.copies.length }),
++    ...(station.copies.some((c) => catchupDaysOf(c.listed.meta) > 0) && {
++      catchup: true,
++    }),
++  };
++}
++
++/** Copies in the order to look for a station's guide: one with catch-up first, as its programmes can be played back. */
++const guideOrder = (station: Station): Copy[] => [
++  ...station.copies.filter((c) => catchupDaysOf(c.listed.meta) > 0),
++  ...station.copies.filter((c) => !catchupDaysOf(c.listed.meta)),
++];
++
++/** `programmesFor`, where a station's guide is whichever copy has one. */
++export async function stationGuides(
++  engine: AIOStreams,
++  scope: string,
++  stations: Map<string, Station>,
++  channels: { type: string; id: string }[],
++  from: number,
++  to: number
++): Promise<Map<string, ChannelGuide>> {
++  const found = new Map<string, ChannelGuide>();
++  let left = channels.map((channel) => {
++    const station = stations.get(liveChannelKey(channel));
++    return {
++      channel,
++      from: station
++        ? guideOrder(station).map((c) => c.listed.meta)
++        : ([channel] as { type: string; id: string }[]),
++    };
++  });
++  while (left.length) {
++    const guides = await programmesFor(
++      engine,
++      scope,
++      left.map((l) => l.from[0]),
++      from,
++      to
++    );
++    left = left.flatMap(({ channel, from: [asked, ...others] }) => {
++      const guide = guides.get(liveChannelKey(asked));
++      const key = liveChannelKey(channel);
++      if (guide?.programmes.length || !others.length) {
++        if (guide || !found.has(key))
++          found.set(key, {
++            programmes: guide?.programmes ?? [],
++            meta: guide?.meta && {
++              ...guide.meta,
++              id: channel.id,
++              type: channel.type,
++            },
++          });
++        return [];
++      }
++      return [{ channel, from: others }];
++    });
++  }
++  return found;
++}
++
++/** What a programme's id plays: from the archive of a copy that keeps it, else its station live. */
++export async function stationProgramme(
++  engine: AIOStreams,
++  scope: string,
++  stations: Map<string, Station>,
++  d: ProgramDescriptor
++): Promise<ContentDescriptor> {
++  const station = stations.get(liveChannelKey({ type: d.t, id: d.i }));
++  const copies = station
++    ? guideOrder(station).map((c) => c.listed.meta)
++    : [{ type: d.t, id: d.i } as MetaPreview];
++  if (d.at <= Date.now())
++    for (const meta of copies) {
++      if (station && !catchupDaysOf(meta)) break;
++      const guide = (
++        await programmesFor(engine, scope, [meta], d.at, d.at + 1)
++      ).get(liveChannelKey(meta));
++      const programme = guide?.programmes.find((p) => p.start === d.at);
++      if (programme && caughtUp(guide?.meta, programme.start))
++        return {
++          k: 'episode',
++          t: meta.type,
++          i: meta.id,
++          s: 0,
++          e: 0,
++          v: programme.id,
++        };
++    }
++  return channelOf(d);
++}
++
++/* Checking what copies really are. */
++
++const PROBE_MS = 15_000;
++const BETWEEN_MS = 1_500;
++/** Someone watching keeps the provider's connection to themselves this long after the player last spoke. */
++const WATCHING_MS = 45_000;
++const PAUSE_MS = 10_000;
++/** This many in a row that don't answer is a provider refusing, not channels that are down. */
++const REFUSED = 5;
++const AT_ONCE = 2;
++const RECENT_MS = 7 * 24 * 3_600_000;
++
++export interface QualityCheck {
++  done: number;
++  total: number;
++  running: boolean;
++  /** Waiting for someone to finish watching. */
++  waiting: boolean;
++  down: number;
++  /** Stopped as the provider answered nothing. */
++  refused?: boolean;
++}
++
++interface Job extends QualityCheck {
++  stopped: boolean;
++}
++
++const jobs = new Map<string, Job>();
++const watching = new Map<string, number>();
++
++export function noteWatching(uuid: string, on = true): void {
++  if (on) watching.set(uuid, Date.now());
++  else watching.delete(uuid);
++}
++
++const HTTP_ONLY = 'http,https,tcp,tls,crypto,hls';
++
++/** The picture of a live stream, from its first moments. */
++export function probeLive(
++  url: string,
++  headers: Record<string, string> = {}
++): Promise<Seen> {
++  if (!/^https?:\/\//i.test(url)) return Promise.resolve({ down: true });
++  const lines = Object.entries(headers)
++    .filter(([name, value]) => !/[\r\n]/.test(`${name}${value}`))
++    .map(([name, value]) => `${name}: ${value}\r\n`)
++    .join('');
++  return new Promise((resolve) => {
++    execFile(
++      appConfig.mediaInfo.ffprobePath,
++      [
++        '-v',
++        'error',
++        '-protocol_whitelist',
++        HTTP_ONLY,
++        ...(lines ? ['-headers', lines] : []),
++        '-analyzeduration',
++        '4000000',
++        '-probesize',
++        '4000000',
++        '-select_streams',
++        'v:0',
++        '-show_entries',
++        'stream=height,avg_frame_rate,r_frame_rate',
++        '-of',
++        'json',
++        url,
++      ],
++      { timeout: PROBE_MS, maxBuffer: 1_000_000 },
++      (_error, stdout) => {
++        try {
++          const [stream] =
++            (
++              JSON.parse(stdout) as {
++                streams?: {
++                  height?: number;
++                  avg_frame_rate?: string;
++                  r_frame_rate?: string;
++                }[];
++              }
++            ).streams ?? [];
++          if (!stream?.height) return resolve({ down: true });
++          const rate = (text?: string) => {
++            const [n, d] = (text ?? '').split('/').map(Number);
++            const fps = d ? n / d : 0;
++            return fps > 0 && fps <= 120 ? Math.round(fps) : 0;
++          };
++          const fps = rate(stream.avg_frame_rate) || rate(stream.r_frame_rate);
++          resolve({ height: stream.height, ...(fps && { fps }) });
++        } catch {
++          resolve({ down: true });
++        }
++      }
++    );
++  });
++}
++
++export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
++  const job = jobs.get(scopeKey(user));
++  if (!job) return undefined;
++  const { stopped: _, ...shown } = job;
++  return shown;
++};
++
++export function stopQualityCheck(user: WatchScope): void {
++  const job = jobs.get(scopeKey(user));
++  if (job) job.stopped = true;
++}
++
++const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
++/**
++ * Looks at each copy's picture, one at a time and never while someone watches,
++ * as a provider allows only so many connections.
++ */
++export function startQualityCheck(
++  user: WatchScope,
++  stations: Station[],
++  streamOf: (
++    channel: MetaPreview
++  ) => Promise<{ url: string; headers?: Record<string, string> } | undefined>,
++  quality: LiveQuality
++): QualityCheck {
++  const key = scopeKey(user);
++  const running = [...jobs.values()].filter((j) => j.running).length;
++  const now = jobs.get(key);
++  if (now?.running) return now;
++  if (running >= AT_ONCE)
++    throw new Error('Other checks are running, so try again later');
++  const recent = Date.now() - RECENT_MS;
++  const copies = stations
++    .flatMap((s) => s.copies)
++    .filter((c) => (quality.channels[c.key]?.seen ?? 0) < recent);
++  const job: Job = {
++    done: 0,
++    total: copies.length,
++    running: true,
++    waiting: false,
++    down: 0,
++    stopped: false,
++  };
++  jobs.set(key, job);
++  void (async () => {
++    /** Held back until one answers, so a provider's refusal marks none down. */
++    let silent: string[] = [];
++    for (const copy of copies) {
++      while (
++        !job.stopped &&
++        Date.now() - (watching.get(user.uuid) ?? 0) < WATCHING_MS
++      ) {
++        job.waiting = true;
++        await sleep(PAUSE_MS);
++      }
++      job.waiting = false;
++      if (job.stopped) break;
++      const stream = await streamOf(copy.listed.meta).catch(() => undefined);
++      const seen = stream
++        ? await probeLive(stream.url, stream.headers)
++        : { down: true };
++      if (seen.down) {
++        silent.push(copy.key);
++        if (silent.length >= REFUSED) {
++          job.refused = true;
++          break;
++        }
++      } else {
++        for (const down of silent) {
++          await noteQuality(user, down, { down: true });
++          job.down++;
++        }
++        silent = [];
++        await noteQuality(user, copy.key, seen);
++      }
++      job.done++;
++      await sleep(BETWEEN_MS);
++    }
++  })()
++    .catch((err) =>
++      logger.warn(
++        { err: err instanceof Error ? err.message : err },
++        'live TV quality check failed'
++      )
++    )
++    .finally(() => {
++      job.running = false;
++      job.waiting = false;
++    });
++  return job;
++}
+diff --git a/packages/core/src/jellyfin/types.ts b/packages/core/src/jellyfin/types.ts
+index 47087b05b..e9882ba04 100644
+--- a/packages/core/src/jellyfin/types.ts
++++ b/packages/core/src/jellyfin/types.ts
+@@ -46,6 +46,8 @@ export interface AiostreamsSourceExtension {
+   name: string;
+   description: string;
+   addon: string;
++  /** For a channel, which of its station's copies this is, as `<type>|<id>`. */
++  copy?: string;
+   service?: string;
+   /** Opaque, and the same from every addon that lists the file. */
+   release?: string;
+diff --git a/packages/server/src/routes/jellyfin/context.ts b/packages/server/src/routes/jellyfin/context.ts
+index db7a0c623..1263d7c4e 100644
+--- a/packages/server/src/routes/jellyfin/context.ts
++++ b/packages/server/src/routes/jellyfin/context.ts
+@@ -21,6 +21,10 @@ import {
+   readToken,
+   resolveConfigAlias,
+   memoScope,
++  liveLayout,
++  liveQuality,
++  stationsOf,
++  type LiveView,
+   profileUserId,
+   recordClientAgent,
+   serverId as instanceServerId,
+@@ -73,6 +77,8 @@ export interface JellyfinRequestContext {
+   ownerEngine(): Promise<AIOStreams>;
+   /** Playback memos are keyed by this, so a config change never reuses them. */
+   scope(): string;
++  /** Live TV as its user arranged it, made once per request. */
++  live(): Promise<LiveView>;
+   /** Metas fetched while serving this request, keyed `type|id`. */
+   metas: Map<string, Promise<ParsedMeta | null>>;
+   /** The libraries, resolved once per request; one cache read per catalog. */
+@@ -458,6 +464,7 @@ async function buildContext(
+   let ownerEngine: Promise<AIOStreams> | null = null;
+   let scope: string | null = null;
+   let views: Promise<ViewEntry[]> | null = null;
++  let live: Promise<LiveView> | null = null;
+   let leafEvidence: Promise<LeafEvidence> | null = null;
+   const finalUserData = config.userData;
+   const engineOf = ({ userData, setupKey }: typeof config) =>
+@@ -481,6 +488,17 @@ async function buildContext(
+   };
+   const userId = profileUserId(uuid, profile.id);
+   const watch = watchScopeOf(uuid, profile);
++  const scopeOf = () => (scope ??= memoScope(finalUserData, loaded.version));
++  const getLive = () =>
++    (live ??= (async () => {
++      const [engine, layout, quality] = await Promise.all([
++        getEngine(),
++        liveLayout(watch),
++        liveQuality(watch),
++      ]);
++      const stations = await stationsOf(engine, scopeOf(), layout, quality);
++      return { engine, scope: scopeOf(), layout, quality, stations };
++    })());
+   return {
+     uuid,
+     encryptedPassword,
+@@ -513,7 +531,8 @@ async function buildContext(
+     metas: new Map(),
+     views: getViews,
+     leafEvidence: getLeafEvidence,
+-    scope: () => (scope ??= memoScope(finalUserData, loaded.version)),
++    scope: scopeOf,
++    live: getLive,
+   };
+ }
+ 
+diff --git a/packages/server/src/routes/jellyfin/index.ts b/packages/server/src/routes/jellyfin/index.ts
+index 3e20fd1f4..8d697e8bd 100644
+--- a/packages/server/src/routes/jellyfin/index.ts
++++ b/packages/server/src/routes/jellyfin/index.ts
+@@ -6,6 +6,7 @@ import {
+   config as appConfig,
+   constants,
+   isEncrypted,
++  noteWatching,
+ } from '@aiostreams/core';
+ import {
+   jellyfinApiRateLimiter,
+@@ -207,6 +208,16 @@ export function createJellyfinRouter(): Router {
+   );
+ 
+   router.use(jellyfinContext);
++  // Quality checks stay off the provider's connections while someone watches.
++  router.use((req, _res, next) => {
++    if (req.jf && req.method === 'POST') {
++      if (/^\/sessions\/playing(\/progress)?$/i.test(req.path))
++        noteWatching(req.jf.uuid);
++      else if (/^\/sessions\/playing\/stopped$/i.test(req.path))
++        noteWatching(req.jf.uuid, false);
++    }
++    next();
++  });
+   router.use(webRouter);
+   router.use(systemRouter);
+   router.use(syncPlayRouter);
+diff --git a/packages/server/src/routes/jellyfin/items.ts b/packages/server/src/routes/jellyfin/items.ts
+index 669e842e5..ec8a4fc4c 100644
+--- a/packages/server/src/routes/jellyfin/items.ts
++++ b/packages/server/src/routes/jellyfin/items.ts
+@@ -13,9 +13,12 @@ import {
+   buildProgramItem,
+   channelNumberOf,
+   isChannel,
+-  liveLayout,
+-  renamed,
+-  programmesFor,
++  liveChannelKey,
++  marksOf,
++  stationGuides,
++  stationMeta,
++  stationName,
++  type Station,
+   programmesOf,
+   buildPlaylistsFolder,
+   JellyfinPlaylistRepository,
+@@ -162,6 +165,15 @@ export async function caughtUpOn(
+   return aired.every((ref) => rows.get(itemKeyFor(ref))?.played);
+ }
+ 
++/** A channel's marks, for the app to draw as badges. */
++const marked = (item: JellyfinItem, station: Station | undefined) =>
++  station
++    ? {
++        ...item,
++        aiostreams: { ...(item.aiostreams as object), ...marksOf(station) },
++      }
++    : item;
++
+ /** A channel with its number and what airs on it now, from its own schedule or its guide page. */
+ export async function channelItem(
+   ctx: JellyfinRequestContext,
+@@ -169,52 +181,57 @@ export async function channelItem(
+   playstate?: WatchStateRow
+ ): Promise<JellyfinItem> {
+   const now = Date.now();
+-  const scope = ctx.scope();
++  const { engine, scope, layout, stations } = await ctx.live();
++  const station = stations.get(liveChannelKey(meta));
+   const airing =
+     airingAt(programmesOf(meta), now) ??
+     airingAt(
+-      (
+-        await programmesFor(await ctx.engine(), scope, [meta], now, now + 1)
+-      ).get(`${meta.type}|${meta.id}`)?.programmes ?? [],
++      (await stationGuides(engine, scope, stations, [meta], now, now + 1)).get(
++        liveChannelKey(meta)
++      )?.programmes ?? [],
+       now
+     );
+-  return buildChannelItem(
+-    ctx.build,
+-    renamed(await liveLayout(ctx.watch), meta),
+-    {
++  const named = station
++    ? { ...meta, name: stationName(layout, station) }
++    : meta;
++  return marked(
++    buildChannelItem(ctx.build, named, {
+       number: await channelNumberOf(scope, meta),
+       airing,
+       playstate,
+-    }
++    }),
++    station
+   );
+ }
+ 
+-/** Listed channels with what is on each now, read from their guide pages together. */
+-export async function channelListItems(
++/** Listed stations with what is on each now, read from their guide pages together. */
++export async function stationItems(
+   ctx: JellyfinRequestContext,
+-  channels: { meta: MetaPreview; number?: string }[],
++  listed: Station[],
+   current = true
+ ): Promise<JellyfinItem[]> {
+   const now = Date.now();
++  const { engine, scope, layout, stations } = await ctx.live();
+   const guide = current
+-    ? await programmesFor(
+-        await ctx.engine(),
+-        ctx.scope(),
+-        channels.map((c) => c.meta),
++    ? await stationGuides(
++        engine,
++        scope,
++        stations,
++        listed.map((s) => s.listed.meta),
+         now,
+         now + 1
+       )
+     : undefined;
+   return attachUserData(
+     ctx,
+-    channels.map(({ meta, number }) =>
+-      buildChannelItem(ctx.build, meta, {
+-        number,
+-        airing: airingAt(
+-          guide?.get(`${meta.type}|${meta.id}`)?.programmes ?? [],
+-          now
+-        ),
+-      })
++    listed.map((station) =>
++      marked(
++        buildChannelItem(ctx.build, stationMeta(layout, station), {
++          number: station.listed.number,
++          airing: airingAt(guide?.get(station.key)?.programmes ?? [], now),
++        }),
++        station
++      )
+     )
+   );
+ }
+@@ -231,9 +248,10 @@ async function programItem(
+   const programme =
+     own ??
+     (
+-      await programmesFor(
++      await stationGuides(
+         await ctx.engine(),
+         ctx.scope(),
++        (await ctx.live()).stations,
+         [channelMeta],
+         d.at,
+         d.at + 1
+diff --git a/packages/server/src/routes/jellyfin/library.ts b/packages/server/src/routes/jellyfin/library.ts
+index 7d82c7826..81507b0b2 100644
+--- a/packages/server/src/routes/jellyfin/library.ts
++++ b/packages/server/src/routes/jellyfin/library.ts
+@@ -30,9 +30,8 @@ import {
+   latestSpellings,
+   listResult,
+   addonGroup,
+-  layoutChannels,
+-  liveLayout,
+-  searchLayout,
++  listStations,
++  searchStations,
+   liveCatalogs,
+   listViews,
+   requiresGenre,
+@@ -63,7 +62,7 @@ import {
+ import {
+   attachUserData,
+   boxSetChildren,
+-  channelListItems,
++  stationItems,
+   caughtUpOn,
+   decodeForRequest,
+   decodeItemForRequest,
+@@ -536,13 +535,17 @@ async function handleItems(
+   const pd = parent?.kind === 'descriptor' ? parent.descriptor : null;
+ 
+   if (pd?.k === 'livetv') {
+-    const { channels, total } = await layoutChannels(
+-      engine,
+-      ctx.scope(),
+-      await liveLayout(ctx.watch),
+-      { startIndex, limit, group: genre && addonGroup(genre) }
++    const listed = await listStations(
++      await ctx.live(),
++      genre && addonGroup(genre)
++    );
++    send(
++      req,
++      res,
++      await stationItems(ctx, listed.slice(startIndex, startIndex + limit)),
++      listed.length,
++      startIndex
+     );
+-    send(req, res, await channelListItems(ctx, channels), total, startIndex);
+     return;
+   }
+ 
+@@ -831,19 +834,13 @@ async function handleItems(
+         ? personResults(ctx, searchTerm, startIndex + limit)
+         : [],
+       types?.has('tvchannel')
+-        ? searchLayout(
+-            engine,
+-            ctx.scope(),
+-            await liveLayout(ctx.watch),
+-            searchTerm,
+-            startIndex + limit
+-          )
++        ? searchStations(await ctx.live(), searchTerm, startIndex + limit)
+         : [],
+     ]);
+     const items = [
+       ...filterByType(await itemsFromPreviews(ctx, previews), types),
+       ...people,
+-      ...(await channelListItems(ctx, channels)),
++      ...(await stationItems(ctx, channels)),
+     ];
+     send(
+       req,
+diff --git a/packages/server/src/routes/jellyfin/livetv.ts b/packages/server/src/routes/jellyfin/livetv.ts
+index a4608ebc4..840ee1c48 100644
+--- a/packages/server/src/routes/jellyfin/livetv.ts
++++ b/packages/server/src/routes/jellyfin/livetv.ts
+@@ -8,14 +8,22 @@ import {
+   guideDaysBack,
+   channelHidden,
+   LayoutEditSchema,
+-  layoutChannels,
+   layoutGroups,
+   addonGroup,
+   liveChannelKey,
+   liveLayout,
+-  renamed,
+   liveCatalogs,
+-  programmesFor,
++  encodeItemId,
++  listStations,
++  noteQuality,
++  qualityCheck,
++  qualityLabel,
++  readChannelName,
++  resolveByItem,
++  startQualityCheck,
++  stationGuides,
++  stationName,
++  stopQualityCheck,
+   stripInternal,
+   type JellyfinItem,
+   type LiveLayout,
+@@ -23,11 +31,7 @@ import {
+ } from '@aiostreams/core';
+ import { jf, param, qb, qi, qlist, qs } from './context.js';
+ import type { JellyfinRequestContext } from './context.js';
+-import {
+-  channelListItems,
+-  decodeForRequest,
+-  itemFromDescriptor,
+-} from './items.js';
++import { stationItems, decodeForRequest, itemFromDescriptor } from './items.js';
+ import { send } from './library.js';
+ 
+ /*
+@@ -42,6 +46,8 @@ const MAX_LIMIT = 500;
+ /** Channels read for a request that names none, such as what is on now. */
+ const UNNAMED_CHANNELS = 100;
+ const MAX_FAVOURITES = 200;
++/** Stations one quality check looks at, which takes a few seconds each. */
++const MOST_CHECKED = 300;
+ 
+ const keyOf = liveChannelKey;
+ 
+@@ -181,30 +187,27 @@ router.get(
+       );
+       return;
+     }
+-    const layout = await liveLayout(ctx.watch);
++    const view = await ctx.live();
++    const { layout } = view;
+     const group = await layoutGroupOf(req, ctx);
+     const withHidden = qb(req, 'WithHidden') === true;
+-    const { channels, total } = await layoutChannels(
+-      await ctx.engine(),
+-      ctx.scope(),
+-      layout,
+-      { startIndex, limit, group, withHidden }
+-    );
+-    const items = await channelListItems(
++    const all = await listStations(view, group, withHidden);
++    const listed = all.slice(startIndex, startIndex + limit);
++    const items = await stationItems(
+       ctx,
+-      channels,
++      listed,
+       qb(req, 'AddCurrentProgram') !== false
+     );
+     if (withHidden)
+       items.forEach((item, i) => {
+-        if (channelHidden(layout, channels[i].meta))
++        if (channelHidden(layout, listed[i].listed.meta))
+           item.aiostreams = { ...(item.aiostreams as object), hidden: true };
+       });
+     send(
+       req,
+       res,
+       qb(req, 'EnableFavoriteSorting') ? favouritesFirst(items) : items,
+-      total,
++      all.length,
+       startIndex
+     );
+   })
+@@ -245,8 +248,8 @@ async function programmeItems(
+   const from = airing ? now : (minEnd ?? minStart ?? now);
+   const to = airing ? now + 1 : (maxStart ?? maxEnd ?? from + DAY_MS);
+ 
+-  const engine = await ctx.engine();
+-  const layout = await liveLayout(ctx.watch);
++  const view = await ctx.live();
++  const { engine, layout, stations } = view;
+   const named = list(req, 'ChannelIds');
+   const channels: { meta: MetaPreview; number?: string }[] = [];
+   if (named.length) {
+@@ -258,16 +261,13 @@ async function programmeItems(
+         });
+     }
+   } else {
+-    const listed = await layoutChannels(engine, ctx.scope(), layout, {
+-      startIndex: 0,
+-      limit: UNNAMED_CHANNELS,
+-      group: await layoutGroupOf(req, ctx),
+-    });
+-    channels.push(...listed.channels);
++    const listed = await listStations(view, await layoutGroupOf(req, ctx));
++    channels.push(...listed.slice(0, UNNAMED_CHANNELS).map((s) => s.listed));
+   }
+-  const guide = await programmesFor(
++  const guide = await stationGuides(
+     engine,
+     ctx.scope(),
++    stations,
+     channels.map((c) => c.meta),
+     from,
+     to
+@@ -277,7 +277,12 @@ async function programmeItems(
+   let items: JellyfinItem[] = [];
+   for (const { meta, number } of channels) {
+     const found = guide.get(keyOf(meta));
+-    const channelMeta = renamed(layout, { ...meta, ...found?.meta });
++    const station = stations.get(keyOf(meta));
++    const channelMeta = {
++      ...meta,
++      ...found?.meta,
++      ...(station && { name: stationName(layout, station) }),
++    };
+     const channel = buildChannelItem(ctx.build, channelMeta, { number });
+     for (const p of found?.programmes ?? []) {
+       if (minStart !== undefined && p.start < minStart) continue;
+@@ -355,8 +360,10 @@ router.get(
+ router.get(
+   '/AIOStreams/LiveTv/Groups',
+   jf(async (_req, res, ctx) => {
++    const layout = await liveLayout(ctx.watch);
+     res.json({
+-      groups: layoutGroups(await ctx.engine(), await liveLayout(ctx.watch)),
++      groups: layoutGroups(await ctx.engine(), layout),
++      apart: !!layout.apart,
+     });
+   })
+ );
+@@ -375,19 +382,142 @@ router.post(
+     if (body.channel != null) body.channel = await keyOfItem(body.channel);
+     if (Array.isArray(body.channels))
+       body.channels = await Promise.all(body.channels.map(keyOfItem));
++    if (body.op === 'playFirst') {
++      const of = await keyOfItem(body.of ?? req.body?.channel);
++      const { stations } = await ctx.live();
++      body.copies = stations.get(of ?? '')?.copies.map((c) => c.key);
++      body.channel ??= null;
++    }
+     const edit = LayoutEditSchema.safeParse(body);
+     if (!edit.success) {
+       res.status(400).json({ Message: 'Not a change this server knows' });
+       return;
+     }
+     const engine = await ctx.engine();
++    const { quality, stations } = await ctx.live();
+     const layout = await editLiveLayout(
+       engine,
+-      ctx.scope(),
+       ctx.watch,
+-      edit.data
++      edit.data,
++      async (layout, group) =>
++        (
++          await listStations(
++            { engine, scope: ctx.scope(), layout, quality, stations },
++            group,
++            true
++          )
++        ).map((s) => s.key)
++    );
++    res.json({ groups: layoutGroups(engine, layout), apart: !!layout.apart });
++  })
++);
++
++/** A station's copies, best first, and those the user keeps apart from it. */
++router.get(
++  '/AIOStreams/LiveTv/Copies',
++  jf(async (req, res, ctx) => {
++    const d = await decodeForRequest(ctx, qs(req, 'ItemId') ?? '');
++    const { layout, stations } = await ctx.live();
++    const station =
++      d?.kind === 'descriptor' && d.descriptor.k === 'movie'
++        ? stations.get(keyOf({ type: d.descriptor.t, id: d.descriptor.i }))
++        : undefined;
++    if (!station) {
++      res.status(404).json({ Message: 'Channel not found' });
++      return;
++    }
++    const name = readChannelName(station.listed.meta.name ?? '').station;
++    const own = new Set(station.copies.map((c) => c.key));
++    const others = [...new Set(stations.values())]
++      .flatMap((s) => s.copies)
++      .filter((c) => !own.has(c.key) && name && c.read.station === name);
++    res.json({
++      copies: [...station.copies, ...others].map((c) => ({
++        id: encodeItemId({
++          k: 'movie',
++          t: c.listed.meta.type,
++          i: c.listed.meta.id,
++        }),
++        name: c.listed.meta.name ?? '',
++        quality: qualityLabel(c.height),
++        fps: c.fps || undefined,
++        measured: c.measured,
++        down: c.down,
++        first: !!layout.channels[c.key]?.first,
++        apart: !own.has(c.key),
++        /** The one it is listed as, which can't leave it. */
++        listed: c.key === station.key,
++      })),
++    });
++  })
++);
++
++/** What the app saw of a channel's copy as it played, or that it didn't. */
++router.post(
++  '/AIOStreams/LiveTv/Played',
++  jf(async (req, res, ctx) => {
++    const itemId = String(field(req, 'ItemId') ?? '')
++      .replace(/-/g, '')
++      .toLowerCase();
++    const memo = await resolveByItem(ctx.uuid, ctx.scope(), itemId);
++    const source = memo?.sources.find(
++      (s) => s.msid === field(req, 'MediaSourceId')
+     );
+-    res.json({ groups: layoutGroups(engine, layout) });
++    const copy = source?.extension.copy;
++    const within = (value: unknown, most: number) => {
++      const n = Math.round(Number(value));
++      return n > 0 && n <= most ? n : undefined;
++    };
++    const height = within(field(req, 'Height'), 5_000);
++    const down = flag(req, 'Failed') === true;
++    if (copy && (height || down))
++      await noteQuality(
++        ctx.watch,
++        copy,
++        down ? { down } : { height, fps: within(field(req, 'FrameRate'), 120) }
++      );
++    res.status(204).end();
++  })
++);
++
++router.get(
++  '/AIOStreams/LiveTv/Check',
++  jf((_req, res, ctx) => {
++    res.json({ check: qualityCheck(ctx.watch) ?? null });
++  })
++);
++
++/** Looks at the real picture of a group's copies, or `Stop`s doing so. */
++router.post(
++  '/AIOStreams/LiveTv/Check',
++  jf(async (req, res, ctx) => {
++    if (flag(req, 'Stop')) {
++      stopQualityCheck(ctx.watch);
++      res.json({ check: qualityCheck(ctx.watch) ?? null });
++      return;
++    }
++    const view = await ctx.live();
++    const { engine, quality } = view;
++    const listed = await listStations(view, field(req, 'Group'));
++    try {
++      const check = startQualityCheck(
++        ctx.watch,
++        listed.slice(0, MOST_CHECKED),
++        async (meta) => {
++          const answer = await engine.getStreams(meta.id, meta.type);
++          const stream = answer.data?.streams.find((s) => !!s.url);
++          return stream?.url
++            ? { url: stream.url, headers: stream.requestHeaders }
++            : undefined;
++        },
++        quality
++      );
++      res.json({ check: { ...check, stopped: undefined } });
++    } catch (err) {
++      res
++        .status(409)
++        .json({ Message: err instanceof Error ? err.message : 'Not now' });
++    }
+   })
+ );
+ 
+diff --git a/packages/server/src/routes/jellyfin/playback.ts b/packages/server/src/routes/jellyfin/playback.ts
+index d06db9eac..6fafdd2b2 100644
+--- a/packages/server/src/routes/jellyfin/playback.ts
++++ b/packages/server/src/routes/jellyfin/playback.ts
+@@ -7,7 +7,8 @@ import {
+   encodeItemId,
+   lookupFor,
+   couldHaveSegments,
+-  programmeTarget,
++  liveChannelKey,
++  stationProgramme,
+   isMemoFresh,
+   offeredSources,
+   playableSources,
+@@ -119,7 +120,8 @@ async function locate(
+   let d = decoded.descriptor;
+   let playedId = itemId;
+   if (d.k === 'program') {
+-    d = await programmeTarget(await ctx.engine(), ctx.scope(), d);
++    const { engine, scope, stations } = await ctx.live();
++    d = await stationProgramme(engine, scope, stations, d);
+     // Live, it shares the channel's memo, so either id finds the same session.
+     if (d.k !== 'episode') playedId = encodeItemId(d);
+   }
+@@ -154,6 +156,7 @@ async function locate(
+ 
+ /* A client retrying a failed play must not rerun the pipeline against an addon that is failing. */
+ const EMPTY_MEMO_REUSE_MS = 30_000;
++const REORDER_MS = 60_000;
+ 
+ async function ensureMemo(
+   loc: Located,
+@@ -172,6 +175,24 @@ async function ensureMemo(
+   return resolvePlayback(loc.ctx, descriptor, { force: true, all: opts.all });
+ }
+ 
++/** A station whose copies changed places since its versions were listed. */
++async function reordered({
++  ctx,
++  descriptor: d,
++  memo,
++  requestedMsid,
++}: Located): Promise<boolean> {
++  if (!memo || requestedMsid || d.k !== 'movie') return false;
++  // Only channels, whose versions carry the copy they are.
++  if (!memo.sources.some((s) => s.extension.copy)) return false;
++  const { stations, quality } = await ctx.live();
++  // A best copy with nothing to play would otherwise ask again each time.
++  if (memo.createdAt >= quality.at && Date.now() - memo.createdAt < REORDER_MS)
++    return false;
++  const best = stations.get(liveChannelKey({ type: d.t, id: d.i }))?.copies[0];
++  return !!best && memo.sources[0]?.extension.copy !== best.key;
++}
++
+ /**
+  * With `AllVersions`, the versions past the version limit too, running the
+  * pipeline again when they are no longer kept.
+@@ -185,7 +206,12 @@ async function versionsFor(
+   all: boolean;
+ }> {
+   const all = bodyOf(req).AllVersions === true;
+-  let memo = await ensureMemo(loc, { ...listingOptions(req, loc), all });
++  const options = listingOptions(req, loc);
++  let memo = await ensureMemo(loc, {
++    ...options,
++    force: options.force || (await reordered(loc)),
++    all,
++  });
+   if (!memo || !all) return { memo, sources: memo?.sources ?? [], all };
+   // A version the memo has plays without a new search.
+   const named = loc.requestedMsid;
+diff --git a/packages/server/src/routes/jellyfin/resolve.ts b/packages/server/src/routes/jellyfin/resolve.ts
+index 29c8d7957..5d5e2f278 100644
+--- a/packages/server/src/routes/jellyfin/resolve.ts
++++ b/packages/server/src/routes/jellyfin/resolve.ts
+@@ -28,7 +28,10 @@ import {
+   generateBingeGroup,
+   writeMoreSources,
+   writePlaybackMemo,
++  liveChannelKey,
++  type AIOStreams,
+   type ContentDescriptor,
++  type Copy,
+   type MediaSourceRecord,
+   type ParsedMeta,
+   type ParsedStream,
+@@ -254,6 +257,46 @@ function keepEnrichedSubtitles(
+   }
+ }
+ 
++/** Each copy's streams, best copy first; one that answers nothing leaves the rest. */
++async function copiesStreams(
++  engine: AIOStreams,
++  copies: Copy[],
++  copyOf: Map<ParsedStream, Copy>
++): Promise<Awaited<ReturnType<AIOStreams['getStreams']>>> {
++  const answers = await Promise.all(
++    copies.map(({ listed: { meta } }) =>
++      engine.getStreams(meta.id, meta.type).catch(() => undefined)
++    )
++  );
++  const found = answers.flatMap((answer, i) =>
++    // Copied, as an answer is cached and shared, and two copies may have one address.
++    ((answer?.data?.streams ?? []) as ParsedStream[]).map((stream) => {
++      const own = { ...stream };
++      copyOf.set(own, copies[i]);
++      return own;
++    })
++  );
++  const first = answers.find((a) => a !== undefined);
++  if (!first)
++    return engine.getStreams(
++      copies[0].listed.meta.id,
++      copies[0].listed.meta.type
++    );
++  return {
++    ...first,
++    data: first.data && { ...first.data, streams: found },
++    errors: found.length ? [] : answers.flatMap((a) => a?.errors ?? []),
++  };
++}
++
++function copyLabel(copy: Copy): { name: string; description: string } {
++  // Its name already says what it claims to be.
++  const seen = copy.measured
++    ? `${copy.height}p${copy.fps ? ` ${copy.fps}fps` : ''}`
++    : '';
++  return { name: copy.listed.meta.name ?? '', description: seen };
++}
++
+ async function resolveUncached(
+   ctx: JellyfinRequestContext,
+   d: ContentDescriptor,
+@@ -279,9 +322,18 @@ async function resolveUncached(
+       : stream;
+   const inline = (target.streams ?? []) as ParsedStream[];
+   const ownPlayable = inline.filter((s) => isPlayable(s, FULL_SUPPORT));
++  // A station plays its best copy, with the others after it as its versions.
++  const copies =
++    liveContent && !ownPlayable.length && d.k === 'movie'
++      ? ((await ctx.live()).stations.get(liveChannelKey({ type: d.t, id: d.i }))
++          ?.copies ?? [])
++      : [];
++  const copyOf = new Map<ParsedStream, Copy>();
+   const streamsRes = ownPlayable.length
+     ? undefined
+-    : await engine.getStreams(target.videoId, target.type);
++    : copies.length > 1
++      ? await copiesStreams(engine, copies, copyOf)
++      : await engine.getStreams(target.videoId, target.type);
+   const all = (
+     ownPlayable.length ? inline : (streamsRes?.data?.streams ?? [])
+   ) as ParsedStream[];
+@@ -293,6 +345,8 @@ async function resolveUncached(
+     ? createFormatter(streamContext.toFormatterContext(playable))
+     : null;
+   const format = async (stream: ParsedStream) => {
++    const copy = copyOf.get(stream);
++    if (copy) return copyLabel(copy);
+     const fallback = {
+       name: stream.originalName || stream.addon.name,
+       description: stream.originalDescription || '',
+@@ -347,6 +401,11 @@ async function resolveUncached(
+       )
+     );
+   }
++  if (copies.length)
++    for (const [i, raw] of listed.entries()) {
++      const record = i < top.length ? sources[i] : moreSources[i - top.length];
++      record.extension.copy = copyOf.get(raw)?.key ?? copies[0].key;
++    }
+ 
+   /* Last and outside the version cap: the first source is what a client plays
+    * when it is given no choice. */
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+index c8ee7e50a..6dd0c4985 100644
+--- a/packages/server/src/routes/jellyfin/sports.ts
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -4,9 +4,10 @@ import {
+   buildProgramItem,
+   config as appConfig,
+   channelShown,
+-  liveLayout,
++  liveChannelKey,
++  marksOf,
+   matchGame,
+-  renamed,
++  stationMeta,
+   SPORTS_LEAGUES,
+   sportsChannels,
+   sportsGames,
+@@ -82,7 +83,7 @@ router.get(
+   jf(async (req, res, ctx) => {
+     const [from, to] = windowOf(req, MAX_CHANNEL_WINDOW_MS);
+     const { games } = await sportsGames(leaguesOf(req), from, to);
+-    const layout = await liveLayout(ctx.watch);
++    const { layout, stations } = await ctx.live();
+     const found = games.length
+       ? await sportsChannels(
+           await ctx.engine(),
+@@ -95,15 +96,25 @@ router.get(
+     const channels = found.filter((c) => channelShown(layout, c.listed.meta));
+     const matches = Object.fromEntries(
+       games.flatMap((game) => {
+-        const matched = matchGame(game, channels);
++        // A station once, by whichever of its copies names the game best.
++        const seen = new Set<string>();
++        const matched = matchGame(game, channels).filter(({ channel }) => {
++          const key = liveChannelKey(channel.listed.meta);
++          const station = stations.get(key)?.key ?? key;
++          return !seen.has(station) && !!seen.add(station);
++        });
+         if (!matched.length) return [];
+         return [
+           [
+             game.id,
+             matched.map(({ channel, kind, programme }) => {
+-              const { number } = channel.listed;
+-              const meta = renamed(layout, channel.listed.meta);
++              const station = stations.get(liveChannelKey(channel.listed.meta));
++              const { number } = station?.listed ?? channel.listed;
++              const meta = station
++                ? stationMeta(layout, station)
++                : channel.listed.meta;
+               const item = buildChannelItem(ctx.build, meta, { number });
++              if (station) item.aiostreams = marksOf(station);
+               return {
+                 kind,
+                 channel: stripInternal(item),
+diff --git a/packages/web/src/app/arrange-channels/_components/arrange-list.tsx b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
+index 60f0c171d..abeb985c9 100644
+--- a/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
++++ b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
+@@ -16,6 +16,8 @@ export interface ArrangeRow {
+   hidden: boolean;
+   note?: string;
+   logo?: string;
++  /** Shown before the note. */
++  marks?: React.ReactNode;
+ }
+ 
+ /**
+@@ -280,6 +282,7 @@ export function ArrangeList({
+                 >
+                   {row.name}
+                 </span>
++                {!carried && row.marks}
+                 {carried ? (
+                   <span className="flex-none text-xs font-semibold">
+                     {held ? <Trans>Moving</Trans> : <Trans>Saving</Trans>}
+diff --git a/packages/web/src/app/arrange-channels/page.tsx b/packages/web/src/app/arrange-channels/page.tsx
+index e07810d4c..127392233 100644
+--- a/packages/web/src/app/arrange-channels/page.tsx
++++ b/packages/web/src/app/arrange-channels/page.tsx
+@@ -5,7 +5,10 @@ import {
+   BiEditAlt,
+   BiFolderPlus,
+   BiHide,
++  BiLayer,
++  BiLayerMinus,
+   BiMove,
++  BiPulse,
+   BiPlus,
+   BiReset,
+   BiShow,
+@@ -35,8 +38,11 @@ import {
+   isHidden,
+   useChangeLayout,
+   useLayoutGroups,
++  useMerged,
+   type LiveGroup,
+ } from '@/features/live-tv/layout';
++import { ChannelMarks, marksOf } from '@/features/live-tv/channel-marks';
++import { CopiesDialog, useQualityCheck } from '@/features/live-tv/copies';
+ import { openLayoutDialog } from '@/features/live-tv/layout-dialogs';
+ import { ArrangeList, type ArrangeRow } from './_components/arrange-list';
+ 
+@@ -106,6 +112,11 @@ export function ArrangeChannelsPage({
+   );
+   const [options, setOptions] = React.useState<Options | null>(null);
+   const [resetting, setResetting] = React.useState(false);
++  const [checking, setChecking] = React.useState(false);
++  const [copiesOf, setCopiesOf] = React.useState<BaseItemDto>();
++  const merged = useMerged();
++  const quality = useQualityCheck();
++  const { done: checked = 0, total: toCheck = 0 } = quality.check ?? {};
+   const [carryChannel, setCarryChannel] = React.useState(carried);
+   const [carryGroup, setCarryGroup] = React.useState<string>();
+   const root = React.useRef<HTMLDivElement>(null);
+@@ -148,6 +159,7 @@ export function ArrangeChannelsPage({
+     hidden: flips.hidden(c.Id!, isHidden(c)),
+     note: c.ChannelNumber ?? undefined,
+     logo: posterUrl(client, c, { maxWidth: 96 }) ?? undefined,
++    marks: <ChannelMarks channel={c} />,
+   });
+   const hideGroups = (ids: string[] | null, hidden: boolean) =>
+     flips.during(
+@@ -174,6 +186,8 @@ export function ArrangeChannelsPage({
+     else move('up');
+   };
+   const groupName = groups.find((g) => g.id === group)?.name ?? t`All channels`;
++  const optionsChannel = channels.find((c) => c.Id === options?.row.id);
++  const copiesCount = (optionsChannel && marksOf(optionsChannel).copies) ?? 1;
+   const allShown = groups.every((g) => !g.hidden);
+ 
+   return (
+@@ -221,6 +235,24 @@ export function ArrangeChannelsPage({
+                 {allShown ? t`Hide all groups` : t`Show all groups`}
+               </BarButton>
+             )}
++            <BarButton
++              icon={merged ? <BiLayerMinus /> : <BiLayer />}
++              onClick={() => void change({ op: 'mergeCopies', merge: !merged })}
++            >
++              {merged ? t`List every copy` : t`Merge copies`}
++            </BarButton>
++            <BarButton
++              icon={<BiPulse />}
++              onClick={() =>
++                quality.check?.running ? quality.stop() : setChecking(true)
++              }
++            >
++              {!quality.check?.running
++                ? t`Check quality`
++                : quality.check.waiting
++                  ? t`Paused while you watch`
++                  : t`Checking ${checked} of ${toCheck}`}
++            </BarButton>
+             <BarButton icon={<BiReset />} onClick={() => setResetting(true)}>
+               <Trans>Start over</Trans>
+             </BarButton>
+@@ -384,6 +416,16 @@ export function ArrangeChannelsPage({
+                 <Trans>Take out of this group</Trans>
+               </Option>
+             )}
++            {merged && (
++              <Option
++                icon={<BiLayer />}
++                onPress={act(() =>
++                  setCopiesOf(channels.find((c) => c.Id === options.row.id))
++                )}
++              >
++                {copiesCount > 1 ? t`Copies (${copiesCount})` : t`Copies`}
++              </Option>
++            )}
+             <Option
+               icon={options.row.hidden ? <BiShow /> : <BiHide />}
+               onPress={act(() => hideChannel(options.row))}
+@@ -432,6 +474,37 @@ export function ArrangeChannelsPage({
+           </div>
+         )}
+       </Modal>
++      <CopiesDialog channel={copiesOf} onClose={() => setCopiesOf(undefined)} />
++      <Modal
++        data-ui="dialog"
++        data-name="check-quality"
++        open={checking}
++        onOpenChange={setChecking}
++        title={t`Check the quality of ${groupName}?`}
++        description={t`The server opens each channel for a few seconds to see its real picture. It takes one connection from your provider while it runs, and pauses while you watch something.`}
++        contentClass="max-w-md"
++        footer={
++          <>
++            <Button
++              intent="gray-outline"
++              className="rounded-full"
++              onClick={() => setChecking(false)}
++            >
++              <Trans>Cancel</Trans>
++            </Button>
++            <Button
++              intent="white"
++              className="rounded-full"
++              onClick={() => {
++                setChecking(false);
++                quality.start(group);
++              }}
++            >
++              <Trans>Check</Trans>
++            </Button>
++          </>
++        }
++      />
+       <Modal
+         data-ui="dialog"
+         data-name="arrange-reset"
+diff --git a/packages/web/src/app/live-tv/_components/channel-details.tsx b/packages/web/src/app/live-tv/_components/channel-details.tsx
+index 256868fb7..c22bf28e5 100644
+--- a/packages/web/src/app/live-tv/_components/channel-details.tsx
++++ b/packages/web/src/app/live-tv/_components/channel-details.tsx
+@@ -24,6 +24,7 @@ import {
+   startOf,
+ } from '@/features/live-tv/live-tv';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { ChannelMarks } from '@/features/live-tv/channel-marks';
+ import { CachedImage } from '@/components/cached-image';
+ import { FindButton } from '@/features/live-tv/find-and-stream';
+ 
+@@ -130,12 +131,15 @@ export function ChannelDetails({
+       <div className="space-y-2">
+         <p
+           data-name="channel"
+-          className="truncate text-sm font-semibold text-[--muted]"
++          className="flex items-center gap-2 text-sm font-semibold text-[--muted]"
+         >
+-          {channel.ChannelNumber && (
+-            <span className="tabular-nums">{channel.ChannelNumber} · </span>
+-          )}
+-          {channel.Name}
++          <span className="truncate">
++            {channel.ChannelNumber && (
++              <span className="tabular-nums">{channel.ChannelNumber} · </span>
++            )}
++            {channel.Name}
++          </span>
++          <ChannelMarks channel={channel} className="ms-0" />
+         </p>
+         {current ? (
+           <>
+@@ -264,6 +268,10 @@ export function ProgrammeDetails({
+           <span className="tabular-nums">{channel.ChannelNumber} · </span>
+         )}
+         {channel.Name}
++        <ChannelMarks
++          channel={channel}
++          className="ms-2 inline-flex align-middle"
++        />
+       </p>
+       <h2
+         data-name="programme"
+diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
+index 3dd33f5ab..00dceb437 100644
+--- a/packages/web/src/app/live-tv/_components/guide.tsx
++++ b/packages/web/src/app/live-tv/_components/guide.tsx
+@@ -8,6 +8,7 @@ import { airTime, clockTime } from '@/lib/format';
+ import { move, runAction } from '@/lib/input';
+ import { caughtUp, endOf, startOf } from '@/features/live-tv/live-tv';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { ChannelMarks } from '@/features/live-tv/channel-marks';
+ import { CachedImage } from '@/components/cached-image';
+ import { OVERSCAN, useKeyFocus } from '@/features/live-tv/channel-list';
+ import { useOpenItemMenu } from '@/components/media/item-menu';
+@@ -19,7 +20,7 @@ const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
+ /** Left held this long goes back in time rather than to the groups. */
+ const HOLD_MS = 600;
+ const RULER = 32;
+-const CHANNEL_COLUMN = 264;
++const CHANNEL_COLUMN = 296;
+ const PX_PER_MINUTE = 5;
+ const MINUTE = 60_000;
+ const DAY = 24 * 60 * MINUTE;
+@@ -641,6 +642,7 @@ const GuideRow = React.memo(function GuideRow({
+             <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
+               {channel.Name}
+             </span>
++            <ChannelMarks channel={channel} />
+           </>
+         ) : (
+           <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
+diff --git a/packages/web/src/app/player/page.tsx b/packages/web/src/app/player/page.tsx
+index 4d0a415c4..dcb40e87c 100644
+--- a/packages/web/src/app/player/page.tsx
++++ b/packages/web/src/app/player/page.tsx
+@@ -4,6 +4,13 @@ import React from 'react';
+ import { createPortal } from 'react-dom';
+ import { toast } from '@/lib/toast';
+ import { useQueryClient } from '@tanstack/react-query';
++import {
++  hasOtherCopies,
++  nextLive,
++  noteLiveFailed,
++  reportCopy,
++  useCopyReport,
++} from '@/lib/playback/live-copies';
+ import {
+   BiArrowBack,
+   BiChevronDown,
+@@ -471,17 +478,29 @@ function useNextLiveVersion(
+   source: SourceInfo,
+   playlist?: string
+ ) {
++  const { client } = useSession();
+   const queryClient = useQueryClient();
+   const infoOptions = usePlaybackInfoOptions();
+   return async (): Promise<boolean> => {
++    noteLiveFailed(item.Id!, source.Id!);
++    if (source.aiostreams?.copy)
++      reportCopy(client, item.Id!, source.Id!, { Failed: true });
+     const info = await queryClient
+       .fetchQuery(infoOptions(item.Id!))
+       .catch(() => undefined);
+-    const versions = playableSources(info);
+-    const index = versions.findIndex((v) => v.Id === source.Id) + 1;
+-    const next = versions[index];
++    const playing = titleOf(playbackNow());
++    if (
++      playing &&
++      // The guide starts a channel without naming a version.
++      (playing.itemId !== item.Id ||
++        (!!playing.sourceId && playing.sourceId !== source.Id))
++    )
++      return true;
++    const next = nextLive(item.Id!, playableSources(info), source.Id!);
+     if (!next) return false;
+-    appLog('info', `live: trying version ${index + 1} of ${versions.length}`);
++    appLog('info', `live: ${source.Id} gave up, trying ${next.Id}`);
++    const { Name: name } = next;
++    if (next.aiostreams?.copy && name) toast(t`Switched to ${name}`);
+     playOn({ itemId: item.Id!, sourceId: next.Id!, startMs: 0, playlist });
+     return true;
+   };
+@@ -554,8 +573,13 @@ function useReporting(
+   const lasting = useFeature('versions') || !source.aiostreams;
+ 
+   React.useEffect(() => {
+-    if (started && lasting) lastVersions.set(item.Id!, lastVersionOf(source));
+-  }, [started, lasting, item.Id, source]);
++    if (!started) return;
++    // A station goes back to its best copy next time.
++    if (item.Type === 'TvChannel' && source.aiostreams?.copy)
++      lastVersions.set(item.Id!, undefined);
++    else if (lasting) lastVersions.set(item.Id!, lastVersionOf(source));
++  }, [started, lasting, item.Id, item.Type, source]);
++  useCopyReport(started, item, source);
+   React.useEffect(() => {
+     if (started && item.Type === 'TvChannel')
+       noteChannelPlayed(user.Id!, item.Id!);
+@@ -1014,6 +1038,7 @@ function Player({
+     },
+     // A party plays one version for everyone.
+     onLiveFailed: playlistItemId ? undefined : nextLiveVersion,
++    liveAlternatives: !playlistItemId && hasOtherCopies(item),
+     onFailover: playlistItemId ? undefined : nextVersion,
+     stream: engine?.stream,
+     thumbnails: engine ? false : undefined,
+diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
+index 88be3c3ca..b15ebb1c7 100644
+--- a/packages/web/src/features/live-tv/channel-list.tsx
++++ b/packages/web/src/features/live-tv/channel-list.tsx
+@@ -8,6 +8,7 @@ import { airTime } from '@/lib/format';
+ import { focusOn, move, runAction } from '@/lib/input';
+ import { airedShare, airingAt, startOf, useSchedules } from './live-tv';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { ChannelMarks } from './channel-marks';
+ import { CachedImage } from '@/components/cached-image';
+ import { useOpenItemMenu } from '@/components/media/item-menu';
+ 
+@@ -378,6 +379,7 @@ const ChannelRow = React.memo(function ChannelRow({
+                 className="flex-none text-xs text-[--muted]"
+               />
+             )}
++            <ChannelMarks channel={channel} />
+           </p>
+           {current ? (
+             <>
+diff --git a/packages/web/src/features/live-tv/channel-marks.tsx b/packages/web/src/features/live-tv/channel-marks.tsx
+new file mode 100644
+index 000000000..69d56c465
+--- /dev/null
++++ b/packages/web/src/features/live-tv/channel-marks.tsx
+@@ -0,0 +1,76 @@
++import { t } from '@lingui/core/macro';
++import { BiHistory } from 'react-icons/bi';
++import { cn } from '@aiostreams/ui/core/styling';
++import type { StationMarks } from '@aiostreams/core';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++
++export const marksOf = (channel: BaseItemDto): StationMarks =>
++  (channel as { aiostreams?: StationMarks }).aiostreams ?? {};
++
++/**
++ * A quality as a small badge: solid once the picture was seen to be that,
++ * an outline while only the channel's name says so.
++ */
++export function QualityBadge({
++  quality,
++  measured = false,
++  inverted = false,
++}: {
++  quality: string;
++  measured?: boolean;
++  /** On a light row. */
++  inverted?: boolean;
++}) {
++  const label = measured
++    ? t`${quality}, checked`
++    : t`${quality}, by its name only`;
++  return (
++    <span
++      data-ui="quality-badge"
++      data-measured={measured || undefined}
++      title={label}
++      aria-label={label}
++      className={cn(
++        'flex-none rounded border px-1 text-[0.625rem] font-bold leading-4 tracking-wide',
++        measured
++          ? inverted
++            ? 'border-transparent bg-black/80 text-white'
++            : 'border-transparent bg-white/85 text-black'
++          : inverted
++            ? 'border-black/40 text-black/70'
++            : 'border-white/30 text-gray-300'
++      )}
++    >
++      {quality}
++    </span>
++  );
++}
++
++/** After a channel's name: whether its programmes can be played back, and its quality. */
++export function ChannelMarks({
++  channel,
++  className,
++}: {
++  channel: BaseItemDto;
++  className?: string;
++}) {
++  const { quality, measured, catchup } = marksOf(channel);
++  if (!quality && !catchup) return null;
++  return (
++    <span
++      className={cn('ms-auto flex flex-none items-center gap-1', className)}
++    >
++      {catchup && (
++        <span
++          data-ui="catchup-mark"
++          title={t`Catch-up`}
++          aria-label={t`Catch-up`}
++          className="flex size-4 items-center justify-center rounded-full bg-white/15 text-[0.7rem]"
++        >
++          <BiHistory aria-hidden />
++        </span>
++      )}
++      {quality && <QualityBadge quality={quality} measured={measured} />}
++    </span>
++  );
++}
+diff --git a/packages/web/src/features/live-tv/copies.tsx b/packages/web/src/features/live-tv/copies.tsx
+new file mode 100644
+index 000000000..534484ec5
+--- /dev/null
++++ b/packages/web/src/features/live-tv/copies.tsx
+@@ -0,0 +1,191 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { useQuery, useQueryClient } from '@tanstack/react-query';
++import { BiSolidStar, BiStar } from 'react-icons/bi';
++import type { QualityCheck } from '@aiostreams/core';
++import { Button } from '@aiostreams/ui/button';
++import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
++import { Modal } from '@aiostreams/ui/modal';
++import { cn } from '@aiostreams/ui/core/styling';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey } from '@/lib/jellyfin/queries';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { toast } from '@/lib/toast';
++import { QualityBadge } from './channel-marks';
++import { useChangeLayout } from './layout';
++
++interface Copy {
++  id: string;
++  name: string;
++  quality?: string;
++  fps?: number;
++  measured: boolean;
++  down: boolean;
++  first: boolean;
++  apart: boolean;
++  listed: boolean;
++}
++
++/** A station's copies, in the order they are tried. */
++export function CopiesDialog({
++  channel,
++  onClose,
++}: {
++  channel: BaseItemDto | undefined;
++  onClose(): void;
++}) {
++  const { client } = useSession();
++  const key = useKey();
++  const change = useChangeLayout();
++  const copies = useQuery({
++    queryKey: [...key, 'live-channels', 'copies', channel?.Id],
++    queryFn: async () =>
++      (
++        await client.get<{ copies: Copy[] }>('/AIOStreams/LiveTv/Copies', {
++          ItemId: channel!.Id,
++        })
++      ).copies,
++    enabled: !!channel,
++  });
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="copies"
++      open={!!channel}
++      onOpenChange={(open) => !open && onClose()}
++      title={channel?.Name ?? undefined}
++      description={t`The first that works is played. Star one to have it go first.`}
++      contentClass="max-w-xl"
++    >
++      {copies.isLoading ? (
++        <LoadingSpinner />
++      ) : (
++        <ol className="space-y-1">
++          {copies.data?.map(({ fps, ...copy }, i) => (
++            <li
++              key={copy.id}
++              data-ui="copy"
++              className={cn(
++                'flex items-center gap-3 rounded-xl bg-white/[0.03] p-2 ps-3',
++                copy.apart && 'opacity-70'
++              )}
++            >
++              <span className="w-4 flex-none text-sm tabular-nums text-[--muted]">
++                {copy.apart ? '' : i + 1}
++              </span>
++              <span className="min-w-0 flex-1">
++                <span className="flex items-center gap-2">
++                  <span className="truncate text-sm font-medium">
++                    {copy.name}
++                  </span>
++                  {copy.quality && (
++                    <QualityBadge
++                      quality={copy.quality}
++                      measured={copy.measured}
++                    />
++                  )}
++                </span>
++                <span className="block text-xs text-[--muted]">
++                  {copy.apart
++                    ? t`Listed by itself`
++                    : copy.down
++                      ? t`Didn't play lately, so it is tried last`
++                      : copy.measured
++                        ? fps
++                          ? t`Checked, ${fps} frames a second`
++                          : t`Checked`
++                        : t`Not checked yet`}
++                </span>
++              </span>
++              {!copy.apart && (
++                <Button
++                  size="sm"
++                  intent={copy.first ? 'white' : 'gray-subtle'}
++                  className="flex-none rounded-full"
++                  aria-pressed={copy.first}
++                  leftIcon={copy.first ? <BiSolidStar /> : <BiStar />}
++                  onClick={() =>
++                    void change({
++                      op: 'playFirst',
++                      of: channel!.Id!,
++                      channel: copy.first ? null : copy.id,
++                    })
++                  }
++                >
++                  <Trans>First</Trans>
++                </Button>
++              )}
++              {!copy.listed && (
++                <Button
++                  size="sm"
++                  intent="gray-subtle"
++                  className="flex-none rounded-full"
++                  onClick={() =>
++                    void change({
++                      op: 'separate',
++                      channel: copy.id,
++                      apart: !copy.apart,
++                    })
++                  }
++                >
++                  {copy.apart ? t`Merge` : t`Separate`}
++                </Button>
++              )}
++            </li>
++          ))}
++        </ol>
++      )}
++    </Modal>
++  );
++}
++
++const POLL_MS = 3_000;
++
++/** Checks what a group's copies really are, on the server. */
++export function useQualityCheck() {
++  const { client } = useSession();
++  const queries = useQueryClient();
++  const key = useKey();
++  const status = useQuery({
++    queryKey: [...key, 'live-check'],
++    queryFn: async () =>
++      (
++        await client.get<{ check: QualityCheck | null }>(
++          '/AIOStreams/LiveTv/Check'
++        )
++      ).check,
++    refetchInterval: (query) => (query.state.data?.running ? POLL_MS : false),
++  });
++  const check = status.data;
++  const was = React.useRef(false);
++  React.useEffect(() => {
++    if (was.current && !check?.running) {
++      void queries.invalidateQueries({ queryKey: [...key, 'live-channels'] });
++      if (check?.refused)
++        toast.error(
++          t`Your provider stopped answering, so the check ended. Try again later.`
++        );
++      else if (check) toast.success(t`Channel quality checked`);
++    }
++    was.current = !!check?.running;
++  }, [check, queries, key]);
++  const send = async (body: object) => {
++    try {
++      const { check } = await client.post<{ check: QualityCheck | null }>(
++        '/AIOStreams/LiveTv/Check',
++        body
++      );
++      queries.setQueryData([...key, 'live-check'], check);
++      if (check && !check.running && !check.total)
++        toast(t`Everything here was checked this week`);
++    } catch {
++      toast.error(t`Could not start the check`);
++    }
++  };
++  return {
++    check,
++    start: (group: string) => void send({ Group: group }),
++    stop: () => void send({ Stop: true }),
++  };
++}
+diff --git a/packages/web/src/features/live-tv/layout.ts b/packages/web/src/features/live-tv/layout.ts
+index 0f1228ec6..464492a20 100644
+--- a/packages/web/src/features/live-tv/layout.ts
++++ b/packages/web/src/features/live-tv/layout.ts
+@@ -24,22 +24,39 @@ export type LayoutChange =
+   | { op: 'addGroup'; name: string; channel?: string }
+   | { op: 'deleteGroup'; group: string }
+   | { op: 'groupChannel'; group: string; channel: string; member: boolean }
++  | { op: 'separate'; channel: string; apart: boolean }
++  /** `of` is any of the station's copies. */
++  | { op: 'playFirst'; of: string; channel: string | null }
++  | { op: 'mergeCopies'; merge: boolean }
+   | { op: 'reset' };
+ 
+-/** Every group in the user's order, the hidden with them. */
+-export function useLayoutGroups() {
++interface Layout {
++  groups: LiveGroup[];
++  /** Copies of a station are listed one by one. */
++  apart: boolean;
++}
++
++function useLayout<T>(select: (layout: Layout) => T) {
+   const { client } = useSession();
+   const offered = useFeature('liveLayout');
+   return useQuery({
+     queryKey: [...useKey(), 'live-groups'],
+-    queryFn: async () =>
+-      (await client.get<{ groups: LiveGroup[] }>('/AIOStreams/LiveTv/Groups'))
+-        .groups,
++    queryFn: () => client.get<Layout>('/AIOStreams/LiveTv/Groups'),
++    select,
+     enabled: offered,
+     staleTime: 5 * 60_000,
+   });
+ }
+ 
++const groupsOf = (layout: Layout) => layout.groups;
++const mergedIn = (layout: Layout) => !layout.apart;
++
++/** Every group in the user's order, the hidden with them. */
++export const useLayoutGroups = () => useLayout(groupsOf);
++
++/** Whether a station's copies are listed as one. */
++export const useMerged = () => useLayout(mergedIn).data ?? true;
++
+ /** Resolves once the lists show the change; a failed one says so. */
+ export function useChangeLayout() {
+   const { client } = useSession();
+@@ -48,11 +65,11 @@ export function useChangeLayout() {
+   return React.useCallback(
+     async (change: LayoutChange): Promise<boolean> => {
+       try {
+-        const { groups } = await client.post<{ groups: LiveGroup[] }>(
++        const layout = await client.post<Layout>(
+           '/AIOStreams/LiveTv/Layout',
+           change
+         );
+-        queries.setQueryData([...key, 'live-groups'], groups);
++        queries.setQueryData([...key, 'live-groups'], layout);
+         void queries.invalidateQueries({
+           queryKey: [...key, 'sports-channels'],
+         });
+diff --git a/packages/web/src/lib/hosts/shell/picture.ts b/packages/web/src/lib/hosts/shell/picture.ts
+index 870cf6004..5b0a0c51c 100644
+--- a/packages/web/src/lib/hosts/shell/picture.ts
++++ b/packages/web/src/lib/hosts/shell/picture.ts
+@@ -1,3 +1,4 @@
++import { notePicture } from '@/lib/playback/picture-size';
+ import type { PictureSurface, VideoClock } from '@/lib/subtitles/surface';
+ import type { ShellAnswer } from './bridge';
+ 
+@@ -84,6 +85,7 @@ export function appPicture(): AppPicture {
+         height: m.videoHeight ?? clock.height,
+         frameRate: m.frameRate ?? clock.frameRate,
+       };
++      notePicture(clock.height, clock.frameRate);
+       clockAt = performance.now();
+       clocks.forEach((changed) => changed(clock));
+       if (resized) moves.forEach((moved) => moved());
+diff --git a/packages/web/src/lib/hosts/tizen/player.ts b/packages/web/src/lib/hosts/tizen/player.ts
+index e6f2b14b8..b5c3239f8 100644
+--- a/packages/web/src/lib/hosts/tizen/player.ts
++++ b/packages/web/src/lib/hosts/tizen/player.ts
+@@ -1,3 +1,4 @@
++import { notePicture } from '@/lib/playback/picture-size';
+ import { t } from '@lingui/core/macro';
+ import { plainCueText, type SubtitleCue } from '@/lib/subtitles/cues';
+ import {
+@@ -372,6 +373,7 @@ export const avPlayEngine: EngineFactory = (emit) => {
+ 
+       const onPrepared = () => {
+         videoSize = videoSizeOf(av);
++        notePicture(videoSize?.height);
+         moved.forEach((onMoved) => onMoved());
+         audioTracks = tracksOf(av, 'AUDIO');
+         textTracks = tracksOf(av, 'TEXT');
+diff --git a/packages/web/src/lib/playback/controller.ts b/packages/web/src/lib/playback/controller.ts
+index 79f2b6213..cb95bc2e2 100644
+--- a/packages/web/src/lib/playback/controller.ts
++++ b/packages/web/src/lib/playback/controller.ts
+@@ -241,6 +241,8 @@ export interface PlayerOptions {
+   onAdvance?: (next: QueuedItem) => void;
+   /** Moves on from a live source that kept failing; false when there is nothing else to play. */
+   onLiveFailed?: () => Promise<boolean>;
++  /** There is another copy to move on to, so a dead live source is given up on sooner. */
++  liveAlternatives?: boolean;
+   /** Plays the next version from `positionMs`; false when there is nothing else to play. */
+   onFailover?: (positionMs: number) => Promise<boolean>;
+   /** The engine in the app serving the file, whose stats get a page. */
+diff --git a/packages/web/src/lib/playback/live-copies.ts b/packages/web/src/lib/playback/live-copies.ts
+new file mode 100644
+index 000000000..9e93ad3b1
+--- /dev/null
++++ b/packages/web/src/lib/playback/live-copies.ts
+@@ -0,0 +1,86 @@
++import React from 'react';
++import { useQueryClient } from '@tanstack/react-query';
++import type { BaseItemDto, SourceInfo } from '@/lib/jellyfin/types';
++import type { JellyfinClient } from '@/lib/jellyfin/client';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey } from '@/lib/jellyfin/queries';
++import { pictureSize } from './picture-size';
++
++/** One that failed is left alone this long, so a dead station ends rather than going round. */
++const FAILED_MS = 2 * 60_000;
++
++const failed = new Map<string, number>();
++const keyOf = (itemId: string, sourceId: string) => `${itemId}|${sourceId}`;
++
++export function noteLiveFailed(itemId: string, sourceId: string): void {
++  failed.set(keyOf(itemId, sourceId), Date.now());
++}
++
++/** The best version that hasn't just failed, as a pick by hand may have been a lesser one. */
++export function nextLive(
++  itemId: string,
++  versions: SourceInfo[],
++  current: string,
++  now = Date.now()
++): SourceInfo | undefined {
++  return versions.find(
++    (v) =>
++      v.Id !== current &&
++      now - (failed.get(keyOf(itemId, v.Id!)) ?? -Infinity) > FAILED_MS
++  );
++}
++
++export const hasOtherCopies = (item: BaseItemDto): boolean =>
++  ((item as { aiostreams?: { copies?: number } }).aiostreams?.copies ?? 1) > 1;
++
++/** Tells the server what a channel's copy turned out to be. */
++export function reportCopy(
++  client: JellyfinClient,
++  itemId: string,
++  sourceId: string,
++  seen: { Failed: true } | { Height: number; FrameRate?: number }
++): Promise<unknown> {
++  return client
++    .post('/AIOStreams/LiveTv/Played', {
++      ItemId: itemId,
++      MediaSourceId: sourceId,
++      ...seen,
++    })
++    .catch(() => undefined);
++}
++
++/** Streams that adapt start small, so the size is taken once it settled. */
++const SETTLED_MS = 12_000;
++
++/** Reports the real picture of a copy once it has played a while. */
++export function useCopyReport(
++  started: boolean,
++  item: BaseItemDto,
++  source: SourceInfo
++): void {
++  const { client } = useSession();
++  const queries = useQueryClient();
++  const key = useKey();
++  const copy = item.Type === 'TvChannel' ? source.aiostreams?.copy : undefined;
++  const latest = React.useRef({ queries, key });
++  latest.current = { queries, key };
++  React.useEffect(() => {
++    if (!started || !copy) return;
++    let sent = '';
++    const report = async () => {
++      const size = pictureSize.get();
++      if (!size) return;
++      const said = `${size.height}|${Math.round(size.frameRate ?? 0)}`;
++      if (said === sent) return;
++      sent = said;
++      await reportCopy(client, item.Id!, source.Id!, {
++        Height: size.height,
++        FrameRate: size.frameRate,
++      });
++      const { queries, key } = latest.current;
++      void queries.invalidateQueries({ queryKey: [...key, 'live-channels'] });
++    };
++    const timer = setInterval(() => void report(), SETTLED_MS);
++    return () => clearInterval(timer);
++  }, [started, copy, client, item.Id, source.Id]);
++}
+diff --git a/packages/web/src/lib/playback/live-recovery.ts b/packages/web/src/lib/playback/live-recovery.ts
+index 940653aa8..3db260288 100644
+--- a/packages/web/src/lib/playback/live-recovery.ts
++++ b/packages/web/src/lib/playback/live-recovery.ts
+@@ -10,6 +10,12 @@ const OUTAGE_LIMIT_MS = 20_000;
+ /** Playback this long without a hitch ends the outage. */
+ const HEALTHY_MS = 15_000;
+ const START_LIMIT_MS = 20_000;
++/** With another copy to move on to, waiting on a dead one costs more than leaving it. */
++const START_LIMIT_OTHERS_MS = 8_000;
++const PLAYED_TRIES_OTHERS = 2;
++/** Long enough for a provider to let go of the channel left before. */
++const RETRY_OTHERS_MS = 1_000;
++const REOPEN_LIMIT_OTHERS_MS = 4_000;
+ /** Some players wait on a dead stream without ever failing. */
+ const REOPEN_LIMIT_MS = 10_000;
+ const STALL_LIMIT_MS = 10_000;
+@@ -25,6 +31,8 @@ interface Actions {
+   failed(error: string | null, retry?: () => void): Promise<void>;
+   showNotice(shown: boolean): void;
+   positionMs(): number;
++  /** Whether another copy can take over from this one. */
++  alternatives(): boolean;
+ }
+ 
+ export interface LiveRecovery {
+@@ -58,10 +66,14 @@ export function useLiveRecovery(
+     }
+     const stuck = setTimeout(
+       () => outage.dropped(started ? 'stalled' : 'never-started'),
+-      started ? STALL_LIMIT_MS : START_LIMIT_MS
++      started
++        ? STALL_LIMIT_MS
++        : latest.current.alternatives()
++          ? START_LIMIT_OTHERS_MS
++          : START_LIMIT_MS
+     );
+     return () => clearTimeout(stuck);
+-  }, [outage, live, started, waiting, paused, error]);
++  }, [outage, latest, live, started, waiting, paused, error]);
+ 
+   return live ? outage : null;
+ }
+@@ -86,14 +98,18 @@ class Outage implements LiveRecovery {
+     if (now - this.reopenedAt < STALE_EVENT_MS) return;
+     this.stopTimers();
+     if (!this.tries) this.since = now;
+-    const tries = this.played ? DELAYS_MS.length : UNPLAYED_TRIES;
++    const tries = this.triesFor(why);
+     if (this.tries >= tries || now - this.since > OUTAGE_LIMIT_MS) {
+       appLog('warn', `live: ${why}; giving up after ${this.tries} reopens`);
+       this.end();
+       void this.actions.current.failed(null, () => this.reopen());
+       return;
+     }
+-    const delay = DELAYS_MS[this.tries++];
++    const first = !this.played && this.actions.current.alternatives();
++    const delay = Math.max(
++      DELAYS_MS[this.tries++],
++      first ? RETRY_OTHERS_MS : 0
++    );
+     appLog('info', `live: ${why}; reopen ${this.tries} in ${delay} ms`);
+     this.notice ??= setTimeout(
+       () => this.actions.current.showNotice(true),
+@@ -102,6 +118,14 @@ class Outage implements LiveRecovery {
+     this.timer = setTimeout(() => this.reopen(), delay);
+   }
+ 
++  private triesFor(why: string): number {
++    if (!this.actions.current.alternatives())
++      return this.played ? DELAYS_MS.length : UNPLAYED_TRIES;
++    if (this.played) return PLAYED_TRIES_OTHERS;
++    // One that was waited on already has had its chance.
++    return why === 'never-started' ? 0 : 1;
++  }
++
+   unsupported(error: string): void {
+     appLog('warn', `live: unsupported: ${error}`);
+     this.end();
+@@ -131,7 +155,9 @@ class Outage implements LiveRecovery {
+     this.reopenedAt = Date.now();
+     this.timer = setTimeout(
+       () => this.dropped('reopen-timed-out'),
+-      REOPEN_LIMIT_MS
++      this.actions.current.alternatives()
++        ? REOPEN_LIMIT_OTHERS_MS
++        : REOPEN_LIMIT_MS
+     );
+     this.actions.current.reopen();
+     let last = this.actions.current.positionMs();
+diff --git a/packages/web/src/lib/playback/picture-size.ts b/packages/web/src/lib/playback/picture-size.ts
+new file mode 100644
+index 000000000..206604551
+--- /dev/null
++++ b/packages/web/src/lib/playback/picture-size.ts
+@@ -0,0 +1,11 @@
++import { createLive } from '@/lib/live-value';
++
++/** The playing picture's real size, as its engine reports it. */
++export const pictureSize = createLive<{
++  height: number;
++  frameRate?: number;
++} | null>(null);
++
++export function notePicture(height?: number, frameRate?: number): void {
++  if (height) pictureSize.set({ height, frameRate });
++}
+diff --git a/packages/web/src/lib/playback/use-player.ts b/packages/web/src/lib/playback/use-player.ts
+index de74af2ea..db342c215 100644
+--- a/packages/web/src/lib/playback/use-player.ts
++++ b/packages/web/src/lib/playback/use-player.ts
+@@ -253,6 +253,7 @@ export function usePlayer(
+     },
+     showNotice: (shown) => patch({ reconnecting: shown }),
+     positionMs: () => playhead.positionMs,
++    alternatives: () => !!latest.current.liveAlternatives,
+   });
+ 
+   const settingsPick = React.useRef<string | null>(null);
+diff --git a/packages/web/src/lib/playback/video.ts b/packages/web/src/lib/playback/video.ts
+index a3f4a083a..557186576 100644
+--- a/packages/web/src/lib/playback/video.ts
++++ b/packages/web/src/lib/playback/video.ts
+@@ -1,3 +1,4 @@
++import { notePicture } from '@/lib/playback/picture-size';
+ import { t } from '@lingui/core/macro';
+ import type React from 'react';
+ import { currentHost } from '@/lib/hosts';
+@@ -384,7 +385,9 @@ export function videoEngine(
+             loaded();
+           },
+           durationchange: () => set({ durationMs: el.duration * 1000 || 0 }),
++          resize: () => notePicture(el.videoHeight),
+           playing: () => {
++            notePicture(el.videoHeight);
+             embedded?.setPlaying(true);
+             set({ started: true, paused: false, waiting: false });
+           },
+-- 
+2.43.0
+

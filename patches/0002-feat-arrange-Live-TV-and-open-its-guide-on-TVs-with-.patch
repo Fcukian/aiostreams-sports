@@ -1,0 +1,3288 @@
+From d590297bea133bf03871e253611e7a437591b5c1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 17:30:20 +0000
+Subject: [PATCH 02/10] feat: arrange Live TV, and open its guide on TVs with
+ groups beside it
+
+---
+ packages/core/src/jellyfin/index.ts           |   1 +
+ .../core/src/jellyfin/live-layout.test.ts     | 116 ++++
+ packages/core/src/jellyfin/live-layout.ts     | 539 ++++++++++++++++++
+ packages/server/src/routes/jellyfin/items.ts  |  16 +-
+ .../server/src/routes/jellyfin/library.ts     |  25 +-
+ packages/server/src/routes/jellyfin/livetv.ts |  94 ++-
+ packages/server/src/routes/jellyfin/sports.ts |  17 +-
+ packages/server/src/routes/jellyfin/system.ts |   2 +
+ .../_components/arrange-list.tsx              | 327 +++++++++++
+ .../web/src/app/arrange-channels/page.tsx     | 467 +++++++++++++++
+ .../web/src/app/live-tv/_components/guide.tsx |  97 +++-
+ packages/web/src/app/live-tv/page.tsx         |  86 ++-
+ packages/web/src/app/settings/browsing.tsx    |  12 +
+ .../web/src/components/media/item-menu.tsx    |   2 +
+ packages/web/src/components/shell/layout.tsx  |   2 +
+ .../web/src/features/live-tv/channel-list.tsx |  17 +-
+ .../web/src/features/live-tv/group-panel.tsx  | 143 +++++
+ .../src/features/live-tv/layout-dialogs.tsx   | 271 +++++++++
+ packages/web/src/features/live-tv/layout.ts   |  73 +++
+ packages/web/src/features/live-tv/live-tv.ts  |  52 +-
+ packages/web/src/features/player/controls.tsx |   5 +
+ packages/web/src/features/player/live.tsx     | 107 +++-
+ .../features/player/picture-in-picture.tsx    |   5 +-
+ packages/web/src/lib/jellyfin/server-info.ts  |   3 +-
+ packages/web/src/lib/paths.ts                 |   8 +
+ packages/web/src/lib/settings/index.ts        |   2 +
+ packages/web/src/router.tsx                   |  16 +
+ 27 files changed, 2427 insertions(+), 78 deletions(-)
+ create mode 100644 packages/core/src/jellyfin/live-layout.test.ts
+ create mode 100644 packages/core/src/jellyfin/live-layout.ts
+ create mode 100644 packages/web/src/app/arrange-channels/_components/arrange-list.tsx
+ create mode 100644 packages/web/src/app/arrange-channels/page.tsx
+ create mode 100644 packages/web/src/features/live-tv/group-panel.tsx
+ create mode 100644 packages/web/src/features/live-tv/layout-dialogs.tsx
+ create mode 100644 packages/web/src/features/live-tv/layout.ts
+
+diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
+index a993adfd4..53bf22537 100644
+--- a/packages/core/src/jellyfin/index.ts
++++ b/packages/core/src/jellyfin/index.ts
+@@ -19,3 +19,4 @@ export * from './tmdb-titles.js';
+ export * from './suggestions/index.js';
+ export * from './livetv.js';
+ export * from './sports/index.js';
++export * from './live-layout.js';
+diff --git a/packages/core/src/jellyfin/live-layout.test.ts b/packages/core/src/jellyfin/live-layout.test.ts
+new file mode 100644
+index 000000000..776bb700d
+--- /dev/null
++++ b/packages/core/src/jellyfin/live-layout.test.ts
+@@ -0,0 +1,116 @@
++import { beforeAll, describe, expect, it, vi } from 'vitest';
++import type { LiveLayout, LayoutEdit } from './live-layout.js';
++
++// What reads the database and addons isn't what is tested here.
++vi.mock('../db/repositories/jellyfin.js', () => ({ JellyfinRepository: {} }));
++vi.mock('../utils/cache.js', () => ({ Cache: { getInstance: () => ({}) } }));
++vi.mock('./livetv.js', () => ({}));
++vi.mock('./library.js', () => ({}));
++
++let m: typeof import('./live-layout.js');
++beforeAll(async () => {
++  m = await import('./live-layout.js');
++});
++const same = (s: string) => s;
++const keys = ['a', 'b', 'c', 'd', 'e'];
++const edit = (layout: LiveLayout, e: LayoutEdit, seen = {}) =>
++  m.applyLayoutEdit(layout, e, seen);
++
++describe('moving channels', () => {
++  it('puts one where it was dropped, and keeps the rest in order', () => {
++    const moved = m.movedPlaces(keys, undefined, 'd', 0);
++    expect(m.arrange(keys, same, moved)).toEqual(['d', 'a', 'b', 'c', 'e']);
++  });
++  it('shows every order as it was left, move after move', () => {
++    let moved: Record<string, number> | undefined;
++    let shown = keys;
++    for (const [key, to] of [
++      ['d', 0],
++      ['e', 0],
++      ['a', 4],
++      ['d', 3],
++      ['b', 1],
++    ] as const) {
++      const want = shown.filter((k) => k !== key);
++      want.splice(to, 0, key);
++      moved = m.movedPlaces(shown, moved, key, to);
++      shown = m.arrange(keys, same, moved);
++      expect(shown).toEqual(want);
++    }
++  });
++  it('takes new channels in without losing the order', () => {
++    const moved = m.movedPlaces(keys, undefined, 'e', 0);
++    expect(m.arrange([...keys, 'new'], same, moved)).toEqual([
++      'e',
++      'a',
++      'b',
++      'c',
++      'd',
++      'new',
++    ]);
++  });
++  it('keeps the place of one that is gone for now', () => {
++    const moved = m.movedPlaces(keys, undefined, 'c', 0);
++    const later = m.movedPlaces(['a', 'b', 'd', 'e'], moved, 'e', 0);
++    expect(later.c).toBe(0);
++    expect(m.arrange(['a', 'b'], same, moved)).toEqual(['a', 'b']);
++  });
++});
++
++describe('editing', () => {
++  const meta = (id: string, genres?: string[]) =>
++    ({ type: 'tv', id, genres }) as never;
++  it('hides, renames and undoes both without a trace', () => {
++    let l = edit(m.NO_LAYOUT, {
++      op: 'hideChannels',
++      channels: ['tv|1'],
++      hidden: true,
++    });
++    l = edit(l, { op: 'renameChannel', channel: 'tv|1', name: 'One' });
++    expect(m.channelShown(l, meta('1'))).toBe(false);
++    expect(m.renamed(l, { type: 'tv', id: '1' })).toMatchObject({
++      name: 'One',
++    });
++    l = edit(l, { op: 'hideChannels', channels: ['tv|1'], hidden: false });
++    l = edit(l, { op: 'renameChannel', channel: 'tv|1', name: null });
++    expect(l.channels).toEqual({});
++  });
++  it('hides a channel only once all its groups are', () => {
++    const l = edit(m.NO_LAYOUT, {
++      op: 'hideGroups',
++      groups: ['g:News'],
++      hidden: true,
++    });
++    expect(m.channelShown(l, meta('1', ['News']))).toBe(false);
++    expect(m.channelShown(l, meta('1', ['News', 'UK']))).toBe(true);
++    expect(m.channelShown(l, meta('1'))).toBe(true);
++  });
++  it("fills, orders and deletes a group of the user's", () => {
++    let l = edit(m.NO_LAYOUT, {
++      op: 'addGroup',
++      name: 'Mine',
++      channel: 'tv|1',
++    });
++    const group = `own:${l.own[0].id}`;
++    l = edit(l, { op: 'groupChannel', group, channel: 'tv|2', member: true });
++    l = edit(l, { op: 'groupChannel', group, channel: 'tv|2', member: true });
++    expect(l.own[0].channels).toEqual(['tv|1', 'tv|2']);
++    l = edit(
++      l,
++      { op: 'moveChannel', group, channel: 'tv|2', to: 0 },
++      { channels: ['tv|1', 'tv|2'] }
++    );
++    expect(l.own[0].channels).toEqual(['tv|2', 'tv|1']);
++    expect(edit(l, { op: 'deleteGroup', group }).own).toEqual([]);
++  });
++  it('refuses what it does not know', () => {
++    expect(m.LayoutEditSchema.safeParse({ op: 'x' }).success).toBe(false);
++    expect(
++      m.LayoutEditSchema.safeParse({
++        op: 'renameChannel',
++        channel: 'a',
++        name: ' ',
++      }).success
++    ).toBe(false);
++  });
++});
+diff --git a/packages/core/src/jellyfin/live-layout.ts b/packages/core/src/jellyfin/live-layout.ts
+new file mode 100644
+index 000000000..1a424391e
+--- /dev/null
++++ b/packages/core/src/jellyfin/live-layout.ts
+@@ -0,0 +1,539 @@
++import { randomUUID } from 'node:crypto';
++import { z } from 'zod';
++import type { MetaPreview } from '../db/schemas.js';
++import { JellyfinRepository } from '../db/repositories/jellyfin.js';
++import type { AIOStreams } from '../main/index.js';
++import { Cache } from '../utils/cache.js';
++import type { WatchScope } from '../watch-state/types.js';
++import { genreOptions } from './library.js';
++import {
++  listChannels,
++  liveCatalogs,
++  searchChannels,
++  type ListedChannel,
++} from './livetv.js';
++
++/*
++ * How a user arranges Live TV: channels and groups hidden, renamed and moved,
++ * and groups of their own. Kept on the server, so every device lists the same.
++ */
++
++const Text = z.string().trim().min(1).max(80);
++const Key = z.string().max(600);
++
++const LayoutSchema = z.object({
++  /** Changes with every edit, so lists made from an older one aren't reused. */
++  rev: z.string(),
++  channels: z.record(
++    Key,
++    z.object({ hidden: z.literal(true).optional(), name: Text.optional() })
++  ),
++  groups: z.record(
++    z.string(),
++    z.object({ hidden: z.literal(true).optional(), name: Text.optional() })
++  ),
++  groupOrder: z.array(z.string()),
++  own: z.array(
++    z.object({ id: z.string(), name: Text, channels: z.array(Key) })
++  ),
++  /** Places of the channels moved in each group; the rest keep their order around them. */
++  moved: z.record(z.string(), z.record(Key, z.number().int().min(0))),
++});
++export type LiveLayout = z.infer<typeof LayoutSchema>;
++
++export const NO_LAYOUT: LiveLayout = {
++  rev: '',
++  channels: {},
++  groups: {},
++  groupOrder: [],
++  own: [],
++  moved: {},
++};
++
++/** Every channel; an addon's group is `g:<name>`, and one of the user's `own:<id>`. */
++export const ALL_CHANNELS = 'all';
++const ADDON = 'g:';
++const OWN = 'own:';
++export const addonGroup = (genre: string) => ADDON + genre;
++const genreOf = (group: string) =>
++  group.startsWith(ADDON) ? group.slice(ADDON.length) : undefined;
++
++export const liveChannelKey = (c: { type: string; id: string }) =>
++  `${c.type}|${c.id}`;
++
++const Group = z.string().min(1).max(300);
++/** Changes to a layout. Channels are named by `<type>|<id>`. */
++export const LayoutEditSchema = z.discriminatedUnion('op', [
++  z.object({
++    op: z.literal('hideChannels'),
++    channels: z.array(Key).min(1).max(500),
++    hidden: z.boolean(),
++  }),
++  z.object({
++    op: z.literal('renameChannel'),
++    channel: Key,
++    name: Text.nullable(),
++  }),
++  z.object({
++    op: z.literal('moveChannel'),
++    group: Group,
++    channel: Key,
++    to: z.number().int().min(0),
++  }),
++  z.object({
++    op: z.literal('hideGroups'),
++    /** Every group where it names none. */
++    groups: z.array(Group).max(2000).nullable(),
++    hidden: z.boolean(),
++  }),
++  z.object({
++    op: z.literal('renameGroup'),
++    group: Group,
++    name: Text.nullable(),
++  }),
++  z.object({
++    op: z.literal('moveGroup'),
++    group: Group,
++    to: z.number().int().min(0),
++  }),
++  z.object({
++    op: z.literal('addGroup'),
++    name: Text,
++    channel: Key.optional(),
++  }),
++  z.object({ op: z.literal('deleteGroup'), group: Group }),
++  z.object({
++    op: z.literal('groupChannel'),
++    group: Group,
++    channel: Key,
++    member: z.boolean(),
++  }),
++  z.object({ op: z.literal('reset') }),
++]);
++export type LayoutEdit = z.infer<typeof LayoutEditSchema>;
++
++export interface LiveGroup {
++  id: string;
++  name: string;
++  own: boolean;
++  hidden: boolean;
++}
++
++const PREF = 'aiostreams:live-layout';
++const held = Cache.getInstance<string, LiveLayout>(
++  'jellyfin-live-layout',
++  2_000,
++  'memory',
++  { clone: false }
++);
++/** Short, as another replica may hold the edit. */
++const HELD_TTL = 60;
++
++const scopeKey = (scope: WatchScope) => `${scope.uuid}|${scope.profile}`;
++
++async function readLayout(scope: WatchScope): Promise<LiveLayout> {
++  const stored = await JellyfinRepository.getDisplayPrefs(scope, PREF, PREF);
++  const parsed = stored && LayoutSchema.safeParse(stored);
++  return parsed && parsed.success ? parsed.data : NO_LAYOUT;
++}
++
++export async function liveLayout(scope: WatchScope): Promise<LiveLayout> {
++  const key = scopeKey(scope);
++  const cached = await held.get(key);
++  if (cached) return cached;
++  const layout = await readLayout(scope);
++  await held.set(key, layout, HELD_TTL);
++  return layout;
++}
++
++const moveTo = <T>(list: T[], from: number, to: number): T[] => {
++  const out = [...list];
++  const [taken] = out.splice(from, 1);
++  out.splice(Math.min(to, out.length), 0, taken);
++  return out;
++};
++
++/** Puts the moved ones at their places, among the rest in the order they came. */
++export function arrange<T>(
++  list: T[],
++  keyOf: (item: T) => string,
++  moved: Record<string, number> | undefined
++): T[] {
++  if (!moved || !Object.keys(moved).length) return list;
++  const placed = list
++    .filter((item) => moved[keyOf(item)] !== undefined)
++    .sort((a, b) => moved[keyOf(a)] - moved[keyOf(b)]);
++  const out = list.filter((item) => moved[keyOf(item)] === undefined);
++  for (const item of placed)
++    out.splice(Math.min(moved[keyOf(item)], out.length), 0, item);
++  return out;
++}
++
++/** A move's new places: the others moved before shift with it, as the user saw. */
++export function movedPlaces(
++  keys: string[],
++  moved: Record<string, number> | undefined,
++  key: string,
++  to: number
++): Record<string, number> {
++  const from = keys.indexOf(key);
++  if (from < 0) return moved ?? {};
++  const order = moveTo(keys, from, to);
++  const at = new Map(order.map((k, i) => [k, i]));
++  const next: Record<string, number> = {};
++  // One the addon dropped for now keeps its place for its return.
++  for (const k of new Set([...Object.keys(moved ?? {}), key]))
++    next[k] = at.get(k) ?? moved![k];
++  return next;
++}
++
++const listed = Cache.getInstance<string, ListedChannel[]>(
++  'jellyfin-live-arranged',
++  300,
++  'memory',
++  { clone: false }
++);
++const LISTED_TTL = 5 * 60;
++const MOST_CHANNELS = 20_000;
++
++/** The whole list; one call reads only so many pages of each catalog. */
++async function everyChannel(
++  engine: AIOStreams,
++  scope: string,
++  genre?: string
++): Promise<ListedChannel[]> {
++  let last: ListedChannel[] = [];
++  for (;;) {
++    const { channels, total } = await listChannels(engine, scope, {
++      startIndex: 0,
++      limit: MOST_CHANNELS,
++      genre,
++    });
++    if (channels.length >= total || channels.length <= last.length)
++      return channels;
++    last = channels;
++  }
++}
++
++/** A group's channels in the user's order, the hidden ones among them. */
++async function arranged(
++  engine: AIOStreams,
++  scope: string,
++  layout: LiveLayout,
++  group: string
++): Promise<ListedChannel[]> {
++  const key = `${scope}|${layout.rev}|${group}`;
++  const cached = await listed.get(key);
++  if (cached) return cached;
++  const genre = genreOf(group);
++  let channels = await everyChannel(engine, scope, genre);
++  if (group.startsWith(OWN)) {
++    const members = layout.own.find((g) => OWN + g.id === group)?.channels;
++    const byKey = new Map(channels.map((c) => [liveChannelKey(c.meta), c]));
++    channels = (members ?? [])
++      .map((k) => byKey.get(k))
++      .filter((c): c is ListedChannel => !!c);
++  } else
++    channels = arrange(
++      channels,
++      (c) => liveChannelKey(c.meta),
++      layout.moved[group]
++    );
++  await listed.set(key, channels, LISTED_TTL);
++  return channels;
++}
++
++const genresOf = (meta: MetaPreview): string[] =>
++  Array.isArray(meta.genres)
++    ? meta.genres.filter((g): g is string => typeof g === 'string')
++    : [];
++
++export const channelHidden = (layout: LiveLayout, meta: MetaPreview) =>
++  !!layout.channels[liveChannelKey(meta)]?.hidden;
++
++/** Shown among all channels: not hidden, nor only in groups that are. */
++export function channelShown(layout: LiveLayout, meta: MetaPreview): boolean {
++  if (channelHidden(layout, meta)) return false;
++  const genres = genresOf(meta);
++  return (
++    !genres.length || genres.some((g) => !layout.groups[addonGroup(g)]?.hidden)
++  );
++}
++
++/** With the user's own name for it. */
++export function renamed<M extends { type: string; id: string }>(
++  layout: LiveLayout,
++  meta: M
++): M {
++  const name = layout.channels[liveChannelKey(meta)]?.name;
++  return name ? { ...meta, name } : meta;
++}
++
++/** A group's channels as the user arranged them. */
++export async function layoutChannels(
++  engine: AIOStreams,
++  scope: string,
++  layout: LiveLayout,
++  opts: {
++    startIndex: number;
++    limit: number;
++    group?: string;
++    /** Lists the hidden too, for arranging them. */
++    withHidden?: boolean;
++  }
++): Promise<{ channels: ListedChannel[]; total: number }> {
++  const group = opts.group ?? ALL_CHANNELS;
++  const name = (c: ListedChannel) => ({ ...c, meta: renamed(layout, c.meta) });
++  // Nothing moved or hidden, a page is read without the rest of the list.
++  if (
++    !opts.withHidden &&
++    !group.startsWith(OWN) &&
++    !layout.moved[group] &&
++    !Object.values(layout.channels).some((c) => c.hidden) &&
++    (group !== ALL_CHANNELS ||
++      !Object.values(layout.groups).some((g) => g.hidden))
++  ) {
++    const page = await listChannels(engine, scope, {
++      startIndex: opts.startIndex,
++      limit: opts.limit,
++      genre: genreOf(group),
++    });
++    return { channels: page.channels.map(name), total: page.total };
++  }
++  const all = await arranged(engine, scope, layout, group);
++  const shown = opts.withHidden
++    ? all
++    : all.filter(({ meta }) =>
++        group === ALL_CHANNELS
++          ? channelShown(layout, meta)
++          : !channelHidden(layout, meta)
++      );
++  return {
++    channels: shown
++      .slice(opts.startIndex, opts.startIndex + opts.limit)
++      .map(name),
++    total: shown.length,
++  };
++}
++
++/** Channels found by the user's names for them too, the hidden left out. */
++export async function searchLayout(
++  engine: AIOStreams,
++  scope: string,
++  layout: LiveLayout,
++  term: string,
++  limit: number
++): Promise<ListedChannel[]> {
++  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
++  const names = Object.values(layout.channels).some(({ name }) =>
++    words.every((w) => name?.toLowerCase().includes(w))
++  );
++  const [found, all] = await Promise.all([
++    searchChannels(engine, scope, term, limit),
++    names ? arranged(engine, scope, layout, ALL_CHANNELS) : [],
++  ]);
++  const own = all.filter(({ meta }) => {
++    const name = layout.channels[liveChannelKey(meta)]?.name?.toLowerCase();
++    return !!name && words.every((w) => name.includes(w));
++  });
++  const seen = new Set<string>();
++  return [...own, ...found]
++    .filter(({ meta }) => {
++      const key = liveChannelKey(meta);
++      if (seen.has(key) || !channelShown(layout, meta)) return false;
++      return !!seen.add(key);
++    })
++    .slice(0, limit)
++    .map((c) => ({ ...c, meta: renamed(layout, c.meta) }));
++}
++
++/** The groups in the user's order, theirs before the addons' until moved. */
++export function layoutGroups(
++  engine: AIOStreams,
++  layout: LiveLayout
++): LiveGroup[] {
++  const addons = [...new Set(liveCatalogs(engine).flatMap(genreOptions))];
++  const groups: LiveGroup[] = [
++    ...layout.own.map((g) => ({
++      id: OWN + g.id,
++      name: g.name,
++      own: true,
++      hidden: !!layout.groups[OWN + g.id]?.hidden,
++    })),
++    ...addons.map((genre) => {
++      const id = addonGroup(genre);
++      return {
++        id,
++        name: layout.groups[id]?.name ?? genre,
++        own: false,
++        hidden: !!layout.groups[id]?.hidden,
++      };
++    }),
++  ];
++  const at = new Map(layout.groupOrder.map((id, i) => [id, i]));
++  // One that came since the order was set goes last.
++  return groups
++    .map((g, i) => ({ g, place: at.get(g.id) ?? at.size + i }))
++    .sort((a, b) => a.place - b.place)
++    .map(({ g }) => g);
++}
++
++/** A record's entry with a change, dropped once it says nothing. */
++function put<T extends object>(
++  record: Record<string, T>,
++  key: string,
++  change: Partial<T>
++): Record<string, T> {
++  const { [key]: old, ...rest } = record;
++  const entries = Object.entries({ ...old, ...change }).filter(
++    ([, value]) => value !== undefined
++  );
++  return entries.length
++    ? { ...rest, [key]: Object.fromEntries(entries) as T }
++    : rest;
++}
++
++export function applyLayoutEdit(
++  layout: LiveLayout,
++  edit: LayoutEdit,
++  /** What the edit was made on: the group's channels, and the groups. */
++  seen: { channels?: string[]; groups?: string[] } = {}
++): LiveLayout {
++  const own = (id: string, change: (g: LiveLayout['own'][number]) => object) =>
++    layout.own.map((g) => (OWN + g.id === id ? { ...g, ...change(g) } : g));
++  switch (edit.op) {
++    case 'hideChannels': {
++      let channels = layout.channels;
++      for (const key of edit.channels)
++        channels = put(channels, key, { hidden: edit.hidden || undefined });
++      return { ...layout, channels };
++    }
++    case 'renameChannel':
++      return {
++        ...layout,
++        channels: put(layout.channels, edit.channel, {
++          name: edit.name ?? undefined,
++        }),
++      };
++    case 'moveChannel': {
++      const keys = seen.channels ?? [];
++      if (edit.group.startsWith(OWN)) {
++        const from = keys.indexOf(edit.channel);
++        return from < 0
++          ? layout
++          : {
++              ...layout,
++              own: own(edit.group, () => ({
++                channels: moveTo(keys, from, edit.to),
++              })),
++            };
++      }
++      return {
++        ...layout,
++        moved: {
++          ...layout.moved,
++          [edit.group]: movedPlaces(
++            keys,
++            layout.moved[edit.group],
++            edit.channel,
++            edit.to
++          ),
++        },
++      };
++    }
++    case 'hideGroups': {
++      let groups = layout.groups;
++      for (const id of edit.groups ?? seen.groups ?? [])
++        groups = put(groups, id, { hidden: edit.hidden || undefined });
++      return { ...layout, groups };
++    }
++    case 'renameGroup':
++      if (edit.group.startsWith(OWN))
++        return edit.name
++          ? { ...layout, own: own(edit.group, () => ({ name: edit.name })) }
++          : layout;
++      return {
++        ...layout,
++        groups: put(layout.groups, edit.group, {
++          name: edit.name ?? undefined,
++        }),
++      };
++    case 'moveGroup': {
++      const ids = seen.groups ?? [];
++      const from = ids.indexOf(edit.group);
++      return from < 0
++        ? layout
++        : { ...layout, groupOrder: moveTo(ids, from, edit.to) };
++    }
++    case 'addGroup':
++      return {
++        ...layout,
++        own: [
++          ...layout.own,
++          {
++            id: randomUUID().slice(0, 8),
++            name: edit.name,
++            channels: edit.channel ? [edit.channel] : [],
++          },
++        ],
++      };
++    case 'deleteGroup': {
++      const { [edit.group]: _, ...groups } = layout.groups;
++      return edit.group.startsWith(OWN)
++        ? {
++            ...layout,
++            own: layout.own.filter((g) => OWN + g.id !== edit.group),
++            groups,
++          }
++        : layout;
++    }
++    case 'groupChannel':
++      return {
++        ...layout,
++        own: own(edit.group, (g) => ({
++          channels: [
++            ...g.channels.filter((k) => k !== edit.channel),
++            ...(edit.member ? [edit.channel] : []),
++          ],
++        })),
++      };
++    case 'reset':
++      return NO_LAYOUT;
++  }
++}
++
++/** One edit at a time for a user, as each builds on the last. */
++const editing = new Map<string, Promise<unknown>>();
++
++export async function editLiveLayout(
++  engine: AIOStreams,
++  scope: string,
++  user: WatchScope,
++  edit: LayoutEdit
++): Promise<LiveLayout> {
++  const key = scopeKey(user);
++  const run = (editing.get(key) ?? Promise.resolve())
++    .catch(() => undefined)
++    .then(async () => {
++      const layout = await readLayout(user);
++      const next = applyLayoutEdit(layout, edit, {
++        channels:
++          edit.op === 'moveChannel'
++            ? (await arranged(engine, scope, layout, edit.group)).map((c) =>
++                liveChannelKey(c.meta)
++              )
++            : undefined,
++        groups: layoutGroups(engine, layout).map((g) => g.id),
++      });
++      const saved = { ...next, rev: randomUUID() };
++      await JellyfinRepository.setDisplayPrefs(user, PREF, PREF, saved);
++      await held.set(key, saved, HELD_TTL);
++      return saved;
++    });
++  editing.set(key, run);
++  try {
++    return await run;
++  } finally {
++    if (editing.get(key) === run) editing.delete(key);
++  }
++}
+diff --git a/packages/server/src/routes/jellyfin/items.ts b/packages/server/src/routes/jellyfin/items.ts
+index 0b5a7c395..669e842e5 100644
+--- a/packages/server/src/routes/jellyfin/items.ts
++++ b/packages/server/src/routes/jellyfin/items.ts
+@@ -13,6 +13,8 @@ import {
+   buildProgramItem,
+   channelNumberOf,
+   isChannel,
++  liveLayout,
++  renamed,
+   programmesFor,
+   programmesOf,
+   buildPlaylistsFolder,
+@@ -176,11 +178,15 @@ export async function channelItem(
+       ).get(`${meta.type}|${meta.id}`)?.programmes ?? [],
+       now
+     );
+-  return buildChannelItem(ctx.build, meta, {
+-    number: await channelNumberOf(scope, meta),
+-    airing,
+-    playstate,
+-  });
++  return buildChannelItem(
++    ctx.build,
++    renamed(await liveLayout(ctx.watch), meta),
++    {
++      number: await channelNumberOf(scope, meta),
++      airing,
++      playstate,
++    }
++  );
+ }
+ 
+ /** Listed channels with what is on each now, read from their guide pages together. */
+diff --git a/packages/server/src/routes/jellyfin/library.ts b/packages/server/src/routes/jellyfin/library.ts
+index e060f4dc3..7d82c7826 100644
+--- a/packages/server/src/routes/jellyfin/library.ts
++++ b/packages/server/src/routes/jellyfin/library.ts
+@@ -29,8 +29,10 @@ import {
+   knownCatalogKinds,
+   latestSpellings,
+   listResult,
+-  listChannels,
+-  searchChannels,
++  addonGroup,
++  layoutChannels,
++  liveLayout,
++  searchLayout,
+   liveCatalogs,
+   listViews,
+   requiresGenre,
+@@ -534,11 +536,12 @@ async function handleItems(
+   const pd = parent?.kind === 'descriptor' ? parent.descriptor : null;
+ 
+   if (pd?.k === 'livetv') {
+-    const { channels, total } = await listChannels(engine, ctx.scope(), {
+-      startIndex,
+-      limit,
+-      genre,
+-    });
++    const { channels, total } = await layoutChannels(
++      engine,
++      ctx.scope(),
++      await liveLayout(ctx.watch),
++      { startIndex, limit, group: genre && addonGroup(genre) }
++    );
+     send(req, res, await channelListItems(ctx, channels), total, startIndex);
+     return;
+   }
+@@ -828,7 +831,13 @@ async function handleItems(
+         ? personResults(ctx, searchTerm, startIndex + limit)
+         : [],
+       types?.has('tvchannel')
+-        ? searchChannels(engine, ctx.scope(), searchTerm, startIndex + limit)
++        ? searchLayout(
++            engine,
++            ctx.scope(),
++            await liveLayout(ctx.watch),
++            searchTerm,
++            startIndex + limit
++          )
+         : [],
+     ]);
+     const items = [
+diff --git a/packages/server/src/routes/jellyfin/livetv.ts b/packages/server/src/routes/jellyfin/livetv.ts
+index b768f0d48..a4608ebc4 100644
+--- a/packages/server/src/routes/jellyfin/livetv.ts
++++ b/packages/server/src/routes/jellyfin/livetv.ts
+@@ -4,12 +4,21 @@ import {
+   buildProgramItem,
+   descriptorForWatchRow,
+   getWatchStateProvider,
++  editLiveLayout,
+   guideDaysBack,
+-  listChannels,
++  channelHidden,
++  LayoutEditSchema,
++  layoutChannels,
++  layoutGroups,
++  addonGroup,
++  liveChannelKey,
++  liveLayout,
++  renamed,
+   liveCatalogs,
+   programmesFor,
+   stripInternal,
+   type JellyfinItem,
++  type LiveLayout,
+   type MetaPreview,
+ } from '@aiostreams/core';
+ import { jf, param, qb, qi, qlist, qs } from './context.js';
+@@ -34,7 +43,7 @@ const MAX_LIMIT = 500;
+ const UNNAMED_CHANNELS = 100;
+ const MAX_FAVOURITES = 200;
+ 
+-const keyOf = (c: { type: string; id: string }) => `${c.type}|${c.id}`;
++const keyOf = liveChannelKey;
+ 
+ /** A query field, or the same field of a POST body as Jellyfin's clients send it. */
+ function field(req: Request, name: string): string | undefined {
+@@ -74,9 +83,29 @@ async function groupOf(
+     : undefined;
+ }
+ 
++/** The user's or an addon's group, by its own id or as Jellyfin's clients name one. */
++async function layoutGroupOf(req: Request, ctx: JellyfinRequestContext) {
++  const id = qs(req, 'Group');
++  if (id) return id;
++  const genre = await groupOf(req, ctx);
++  return genre && addonGroup(genre);
++}
++
++/** A built channel that the user hid. */
++function hiddenItem(layout: LiveLayout, item: JellyfinItem): boolean {
++  const d = (item._aio as { descriptor?: { t?: string; i?: string } })
++    ?.descriptor;
++  return (
++    !!d?.t &&
++    !!d.i &&
++    channelHidden(layout, { type: d.t, id: d.i } as MetaPreview)
++  );
++}
++
+ async function favouriteChannels(
+   ctx: JellyfinRequestContext
+ ): Promise<JellyfinItem[]> {
++  const layout = await liveLayout(ctx.watch);
+   const rows = await getWatchStateProvider().listFavorites(ctx.watch, [
+     'movie',
+   ]);
+@@ -90,6 +119,7 @@ async function favouriteChannels(
+   return built.filter(
+     (item): item is JellyfinItem =>
+       item?.Type === 'TvChannel' &&
++      !hiddenItem(layout, item) &&
+       !(item.aiostreams as { noMeta?: boolean } | undefined)?.noMeta
+   );
+ }
+@@ -151,16 +181,25 @@ router.get(
+       );
+       return;
+     }
+-    const { channels, total } = await listChannels(
++    const layout = await liveLayout(ctx.watch);
++    const group = await layoutGroupOf(req, ctx);
++    const withHidden = qb(req, 'WithHidden') === true;
++    const { channels, total } = await layoutChannels(
+       await ctx.engine(),
+       ctx.scope(),
+-      { startIndex, limit, genre: await groupOf(req, ctx) }
++      layout,
++      { startIndex, limit, group, withHidden }
+     );
+     const items = await channelListItems(
+       ctx,
+       channels,
+       qb(req, 'AddCurrentProgram') !== false
+     );
++    if (withHidden)
++      items.forEach((item, i) => {
++        if (channelHidden(layout, channels[i].meta))
++          item.aiostreams = { ...(item.aiostreams as object), hidden: true };
++      });
+     send(
+       req,
+       res,
+@@ -207,6 +246,7 @@ async function programmeItems(
+   const to = airing ? now + 1 : (maxStart ?? maxEnd ?? from + DAY_MS);
+ 
+   const engine = await ctx.engine();
++  const layout = await liveLayout(ctx.watch);
+   const named = list(req, 'ChannelIds');
+   const channels: { meta: MetaPreview; number?: string }[] = [];
+   if (named.length) {
+@@ -218,10 +258,10 @@ async function programmeItems(
+         });
+     }
+   } else {
+-    const listed = await listChannels(engine, ctx.scope(), {
++    const listed = await layoutChannels(engine, ctx.scope(), layout, {
+       startIndex: 0,
+       limit: UNNAMED_CHANNELS,
+-      genre: await groupOf(req, ctx),
++      group: await layoutGroupOf(req, ctx),
+     });
+     channels.push(...listed.channels);
+   }
+@@ -237,7 +277,7 @@ async function programmeItems(
+   let items: JellyfinItem[] = [];
+   for (const { meta, number } of channels) {
+     const found = guide.get(keyOf(meta));
+-    const channelMeta = { ...meta, ...found?.meta };
++    const channelMeta = renamed(layout, { ...meta, ...found?.meta });
+     const channel = buildChannelItem(ctx.build, channelMeta, { number });
+     for (const p of found?.programmes ?? []) {
+       if (minStart !== undefined && p.start < minStart) continue;
+@@ -311,4 +351,44 @@ router.get(
+   })
+ );
+ 
++/** Every group, the hidden among them, in the user's order. */
++router.get(
++  '/AIOStreams/LiveTv/Groups',
++  jf(async (_req, res, ctx) => {
++    res.json({
++      groups: layoutGroups(await ctx.engine(), await liveLayout(ctx.watch)),
++    });
++  })
++);
++
++/** One change to how the user's Live TV is arranged; it names channels by item id. */
++router.post(
++  '/AIOStreams/LiveTv/Layout',
++  jf(async (req, res, ctx) => {
++    const body = { ...(req.body as Record<string, unknown>) };
++    const keyOfItem = async (id: unknown) => {
++      const d = await decodeForRequest(ctx, String(id));
++      return d?.kind === 'descriptor' && d.descriptor.k === 'movie'
++        ? liveChannelKey({ type: d.descriptor.t, id: d.descriptor.i })
++        : undefined;
++    };
++    if (body.channel != null) body.channel = await keyOfItem(body.channel);
++    if (Array.isArray(body.channels))
++      body.channels = await Promise.all(body.channels.map(keyOfItem));
++    const edit = LayoutEditSchema.safeParse(body);
++    if (!edit.success) {
++      res.status(400).json({ Message: 'Not a change this server knows' });
++      return;
++    }
++    const engine = await ctx.engine();
++    const layout = await editLiveLayout(
++      engine,
++      ctx.scope(),
++      ctx.watch,
++      edit.data
++    );
++    res.json({ groups: layoutGroups(engine, layout) });
++  })
++);
++
+ export default router;
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+index 8545cac49..73a7d65ab 100644
+--- a/packages/server/src/routes/jellyfin/sports.ts
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -3,7 +3,10 @@ import {
+   buildChannelItem,
+   buildProgramItem,
+   config as appConfig,
++  channelShown,
++  liveLayout,
+   matchGame,
++  renamed,
+   SPORTS_LEAGUES,
+   sportsChannels,
+   sportsGames,
+@@ -79,7 +82,8 @@ router.get(
+   jf(async (req, res, ctx) => {
+     const [from, to] = windowOf(req, MAX_CHANNEL_WINDOW_MS);
+     const { games } = await sportsGames(leaguesOf(req), from, to);
+-    const channels = games.length
++    const layout = await liveLayout(ctx.watch);
++    const found = games.length
+       ? await sportsChannels(
+           await ctx.engine(),
+           ctx.scope(),
+@@ -87,15 +91,18 @@ router.get(
+           to + GUIDE_TAIL_MS
+         )
+       : [];
++    // Hidden channels are left out here as in Live TV.
++    const channels = found.filter((c) => channelShown(layout, c.listed.meta));
+     const matches = Object.fromEntries(
+       games.flatMap((game) => {
+-        const found = matchGame(game, channels);
+-        if (!found.length) return [];
++        const matched = matchGame(game, channels);
++        if (!matched.length) return [];
+         return [
+           [
+             game.id,
+-            found.map(({ channel, kind, programme }) => {
+-              const { meta, number } = channel.listed;
++            matched.map(({ channel, kind, programme }) => {
++              const { number } = channel.listed;
++              const meta = renamed(layout, channel.listed.meta);
+               const item = buildChannelItem(ctx.build, meta, { number });
+               return {
+                 kind,
+diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
+index 61ca07e67..b4c72e9f0 100644
+--- a/packages/server/src/routes/jellyfin/system.ts
++++ b/packages/server/src/routes/jellyfin/system.ts
+@@ -53,6 +53,8 @@ const FEATURES = {
+   fillers: 1,
+   /** SyncPlay, and a watch party relay at `/party/v1`; `aiostreams.parties` says who it admits. */
+   parties: 1,
++  /** `/AIOStreams/LiveTv/*`, and `Group` and `WithHidden` on `/LiveTv/Channels`. */
++  liveLayout: 1,
+   /** CORS lets the `X-AIOStreams-*` headers through. */
+   clientHints: 1,
+ } as const;
+diff --git a/packages/web/src/app/arrange-channels/_components/arrange-list.tsx b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
+new file mode 100644
+index 000000000..60f0c171d
+--- /dev/null
++++ b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
+@@ -0,0 +1,327 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { BiHide, BiMenu, BiShow } from 'react-icons/bi';
++import { cn } from '@aiostreams/ui/core/styling';
++import { CachedImage } from '@/components/cached-image';
++import { runAction } from '@/lib/input';
++
++const ROW = 52;
++const OVERSCAN = 6;
++const EDGE_ROWS = 2;
++
++export interface ArrangeRow {
++  id: string;
++  name: string;
++  hidden: boolean;
++  note?: string;
++  logo?: string;
++}
++
++/**
++ * Rows to hide, show and move. The list keeps focus itself: a press hides or
++ * shows, a held one opens a row's options, and a row picked up follows Up and
++ * Down until a press drops it.
++ */
++export function ArrangeList({
++  rows,
++  label,
++  current,
++  canHide = true,
++  canMove = true,
++  carry,
++  onCarried,
++  onActive,
++  onToggle,
++  onMove,
++  onOptions,
++  onSide,
++  onNearEnd,
++  onLeaveUp,
++  className,
++}: {
++  rows: ArrangeRow[];
++  label: string;
++  /** The row whose contents show beside the list. */
++  current?: string;
++  canHide?: boolean;
++  canMove?: boolean;
++  /** A row to pick up, as chosen from its options. */
++  carry?: string;
++  onCarried(): void;
++  onActive?(row: ArrangeRow): void;
++  onToggle(row: ArrangeRow): void;
++  /** Resolves once `rows` have the new order. */
++  onMove(row: ArrangeRow, to: number): Promise<unknown>;
++  onOptions(row: ArrangeRow): void;
++  onSide(direction: 'left' | 'right'): void;
++  onNearEnd?(): void;
++  onLeaveUp(): void;
++  className?: string;
++}) {
++  const scroller = React.useRef<HTMLDivElement>(null);
++  const [view, setView] = React.useState({ top: 0, height: 0 });
++  const [active, setActive] = React.useState(0);
++  const [moving, setMoving] = React.useState<{
++    id: string;
++    to: number;
++    /** Dropped, and shown there until the server's order comes. */
++    dropped?: boolean;
++  } | null>(null);
++
++  const shown = React.useMemo(() => {
++    if (!moving) return rows;
++    const row = rows.find((r) => r.id === moving.id);
++    if (!row) return rows;
++    const rest = rows.filter((r) => r !== row);
++    rest.splice(moving.to, 0, row);
++    return rest;
++  }, [rows, moving]);
++  const at = Math.min(active, shown.length - 1);
++  const held = !!moving && !moving.dropped;
++
++  const pickUp = (id: string) => {
++    const from = rows.findIndex((r) => r.id === id);
++    if (from < 0) return;
++    setMoving({ id, to: from });
++    setActive(from);
++  };
++  React.useEffect(() => {
++    if (!carry || !rows.some((r) => r.id === carry)) return;
++    pickUp(carry);
++    scroller.current?.focus({ preventScroll: true });
++    onCarried();
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each row picked up
++  }, [carry, rows]);
++
++  const drop = async () => {
++    if (!moving || moving.dropped) return;
++    const row = rows.find((r) => r.id === moving.id);
++    if (!row || rows[moving.to] === row) return setMoving(null);
++    setMoving({ ...moving, dropped: true });
++    await onMove(row, moving.to);
++    setMoving(null);
++  };
++
++  React.useLayoutEffect(() => {
++    const el = scroller.current;
++    if (!el) return;
++    const measure = () =>
++      setView((v) =>
++        v.top === el.scrollTop && v.height === el.clientHeight
++          ? v
++          : { top: el.scrollTop, height: el.clientHeight }
++      );
++    measure();
++    const observer = new ResizeObserver(measure);
++    observer.observe(el);
++    el.addEventListener('scroll', measure, { passive: true });
++    return () => {
++      observer.disconnect();
++      el.removeEventListener('scroll', measure);
++    };
++  }, []);
++  React.useLayoutEffect(() => {
++    const el = scroller.current;
++    if (!el || !el.clientHeight) return;
++    const top = at * ROW;
++    const margin = EDGE_ROWS * ROW;
++    if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
++    else if (top + ROW + margin > el.scrollTop + el.clientHeight)
++      el.scrollTop = top + ROW + margin - el.clientHeight;
++  }, [at]);
++
++  const first = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
++  const last = Math.min(
++    shown.length - 1,
++    Math.ceil((view.top + view.height) / ROW) + OVERSCAN
++  );
++  const nearEnd = React.useRef(onNearEnd);
++  nearEnd.current = onNearEnd;
++  React.useEffect(() => {
++    if (Math.max(last, at) >= shown.length - 20) nearEnd.current?.();
++  }, [last, at, shown.length]);
++
++  const go = (index: number) => {
++    const next = Math.max(0, Math.min(shown.length - 1, index));
++    setActive(next);
++    if (held) setMoving({ id: moving.id, to: next });
++    else if (shown[next]) onActive?.(shown[next]);
++  };
++  const press = (row: ArrangeRow | undefined) => {
++    if (held) void drop();
++    else if (row && canHide) onToggle(row);
++  };
++  const onKeyDown = (e: React.KeyboardEvent) => {
++    if (e.altKey || e.ctrlKey || e.metaKey) return;
++    const page = Math.max(1, Math.floor(view.height / ROW) - 1);
++    switch (e.key) {
++      case 'ArrowDown':
++        go(at + 1);
++        break;
++      case 'ArrowUp':
++        if (at > 0) go(at - 1);
++        else if (!held) onLeaveUp();
++        break;
++      case 'PageDown':
++        go(at + page);
++        break;
++      case 'PageUp':
++        go(at - page);
++        break;
++      case 'Home':
++        go(0);
++        break;
++      case 'ArrowLeft':
++      case 'ArrowRight':
++        if (!held) onSide(e.key === 'ArrowLeft' ? 'left' : 'right');
++        break;
++      case 'Enter':
++      case ' ':
++        press(shown[at]);
++        break;
++      case 'Escape':
++        if (held) setMoving(null);
++        else runAction('back');
++        break;
++      default:
++        return;
++    }
++    e.preventDefault();
++    e.stopPropagation();
++  };
++  const indexAt = (clientY: number) => {
++    const box = scroller.current!.getBoundingClientRect();
++    const y = clientY - box.top + scroller.current!.scrollTop;
++    return Math.max(0, Math.min(shown.length - 1, Math.floor(y / ROW)));
++  };
++
++  return (
++    <div
++      ref={scroller}
++      data-ui="arrange-list"
++      data-moving={held || undefined}
++      role="listbox"
++      tabIndex={0}
++      data-focus="own"
++      aria-label={label}
++      aria-activedescendant={shown[at] && `arrange-${shown[at].id}`}
++      onKeyDown={onKeyDown}
++      onContextMenu={(e) => {
++        e.preventDefault();
++        if (held) return;
++        const row = (e.target as Element).closest<HTMLElement>('[data-index]');
++        const index = row ? Number(row.dataset.index) : at;
++        setActive(index);
++        if (shown[index]) onOptions(shown[index]);
++      }}
++      className={cn(
++        'over-art relative overflow-y-auto overscroll-contain rounded-xl bg-[--background] [scrollbar-width:thin]',
++        className
++      )}
++    >
++      <div className="relative" style={{ height: shown.length * ROW }}>
++        {shown.slice(first, last + 1).map((row, i) => {
++          const index = first + i;
++          const carried = moving?.id === row.id;
++          const Eye = row.hidden ? BiHide : BiShow;
++          return (
++            <div
++              key={row.id}
++              id={`arrange-${row.id}`}
++              role="option"
++              aria-selected={index === at}
++              data-ui="arrange-row"
++              data-index={index}
++              data-hidden={row.hidden || undefined}
++              data-active={index === at || undefined}
++              className="absolute inset-x-0 px-1 py-0.5"
++              style={{ top: index * ROW, height: ROW }}
++            >
++              <div
++                data-focus-frame={index === at || undefined}
++                onClick={() => {
++                  setActive(index);
++                  onActive?.(row);
++                  press(row);
++                }}
++                className={cn(
++                  'flex h-full cursor-pointer items-center gap-3 rounded-lg px-3 text-sm',
++                  carried
++                    ? 'bg-white text-black'
++                    : index === at
++                      ? 'bg-white/15'
++                      : row.id === current
++                        ? 'bg-white/[0.07]'
++                        : 'hover:bg-white/5'
++                )}
++              >
++                {canHide && (
++                  <Eye
++                    className={cn(
++                      'size-5 flex-none',
++                      row.hidden && !carried && 'text-[--muted]'
++                    )}
++                    aria-label={row.hidden ? t`Hidden` : t`Shown`}
++                  />
++                )}
++                {row.logo && (
++                  <CachedImage
++                    src={row.logo}
++                    alt=""
++                    className="h-8 w-12 flex-none object-contain"
++                  />
++                )}
++                <span
++                  className={cn(
++                    'min-w-0 flex-1 truncate font-medium',
++                    row.hidden && !carried && 'text-[--muted] line-through'
++                  )}
++                >
++                  {row.name}
++                </span>
++                {carried ? (
++                  <span className="flex-none text-xs font-semibold">
++                    {held ? <Trans>Moving</Trans> : <Trans>Saving</Trans>}
++                  </span>
++                ) : (
++                  row.note && (
++                    <span className="flex-none text-xs tabular-nums text-[--muted]">
++                      {row.note}
++                    </span>
++                  )
++                )}
++                {canMove && (
++                  <span
++                    data-ui="arrange-handle"
++                    title={t`Drag to move`}
++                    className="-me-2 flex h-full w-9 flex-none cursor-grab touch-none items-center justify-center"
++                    onClick={(e) => e.stopPropagation()}
++                    onPointerDown={(e) => {
++                      if (moving) return;
++                      e.preventDefault();
++                      e.currentTarget.setPointerCapture(e.pointerId);
++                      setActive(index);
++                      setMoving({ id: row.id, to: index });
++                    }}
++                    onPointerMove={(e) => {
++                      if (!held || !carried) return;
++                      const to = indexAt(e.clientY);
++                      if (to === moving.to) return;
++                      setMoving({ id: row.id, to });
++                      setActive(to);
++                    }}
++                    onPointerUp={() => carried && void drop()}
++                    onPointerCancel={() => setMoving(null)}
++                  >
++                    <BiMenu className="size-5" aria-hidden />
++                  </span>
++                )}
++              </div>
++            </div>
++          );
++        })}
++      </div>
++    </div>
++  );
++}
+diff --git a/packages/web/src/app/arrange-channels/page.tsx b/packages/web/src/app/arrange-channels/page.tsx
+new file mode 100644
+index 000000000..e07810d4c
+--- /dev/null
++++ b/packages/web/src/app/arrange-channels/page.tsx
+@@ -0,0 +1,467 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiEditAlt,
++  BiFolderPlus,
++  BiHide,
++  BiMove,
++  BiPlus,
++  BiReset,
++  BiShow,
++  BiTrash,
++  BiVerticalTop,
++} from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { Modal } from '@aiostreams/ui/modal';
++import { Skeleton } from '@aiostreams/ui/skeleton';
++import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
++import { cn } from '@aiostreams/ui/core/styling';
++import { useMediaQuery } from '@aiostreams/ui/hooks/media-query';
++import { BarButton, FilterChip } from '@/components/filter-bar';
++import {
++  FIT_WINDOW,
++  PAGE_TOP,
++  PageHeader,
++  PageMessage,
++} from '@/components/shell/page';
++import { posterUrl } from '@/lib/artwork/urls';
++import { focusOn, move } from '@/lib/input';
++import { useSession } from '@/lib/jellyfin/session';
++import { useFeature } from '@/lib/jellyfin/server-info';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { ALL, useChannelPages } from '@/features/live-tv/live-tv';
++import {
++  isHidden,
++  useChangeLayout,
++  useLayoutGroups,
++  type LiveGroup,
++} from '@/features/live-tv/layout';
++import { openLayoutDialog } from '@/features/live-tv/layout-dialogs';
++import { ArrangeList, type ArrangeRow } from './_components/arrange-list';
++
++type Options =
++  { kind: 'group'; row: ArrangeRow } | { kind: 'channel'; row: ArrangeRow };
++
++function Option({
++  icon,
++  onPress,
++  children,
++}: {
++  icon: React.ReactNode;
++  onPress(): void;
++  children: React.ReactNode;
++}) {
++  return (
++    <button
++      type="button"
++      onClick={onPress}
++      className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-start transition-colors hover:bg-white/10 [&_svg]:size-5"
++    >
++      {icon}
++      {children}
++    </button>
++  );
++}
++
++/** Rows changed here, ahead of the server's answer. */
++function useFlips() {
++  const [flips, setFlips] = React.useState<ReadonlyMap<string, boolean>>(
++    new Map()
++  );
++  return {
++    hidden: (id: string, was: boolean) => flips.get(id) ?? was,
++    during(ids: string[], hidden: boolean, work: Promise<unknown>) {
++      setFlips(
++        (old) => new Map([...old, ...ids.map((id) => [id, hidden] as const)])
++      );
++      void work.finally(() =>
++        setFlips((old) => new Map([...old].filter(([id]) => !ids.includes(id))))
++      );
++    },
++  };
++}
++
++export function ArrangeChannelsPage({
++  group: requested,
++  channel: carried,
++}: {
++  group?: string;
++  /** A channel to open with picked up. */
++  channel?: string;
++}) {
++  const { client } = useSession();
++  const offered = useFeature('liveLayout');
++  const groupsQuery = useLayoutGroups();
++  const change = useChangeLayout();
++  const flips = useFlips();
++  const wide = useMediaQuery('(min-width: 768px)');
++  const [picked, setPicked] = React.useState(requested ?? ALL);
++  const groups = groupsQuery.data ?? [];
++  const group = groups.some((g) => g.id === picked) ? picked : ALL;
++  const pages = useChannelPages(group, { arranging: true, enabled: offered });
++  const channels = React.useMemo(
++    () => pages.data?.pages.flatMap((p) => p.Items ?? []) ?? [],
++    [pages.data]
++  );
++  const [options, setOptions] = React.useState<Options | null>(null);
++  const [resetting, setResetting] = React.useState(false);
++  const [carryChannel, setCarryChannel] = React.useState(carried);
++  const [carryGroup, setCarryGroup] = React.useState<string>();
++  const root = React.useRef<HTMLDivElement>(null);
++  const focusList = (name: string) => {
++    const list = root.current?.querySelector<HTMLElement>(
++      `[data-list=${name}] [data-ui=arrange-list]`
++    );
++    if (list) focusOn(list);
++    return !!list;
++  };
++
++  // A channel to move can be past the first page.
++  const { hasNextPage, isFetchingNextPage, fetchNextPage } = pages;
++  React.useEffect(() => {
++    if (
++      carryChannel &&
++      hasNextPage &&
++      !isFetchingNextPage &&
++      !channels.some((c) => c.Id === carryChannel)
++    )
++      void fetchNextPage();
++  }, [carryChannel, channels, hasNextPage, isFetchingNextPage, fetchNextPage]);
++
++  if (!offered)
++    return (
++      <PageMessage>
++        <LuffyError title={t`This server can't arrange channels`} />
++      </PageMessage>
++    );
++
++  const groupRow = (g: LiveGroup): ArrangeRow => ({
++    id: g.id,
++    name: g.name,
++    hidden: flips.hidden(g.id, g.hidden),
++    note: g.own ? t`Yours` : undefined,
++  });
++  const channelRow = (c: BaseItemDto): ArrangeRow => ({
++    id: c.Id!,
++    name: c.Name ?? '',
++    hidden: flips.hidden(c.Id!, isHidden(c)),
++    note: c.ChannelNumber ?? undefined,
++    logo: posterUrl(client, c, { maxWidth: 96 }) ?? undefined,
++  });
++  const hideGroups = (ids: string[] | null, hidden: boolean) =>
++    flips.during(
++      ids ?? groups.map((g) => g.id),
++      hidden,
++      change({ op: 'hideGroups', groups: ids, hidden })
++    );
++  const hideChannel = (row: ArrangeRow) =>
++    flips.during(
++      [row.id],
++      !row.hidden,
++      change({ op: 'hideChannels', channels: [row.id], hidden: !row.hidden })
++    );
++  const act = (run: () => void) => () => {
++    setOptions(null);
++    run();
++  };
++  const own = groups.find((g) => g.id === group)?.own ?? false;
++  const leaveUp = () => {
++    const button = root.current?.querySelector<HTMLElement>(
++      '[data-ui=filter-bar] button'
++    );
++    if (button) focusOn(button);
++    else move('up');
++  };
++  const groupName = groups.find((g) => g.id === group)?.name ?? t`All channels`;
++  const allShown = groups.every((g) => !g.hidden);
++
++  return (
++    <div
++      ref={root}
++      data-ui="arrange-channels"
++      className={cn(
++        'relative z-[1] flex flex-col gap-4 px-4 pb-4 lg:ps-0 lg:pe-10',
++        PAGE_TOP,
++        FIT_WINDOW
++      )}
++    >
++      <PageHeader
++        title={t`Arrange channels`}
++        bar={
++          <>
++            {!wide && (
++              <FilterChip
++                name="group"
++                label={t`Group`}
++                bare
++                sections={[
++                  {
++                    options: [
++                      { value: ALL, label: t`All channels` },
++                      ...groups.map((g) => ({ value: g.id, label: g.name })),
++                    ],
++                  },
++                ]}
++                value={group}
++                onChange={setPicked}
++              />
++            )}
++            <BarButton
++              icon={<BiPlus />}
++              onClick={() => openLayoutDialog({ kind: 'new-group' })}
++            >
++              <Trans>New group</Trans>
++            </BarButton>
++            {groups.length > 0 && (
++              <BarButton
++                icon={allShown ? <BiHide /> : <BiShow />}
++                onClick={() => hideGroups(null, allShown)}
++              >
++                {allShown ? t`Hide all groups` : t`Show all groups`}
++              </BarButton>
++            )}
++            <BarButton icon={<BiReset />} onClick={() => setResetting(true)}>
++              <Trans>Start over</Trans>
++            </BarButton>
++          </>
++        }
++      />
++      <p className="text-sm text-[--muted]">
++        <Trans>
++          Press a row to hide or show it. Hold it to move, rename or group it.
++        </Trans>
++      </p>
++      <div className="flex min-h-0 flex-1 gap-6">
++        {wide && (
++          <div
++            data-list="groups"
++            className="flex min-h-0 w-72 flex-none flex-col gap-2"
++          >
++            <button
++              type="button"
++              onClick={() => setPicked(ALL)}
++              aria-pressed={group === ALL}
++              className={cn(
++                'flex h-11 flex-none items-center rounded-lg px-4 text-start text-sm font-medium hover:bg-white/10',
++                group === ALL && 'bg-white/[0.07]'
++              )}
++            >
++              <Trans>All channels</Trans>
++            </button>
++            <ArrangeList
++              className="min-h-0 flex-1"
++              label={t`Groups`}
++              rows={groups.map(groupRow)}
++              current={group}
++              carry={carryGroup}
++              onCarried={() => setCarryGroup(undefined)}
++              onActive={(row) => setPicked(row.id)}
++              onToggle={(row) => hideGroups([row.id], !row.hidden)}
++              onMove={(row, to) =>
++                change({ op: 'moveGroup', group: row.id, to })
++              }
++              onOptions={(row) => setOptions({ kind: 'group', row })}
++              onSide={(side) =>
++                side === 'right' ? focusList('channels') : move('left')
++              }
++              onLeaveUp={() => move('up')}
++            />
++          </div>
++        )}
++        <div
++          data-list="channels"
++          data-nav-start
++          className="flex min-h-0 min-w-0 flex-1 flex-col gap-2"
++        >
++          {wide && (
++            <h2 className="flex h-11 flex-none items-center truncate px-4 text-base font-semibold">
++              {groupName}
++            </h2>
++          )}
++          {pages.isLoading ? (
++            <div className="space-y-2">
++              {Array.from({ length: 8 }, (_, i) => (
++                <Skeleton key={i} className="h-11 w-full rounded-lg" />
++              ))}
++            </div>
++          ) : channels.length ? (
++            <ArrangeList
++              key={group}
++              className="min-h-0 flex-1"
++              label={t`Channels`}
++              rows={channels.map(channelRow)}
++              carry={carryChannel}
++              onCarried={() => setCarryChannel(undefined)}
++              onToggle={hideChannel}
++              onMove={(row, to) =>
++                change({ op: 'moveChannel', group, channel: row.id, to })
++              }
++              onOptions={(row) => setOptions({ kind: 'channel', row })}
++              onSide={(side) => {
++                if (side === 'left' && !focusList('groups')) move('left');
++              }}
++              onNearEnd={() => {
++                if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
++              }}
++              onLeaveUp={leaveUp}
++            />
++          ) : (
++            <p className="p-4 text-[--muted]">
++              {own ? (
++                <Trans>
++                  Empty so far. Hold a channel in another group to add it here.
++                </Trans>
++              ) : (
++                <Trans>No channels in this group.</Trans>
++              )}
++            </p>
++          )}
++        </div>
++      </div>
++      <Modal
++        data-ui="dialog"
++        data-name="arrange-options"
++        open={!!options}
++        onOpenChange={(open) => !open && setOptions(null)}
++        title={options?.row.name}
++        contentClass="max-w-sm"
++      >
++        {options?.kind === 'channel' && (
++          <div className="space-y-1">
++            <Option
++              icon={<BiMove />}
++              onPress={act(() => setCarryChannel(options.row.id))}
++            >
++              <Trans>Move</Trans>
++            </Option>
++            <Option
++              icon={<BiVerticalTop />}
++              onPress={act(
++                () =>
++                  void change({
++                    op: 'moveChannel',
++                    group,
++                    channel: options.row.id,
++                    to: 0,
++                  })
++              )}
++            >
++              <Trans>Move to the top</Trans>
++            </Option>
++            <Option
++              icon={<BiEditAlt />}
++              onPress={act(() => {
++                const channel = channels.find((c) => c.Id === options.row.id);
++                if (channel)
++                  openLayoutDialog({ kind: 'rename-channel', channel });
++              })}
++            >
++              <Trans>Rename</Trans>
++            </Option>
++            <Option
++              icon={<BiFolderPlus />}
++              onPress={act(() => {
++                const channel = channels.find((c) => c.Id === options.row.id);
++                if (channel) openLayoutDialog({ kind: 'groups', channel });
++              })}
++            >
++              <Trans>Add to a group</Trans>
++            </Option>
++            {own && (
++              <Option
++                icon={<BiTrash />}
++                onPress={act(
++                  () =>
++                    void change({
++                      op: 'groupChannel',
++                      group,
++                      channel: options.row.id,
++                      member: false,
++                    })
++                )}
++              >
++                <Trans>Take out of this group</Trans>
++              </Option>
++            )}
++            <Option
++              icon={options.row.hidden ? <BiShow /> : <BiHide />}
++              onPress={act(() => hideChannel(options.row))}
++            >
++              {options.row.hidden ? t`Show` : t`Hide`}
++            </Option>
++          </div>
++        )}
++        {options?.kind === 'group' && (
++          <div className="space-y-1">
++            <Option
++              icon={<BiMove />}
++              onPress={act(() => setCarryGroup(options.row.id))}
++            >
++              <Trans>Move</Trans>
++            </Option>
++            <Option
++              icon={<BiEditAlt />}
++              onPress={act(() => {
++                const found = groups.find((g) => g.id === options.row.id);
++                if (found)
++                  openLayoutDialog({ kind: 'rename-group', group: found });
++              })}
++            >
++              <Trans>Rename</Trans>
++            </Option>
++            <Option
++              icon={options.row.hidden ? <BiShow /> : <BiHide />}
++              onPress={act(() =>
++                hideGroups([options.row.id], !options.row.hidden)
++              )}
++            >
++              {options.row.hidden ? t`Show` : t`Hide`}
++            </Option>
++            {options.row.id.startsWith('own:') && (
++              <Option
++                icon={<BiTrash />}
++                onPress={act(
++                  () =>
++                    void change({ op: 'deleteGroup', group: options.row.id })
++                )}
++              >
++                <Trans>Delete group</Trans>
++              </Option>
++            )}
++          </div>
++        )}
++      </Modal>
++      <Modal
++        data-ui="dialog"
++        data-name="arrange-reset"
++        open={resetting}
++        onOpenChange={setResetting}
++        title={t`Start over?`}
++        description={t`Every channel and group goes back to how your provider has it, and your own groups are deleted.`}
++        contentClass="max-w-md"
++        footer={
++          <>
++            <Button
++              intent="gray-outline"
++              className="rounded-full"
++              onClick={() => setResetting(false)}
++            >
++              <Trans>Cancel</Trans>
++            </Button>
++            <Button
++              intent="alert"
++              className="rounded-full"
++              onClick={() => {
++                setResetting(false);
++                void change({ op: 'reset' });
++              }}
++            >
++              <Trans>Start over</Trans>
++            </Button>
++          </>
++        }
++      />
++    </div>
++  );
++}
+diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
+index 013983b71..d125229b0 100644
+--- a/packages/web/src/app/live-tv/_components/guide.tsx
++++ b/packages/web/src/app/live-tv/_components/guide.tsx
+@@ -12,7 +12,12 @@ import { CachedImage } from '@/components/cached-image';
+ import { OVERSCAN, useKeyFocus } from '@/features/live-tv/channel-list';
+ import { useOpenItemMenu } from '@/components/media/item-menu';
+ 
++/** A row's height, and in the compact guide. */
+ const ROW = 64;
++const COMPACT_ROW = 48;
++const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
++/** Left held this long goes back in time rather than to the groups. */
++const HOLD_MS = 600;
+ const RULER = 32;
+ const CHANNEL_COLUMN = 264;
+ const PX_PER_MINUTE = 5;
+@@ -47,7 +52,14 @@ const PLACEHOLDER_ROWS = [
+   [2, 2, 1, 2, 3],
+ ];
+ 
+-export function GuidePlaceholder({ className }: { className?: string }) {
++export function GuidePlaceholder({
++  compact,
++  className,
++}: {
++  compact: boolean;
++  className?: string;
++}) {
++  const row = guideRow(compact);
+   const halfHour = 30 * PX_PER_MINUTE;
+   return (
+     <div
+@@ -57,7 +69,7 @@ export function GuidePlaceholder({ className }: { className?: string }) {
+     >
+       <div style={{ height: RULER }} />
+       {Array.from({ length: 12 }, (_, i) => (
+-        <div key={i} className="flex" style={{ height: ROW }}>
++        <div key={i} className="flex" style={{ height: row }}>
+           <div
+             className="flex flex-none items-center gap-2 pe-2"
+             style={{ width: CHANNEL_COLUMN }}
+@@ -139,6 +151,9 @@ export function Guide({
+   onPlay,
+   onRange,
+   onLeaveUp,
++  onGroups,
++  onDay,
++  compact,
+   reminded,
+   className,
+ }: {
+@@ -154,9 +169,15 @@ export function Guide({
+   onRange(first: number, last: number): void;
+   /** Up from the first row, which the page sends on to what is above. */
+   onLeaveUp(): void;
++  /** Left from what is on now. */
++  onGroups?: () => void;
++  /** Past either end of the day, to the next one. */
++  onDay(sign: number): void;
++  compact: boolean;
+   reminded: ReadonlySet<string>;
+   className?: string;
+ }) {
++  const rowHeight = guideRow(compact);
+   const scroller = React.useRef<HTMLDivElement>(null);
+   const [view, setView] = React.useState({
+     top: 0,
+@@ -200,10 +221,10 @@ export function Guide({
+     };
+   }, []);
+ 
+-  const first = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
++  const first = Math.max(0, Math.floor(view.top / rowHeight) - OVERSCAN);
+   const last = Math.min(
+     total - 1,
+-    Math.ceil((view.top + view.height) / ROW) + OVERSCAN
++    Math.ceil((view.top + view.height) / rowHeight) + OVERSCAN
+   );
+   const latestRange = React.useRef(onRange);
+   latestRange.current = onRange;
+@@ -236,12 +257,13 @@ export function Guide({
+   React.useLayoutEffect(() => {
+     const el = scroller.current;
+     if (!el || !el.clientHeight) return;
+-    const top = focus.row * ROW;
+-    const margin = EDGE_ROWS * ROW;
++    const top = focus.row * rowHeight;
++    const margin = EDGE_ROWS * rowHeight;
+     const visible = el.clientHeight - RULER;
+     if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
+-    else if (top + ROW + margin > el.scrollTop + visible)
+-      el.scrollTop = Math.ceil((top + ROW + margin - visible) / ROW) * ROW;
++    else if (top + rowHeight + margin > el.scrollTop + visible)
++      el.scrollTop =
++        Math.ceil((top + rowHeight + margin - visible) / rowHeight) * rowHeight;
+     // Only a programme out of sight moves the time, so up and down keep it.
+     const from = xOf(focusSpan.current.start, dayStart);
+     const to = xOf(focusSpan.current.end, dayStart);
+@@ -255,11 +277,39 @@ export function Guide({
+   const step = (sign: number) => {
+     const next = slot && focusSlots[focusSlots.indexOf(slot) + sign];
+     if (next) go(focus.row, next.start);
+-    else if (sign < 0) move('left');
++    else onDay(sign);
++  };
++  // Left from what is on now opens the groups; held on a channel with
++  // catch-up, it goes back through what has been on.
++  const holding = React.useRef<ReturnType<typeof setTimeout>>(undefined);
++  React.useEffect(() => () => clearTimeout(holding.current), []);
++  const openGroups = () => {
++    clearTimeout(holding.current);
++    holding.current = undefined;
++    if (onGroups) onGroups();
++    else move('left');
++  };
++  const goLeft = (repeat: boolean) => {
++    const onNow = focusStart <= now && now < focusEnd;
++    if (!onNow) return step(-1);
++    const before = slot && focusSlots[focusSlots.indexOf(slot) - 1]?.programme;
++    if (!before || !caughtUp(before)) {
++      if (!repeat) openGroups();
++      return;
++    }
++    // Some remotes send a held key as presses, without a release between.
++    if (repeat || holding.current) {
++      clearTimeout(holding.current);
++      holding.current = undefined;
++      step(-1);
++    } else holding.current = setTimeout(openGroups, HOLD_MS);
+   };
+   const onKeyDown = (e: React.KeyboardEvent) => {
+     if (e.altKey || e.ctrlKey || e.metaKey) return;
+-    const pageRows = Math.max(1, Math.floor((view.height - RULER) / ROW) - 1);
++    const pageRows = Math.max(
++      1,
++      Math.floor((view.height - RULER) / rowHeight) - 1
++    );
+     switch (e.key) {
+       case 'ArrowDown':
+         if (focus.row < total - 1) go(focus.row + 1);
+@@ -269,7 +319,7 @@ export function Guide({
+         else onLeaveUp();
+         break;
+       case 'ArrowLeft':
+-        step(-1);
++        goLeft(e.repeat);
+         break;
+       case 'ArrowRight':
+         step(1);
+@@ -319,6 +369,7 @@ export function Guide({
+         focusAt={i === focus.row ? focusStart : undefined}
+         playing={!!channel && channel.Id === playingId}
+         reminded={reminded}
++        compact={compact}
+       />
+     );
+   }
+@@ -341,6 +392,9 @@ export function Guide({
+         className
+       )}
+       onKeyDown={onKeyDown}
++      onKeyUp={(e) => {
++        if (e.key === 'ArrowLeft' && holding.current) openGroups();
++      }}
+       onClick={(e) => {
+         const at = pointed(e.target);
+         const channel = at && channels[at.row];
+@@ -359,7 +413,7 @@ export function Guide({
+       <div
+         className="relative"
+         // A row's room past the last, so the last rows can scroll to a whole row too.
+-        style={{ width, height: RULER + (total + 1) * ROW }}
++        style={{ width, height: RULER + (total + 1) * rowHeight }}
+       >
+         <Ruler
+           dayStart={dayStart}
+@@ -377,7 +431,7 @@ export function Guide({
+             style={{
+               left: CHANNEL_COLUMN + nowX,
+               top: RULER,
+-              height: total * ROW,
++              height: total * rowHeight,
+             }}
+           />
+         )}
+@@ -452,6 +506,7 @@ const GuideRow = React.memo(function GuideRow({
+   focusAt,
+   playing,
+   reminded,
++  compact,
+ }: {
+   index: number;
+   channel: BaseItemDto | undefined;
+@@ -464,7 +519,9 @@ const GuideRow = React.memo(function GuideRow({
+   focusAt?: number;
+   playing: boolean;
+   reminded: ReadonlySet<string>;
++  compact: boolean;
+ }) {
++  const rowHeight = guideRow(compact);
+   const { client } = useSession();
+   const dayEnd = dayStart + DAY;
+   const logo = channel && posterUrl(client, channel, { maxWidth: 96 });
+@@ -495,8 +552,9 @@ const GuideRow = React.memo(function GuideRow({
+         data-active={focused || undefined}
+         data-focus-frame={focused || undefined}
+         className={cn(
+-          'absolute inset-y-1 overflow-hidden rounded-lg text-start',
+-          p ? 'py-1.5' : 'flex items-center text-sm',
++          'absolute overflow-hidden rounded-lg text-start',
++          compact ? 'inset-y-0.5' : 'inset-y-1',
++          p ? (compact ? 'py-1' : 'py-1.5') : 'flex items-center text-sm',
+           focused
+             ? 'bg-white text-black'
+             : !p
+@@ -546,7 +604,7 @@ const GuideRow = React.memo(function GuideRow({
+       data-ui="guide-row"
+       data-playing={playing || undefined}
+       className="absolute inset-x-0"
+-      style={{ top: RULER + index * ROW, height: ROW }}
++      style={{ top: RULER + index * rowHeight, height: rowHeight }}
+     >
+       <div
+         data-ui="guide-channel"
+@@ -559,7 +617,12 @@ const GuideRow = React.memo(function GuideRow({
+             <span className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]">
+               {channel.ChannelNumber}
+             </span>
+-            <div className="relative flex h-10 w-16 flex-none items-center justify-center overflow-hidden rounded-md bg-white/5">
++            <div
++              className={cn(
++                'relative flex w-16 flex-none items-center justify-center overflow-hidden rounded-md bg-white/5',
++                compact ? 'h-9' : 'h-10'
++              )}
++            >
+               {logo && (
+                 <CachedImage
+                   src={logo}
+diff --git a/packages/web/src/app/live-tv/page.tsx b/packages/web/src/app/live-tv/page.tsx
+index 7b0049d54..5a89ac2ff 100644
+--- a/packages/web/src/app/live-tv/page.tsx
++++ b/packages/web/src/app/live-tv/page.tsx
+@@ -5,7 +5,6 @@ import { cn } from '@aiostreams/ui/core/styling';
+ import { useMediaQuery } from '@aiostreams/ui/hooks/media-query';
+ import { Skeleton } from '@aiostreams/ui/skeleton';
+ import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
+-import { tvLayout } from '@/lib/device';
+ import { useLiveTvView } from '@/lib/jellyfin/queries';
+ import {
+   ALL,
+@@ -66,6 +65,11 @@ import {
+   ProgrammeDetails,
+ } from './_components/channel-details';
+ import { Guide, GuidePlaceholder, programmeAt } from './_components/guide';
++import { GroupPanel } from '@/features/live-tv/group-panel';
++import { BarButton } from '@/components/filter-bar';
++import { BiSliderAlt } from 'react-icons/bi';
++import { settings, useSetting } from '@/lib/settings';
++import { useFeature } from '@/lib/jellyfin/server-info';
+ 
+ const WIDE = '(min-width: 1024px)';
+ const OWN_GROUPS = new Set([FAVOURITES, RECENT, ALL]);
+@@ -134,11 +138,11 @@ export function LiveTvPage({
+   const wide = useMediaQuery(WIDE);
+   const picker = useVersionPicker();
+ 
+-  // The grid wants a wide screen, and is a TV's only once measured on one.
++  // The grid wants a wide screen, which a TV's layout always is.
+   const shownView: LiveView =
+     requestedView === 'guide' || requestedView === 'list'
+       ? requestedView
+-      : (lastView() ?? (tvLayout() ? 'list' : 'guide'));
++      : (lastView() ?? 'guide');
+   // Without a guide every row would be empty. A guide catalog marks the view, and
+   // programmes from channels' own metas show on the lineup's first page.
+   const lineupStart = useChannelPages(ALL, { enabled: !!view.data });
+@@ -159,6 +163,11 @@ export function LiveTvPage({
+     new Date(today).getDate() + dayOffset
+   );
+   const [at, setAt] = React.useState(now);
++  const [panel, setPanel] = React.useState(false);
++  const [compact] = useSetting(settings.interface.guideCompact);
++  const arranges = useFeature('liveLayout');
++  /** Where the keys are, ahead of `active` and `at`, which follow once they rest. */
++  const keysAt = React.useRef({ row: 0, at: now });
+ 
+   const [active, setActive] = React.useState(0);
+   // The guide and the list move the keys themselves, and the page follows
+@@ -170,6 +179,7 @@ export function LiveTvPage({
+   const [jumps, setJumps] = React.useState(0);
+   const place = (row: number, time = at) => {
+     clearTimeout(following.current);
++    keysAt.current = { row, at: time };
+     setActive(row);
+     setAt(time);
+     setJumps((n) => n + 1);
+@@ -178,6 +188,7 @@ export function LiveTvPage({
+   const focusFrom = React.useMemo(() => ({ row: active, at }), [jumps, guide]);
+   const follow = (row: number, time = at) => {
+     rememberChannel(channels[row]?.Id);
++    keysAt.current = { row, at: time };
+     clearTimeout(following.current);
+     following.current = setTimeout(() => {
+       setActive(row);
+@@ -328,6 +339,36 @@ export function LiveTvPage({
+     else if (caughtUp(programme)) fromStart(programme);
+   };
+ 
++  const offsets = dayOffsets(today, guideRange);
++  /** Past midnight, the next day's guide takes the keys on. */
++  const stepDay = (sign: number) => {
++    const next = dayOffset + sign;
++    if (!offsets.includes(next)) return;
++    const start = new Date(today).setDate(new Date(today).getDate() + next);
++    setDayOffset(next);
++    place(keysAt.current.row, sign > 0 ? start : start + DAY_MS - 1);
++  };
++  const closePanel = () => {
++    setPanel(false);
++    requestAnimationFrame(focusChannels);
++  };
++  // Back closes the groups, then returns to now, and only then leaves.
++  useAction(
++    'back',
++    () => {
++      if (panel) return closePanel();
++      const { row, at: time } = keysAt.current;
++      const list = schedules.get(channels[row]?.Id ?? '');
++      const away =
++        dayOffset !== 0 || programmeAt(list, time) !== programmeAt(list, now);
++      if (!away || !channelsBox()?.contains(document.activeElement))
++        return false;
++      setDayOffset(0);
++      place(row, now);
++    },
++    guide
++  );
++
+   if (view.isError)
+     return (
+       <PageMessage>
+@@ -348,7 +389,7 @@ export function LiveTvPage({
+     );
+ 
+   const loading = pages.isLoading || view.isLoading;
+-  const days = dayOffsets(today, guideRange).map((offset) => ({
++  const days = offsets.map((offset) => ({
+     value: offset,
+     label: dayName(
+       offset,
+@@ -367,6 +408,7 @@ export function LiveTvPage({
+       : []),
+   ];
+   const groupName = groups.find((g) => g.id === group)?.name;
++  const arrangedGroup = OWN_GROUPS.has(group) ? undefined : group;
+   const chooseGroup = (next: string) => {
+     rememberGroup(next);
+     navigate(to.live({ group: next, view: requestedView }), {
+@@ -426,7 +468,7 @@ export function LiveTvPage({
+         )
+       }
+       bar={
+-        (viewSwitch || guide) && (
++        (viewSwitch || guide || arranges) && (
+           <>
+             {viewSwitch}
+             {guide && (
+@@ -442,6 +484,14 @@ export function LiveTvPage({
+                 }}
+               />
+             )}
++            {arranges && (
++              <BarButton
++                icon={<BiSliderAlt />}
++                onClick={() => navigate(to.arrangeChannels(arrangedGroup))}
++              >
++                <Trans>Arrange</Trans>
++              </BarButton>
++            )}
+           </>
+         )
+       }
+@@ -489,12 +539,32 @@ export function LiveTvPage({
+           />
+         </div>
+         {loading ? (
+-          <GuidePlaceholder className="min-h-0 flex-1" />
++          <GuidePlaceholder compact={compact} className="min-h-0 flex-1" />
+         ) : (
+           empty || (
+-            <div data-nav-start className="flex min-h-0 flex-1 flex-col pb-4">
++            <div data-nav-start className="flex min-h-0 flex-1 gap-3 pb-4">
++              {panel && (
++                <GroupPanel
++                  className="w-60 flex-none"
++                  groups={groups}
++                  value={group}
++                  onPick={(id) => {
++                    if (id !== group) chooseGroup(id);
++                    closePanel();
++                  }}
++                  onClose={closePanel}
++                  onArrange={
++                    arranges
++                      ? () => navigate(to.arrangeChannels(arrangedGroup))
++                      : undefined
++                  }
++                />
++              )}
+               <Guide
+-                className="min-h-0 flex-1"
++                className="min-h-0 min-w-0 flex-1"
++                compact={compact}
++                onGroups={() => setPanel(true)}
++                onDay={stepDay}
+                 channels={channels}
+                 total={Math.max(total, channels.length)}
+                 schedules={schedules}
+diff --git a/packages/web/src/app/settings/browsing.tsx b/packages/web/src/app/settings/browsing.tsx
+index 8f7481dd5..23152657e 100644
+--- a/packages/web/src/app/settings/browsing.tsx
++++ b/packages/web/src/app/settings/browsing.tsx
+@@ -39,6 +39,9 @@ function HomeCard() {
+     settings.interface.mergeNextUp
+   );
+   const [liveTv, setLiveTv] = useSetting(settings.interface.liveTv);
++  const [guideCompact, setGuideCompact] = useSetting(
++    settings.interface.guideCompact
++  );
+   const hasLiveTv = !!useLiveTvView().data;
+ 
+   const featuredOptions = [
+@@ -129,6 +132,15 @@ function HomeCard() {
+           onValueChange={(value) => setLiveTv(value as LiveTvPlace)}
+         />
+       )}
++      {hasLiveTv && (
++        <Switch
++          side="right"
++          label={t`Compact TV guide`}
++          help={t`Fits more channels on the screen.`}
++          value={guideCompact}
++          onValueChange={setGuideCompact}
++        />
++      )}
+     </SettingsCard>
+   );
+ }
+diff --git a/packages/web/src/components/media/item-menu.tsx b/packages/web/src/components/media/item-menu.tsx
+index 167424aad..0fd681b66 100644
+--- a/packages/web/src/components/media/item-menu.tsx
++++ b/packages/web/src/components/media/item-menu.tsx
+@@ -59,6 +59,7 @@ import { useArtTarget } from '@/lib/artwork/background';
+ import { openAddToPlaylist } from '@/features/playlists/playlists';
+ import { playable as canPlay } from '@/lib/playlists';
+ import { usingKeys } from '@/lib/input';
++import { ChannelMenuEntries } from '@/features/live-tv/layout-dialogs';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+ 
+ function PlayEntries({ item }: { item: BaseItemDto }) {
+@@ -394,6 +395,7 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
+           {favorite ? t`Remove favourite` : t`Add favourite`}
+         </ContextMenuItem>
+       )}
++      {channel && <ChannelMenuEntries channel={item} />}
+     </ContextMenuContent>
+   );
+ }
+diff --git a/packages/web/src/components/shell/layout.tsx b/packages/web/src/components/shell/layout.tsx
+index 48565a0b3..9aa08517f 100644
+--- a/packages/web/src/components/shell/layout.tsx
++++ b/packages/web/src/components/shell/layout.tsx
+@@ -55,6 +55,7 @@ import { VersionPickerProvider } from '@/features/versions/version-picker';
+ import { RemoteTarget } from '@/features/remote/remote-target';
+ import { RemoteSheet } from '@/features/remote/remote-sheet';
+ import { WatchNextSync } from './watch-next';
++import { LayoutDialogs } from '@/features/live-tv/layout-dialogs';
+ import { ReminderHost } from '@/features/live-tv/live-reminders';
+ import { RandomPick } from '@/components/media/random-pick';
+ import { ItemMenuHost } from '@/components/media/item-menu';
+@@ -417,6 +418,7 @@ export function WebLayout() {
+                 <VersionPickerProvider>
+                   <RemoteTarget />
+                   <ReminderHost />
++                  <LayoutDialogs />
+                   <RandomPick />
+                   <PlaylistsHost />
+                   {currentHost().watchNext && <WatchNextSync />}
+diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
+index e200de1b8..3097bce3d 100644
+--- a/packages/web/src/features/live-tv/channel-list.tsx
++++ b/packages/web/src/features/live-tv/channel-list.tsx
+@@ -5,7 +5,7 @@ import { cn } from '@aiostreams/ui/core/styling';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { posterUrl } from '@/lib/artwork/urls';
+ import { airTime } from '@/lib/format';
+-import { move, runAction } from '@/lib/input';
++import { focusOn, move, runAction } from '@/lib/input';
+ import { airedShare, airingAt, startOf, useSchedules } from './live-tv';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+ import { CachedImage } from '@/components/cached-image';
+@@ -103,7 +103,9 @@ export function ChannelList({
+   onActive,
+   onPlay,
+   onRange,
++  autoFocus = false,
+   onLeaveUp = () => void move('up'),
++  onLeft = () => void move('left'),
+   className,
+ }: {
+   channels: BaseItemDto[];
+@@ -116,8 +118,12 @@ export function ChannelList({
+   onActive?(index: number): void;
+   onPlay(channel: BaseItemDto): void;
+   onRange(first: number, last: number): void;
++  /** Takes the keys as it shows, in place of what had them. */
++  autoFocus?: boolean;
+   /** Up from the first row, which goes to what is above where not given. */
+   onLeaveUp?: () => void;
++  /** Left, which goes to what is beside where not given. */
++  onLeft?: () => void;
+   className?: string;
+ }) {
+   const scroller = React.useRef<HTMLDivElement>(null);
+@@ -145,6 +151,11 @@ export function ChannelList({
+     };
+   }, []);
+ 
++  React.useEffect(() => {
++    if (autoFocus && scroller.current) focusOn(scroller.current);
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it shows
++  }, []);
++
+   const { first, last } = visibleRows(view.top, view.height, total);
+   const latestRange = React.useRef(onRange);
+   latestRange.current = onRange;
+@@ -178,7 +189,9 @@ export function ChannelList({
+         break;
+       case 'ArrowLeft':
+       case 'ArrowRight':
+-        move(e.key === 'ArrowLeft' ? 'left' : 'right');
++        if (e.key === 'ArrowRight') move('right');
++        // The key that opened the list, still held, stays in it.
++        else if (!e.repeat) onLeft();
+         break;
+       case 'PageDown':
+         go(active + pageRows);
+diff --git a/packages/web/src/features/live-tv/group-panel.tsx b/packages/web/src/features/live-tv/group-panel.tsx
+new file mode 100644
+index 000000000..90b09f4e4
+--- /dev/null
++++ b/packages/web/src/features/live-tv/group-panel.tsx
+@@ -0,0 +1,143 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiFolder,
++  BiHeart,
++  BiHistory,
++  BiListUl,
++  BiSliderAlt,
++  BiStar,
++} from 'react-icons/bi';
++import { cn } from '@aiostreams/ui/core/styling';
++import { focusOn, move, runAction } from '@/lib/input';
++import { ALL, FAVOURITES, RECENT, type ChannelGroup } from './live-tv';
++
++const iconOf = (id: string) =>
++  id === FAVOURITES
++    ? BiHeart
++    : id === RECENT
++      ? BiHistory
++      : id === ALL
++        ? BiListUl
++        : id.startsWith('own:')
++          ? BiStar
++          : BiFolder;
++
++/** The groups beside the guide, which Left from it opens. */
++export function GroupPanel({
++  groups,
++  value,
++  onPick,
++  onClose,
++  onArrange,
++  className,
++}: {
++  groups: ChannelGroup[];
++  value: string;
++  onPick(id: string): void;
++  onClose(): void;
++  onArrange?: () => void;
++  className?: string;
++}) {
++  const list = React.useRef<HTMLDivElement>(null);
++  const [active, setActive] = React.useState(() =>
++    Math.max(
++      0,
++      groups.findIndex((g) => g.id === value)
++    )
++  );
++  const last = groups.length - (onArrange ? 0 : 1);
++  React.useEffect(() => {
++    if (list.current) focusOn(list.current);
++  }, []);
++  React.useLayoutEffect(() => {
++    list.current
++      ?.querySelector(`[data-index="${active}"]`)
++      ?.scrollIntoView({ block: 'nearest' });
++  }, [active]);
++  const press = (index: number) => {
++    if (index === groups.length) onArrange?.();
++    else if (groups[index]) onPick(groups[index].id);
++  };
++  const onKeyDown = (e: React.KeyboardEvent) => {
++    if (e.altKey || e.ctrlKey || e.metaKey) return;
++    switch (e.key) {
++      case 'ArrowDown':
++        setActive((i) => Math.min(last, i + 1));
++        break;
++      case 'ArrowUp':
++        setActive((i) => Math.max(0, i - 1));
++        break;
++      case 'PageDown':
++        setActive((i) => Math.min(last, i + 8));
++        break;
++      case 'PageUp':
++        setActive((i) => Math.max(0, i - 8));
++        break;
++      case 'ArrowRight':
++        if (active < groups.length) press(active);
++        else onClose();
++        break;
++      case 'ArrowLeft':
++        // The key that opened the groups, still held, stays in them.
++        if (!e.repeat) move('left');
++        break;
++      case 'Enter':
++      case ' ':
++        press(active);
++        break;
++      case 'Escape':
++        runAction('back');
++        break;
++      default:
++        return;
++    }
++    e.preventDefault();
++  };
++  const row = (
++    index: number,
++    Icon: React.ElementType,
++    label: React.ReactNode
++  ) => (
++    <div
++      key={index}
++      id={`live-group-${index}`}
++      role="option"
++      aria-selected={groups[index]?.id === value}
++      data-ui="live-group"
++      data-index={index}
++      data-active={index === active || undefined}
++      data-focus-frame={index === active || undefined}
++      onClick={() => press(index)}
++      className={cn(
++        'flex h-10 cursor-pointer items-center gap-3 rounded-lg px-3 text-sm',
++        index === active ? 'bg-white text-black' : 'hover:bg-white/10',
++        groups[index]?.id === value && 'font-semibold'
++      )}
++    >
++      <Icon className="size-4 flex-none" aria-hidden />
++      <span className="truncate">{label}</span>
++    </div>
++  );
++  return (
++    <div
++      ref={list}
++      data-ui="live-groups"
++      role="listbox"
++      tabIndex={0}
++      data-focus="own"
++      aria-label={t`Groups`}
++      aria-activedescendant={`live-group-${active}`}
++      onKeyDown={onKeyDown}
++      className={cn(
++        'over-art overflow-y-auto overscroll-contain rounded-xl bg-[--background] p-1 [scrollbar-width:thin]',
++        className
++      )}
++    >
++      {groups.map((g, i) => row(i, iconOf(g.id), g.name))}
++      {onArrange &&
++        row(groups.length, BiSliderAlt, <Trans>Arrange channels</Trans>)}
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/live-tv/layout-dialogs.tsx b/packages/web/src/features/live-tv/layout-dialogs.tsx
+new file mode 100644
+index 000000000..6d89dbfe8
+--- /dev/null
++++ b/packages/web/src/features/live-tv/layout-dialogs.tsx
+@@ -0,0 +1,271 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiEditAlt,
++  BiFolderPlus,
++  BiHide,
++  BiMove,
++  BiPlus,
++  BiCheck,
++} from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import {
++  ContextMenuItem,
++  ContextMenuSeparator,
++} from '@aiostreams/ui/context-menu';
++import { Modal } from '@aiostreams/ui/modal';
++import { TextInput } from '@aiostreams/ui/text-input';
++import { cn } from '@aiostreams/ui/core/styling';
++import { useFeature } from '@/lib/jellyfin/server-info';
++import { createLive, useLive } from '@/lib/live-value';
++import { navigate, to } from '@/lib/paths';
++import { toast } from '@/lib/toast';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { ALL, FAVOURITES, lastGroup, RECENT } from './live-tv';
++import { useChangeLayout, useLayoutGroups, type LiveGroup } from './layout';
++
++type Dialog =
++  | { kind: 'rename-channel'; channel: BaseItemDto }
++  | { kind: 'rename-group'; group: LiveGroup }
++  | { kind: 'new-group'; channel?: BaseItemDto }
++  | { kind: 'groups'; channel: BaseItemDto };
++
++const dialog = createLive<Dialog | null>(null);
++export const openLayoutDialog = (next: Dialog) => dialog.set(next);
++const close = () => dialog.set(null);
++
++/** What a channel's menu offers for arranging it. */
++export function ChannelMenuEntries({ channel }: { channel: BaseItemDto }) {
++  const offered = useFeature('liveLayout');
++  const change = useChangeLayout();
++  if (!offered) return null;
++  const name = channel.Name ?? '';
++  const group = lastGroup();
++  const hide = async () => {
++    const channels = [channel.Id!];
++    if (await change({ op: 'hideChannels', channels, hidden: true }))
++      toast(t`${name} is hidden`, {
++        action: {
++          label: t`Undo`,
++          onClick: () =>
++            void change({ op: 'hideChannels', channels, hidden: false }),
++        },
++      });
++  };
++  return (
++    <>
++      <ContextMenuSeparator />
++      <ContextMenuItem
++        data-name="add-to-group"
++        onSelect={() => openLayoutDialog({ kind: 'groups', channel })}
++      >
++        <BiFolderPlus /> <Trans>Add to a group</Trans>
++      </ContextMenuItem>
++      <ContextMenuItem
++        data-name="rename"
++        onSelect={() => openLayoutDialog({ kind: 'rename-channel', channel })}
++      >
++        <BiEditAlt /> <Trans>Rename</Trans>
++      </ContextMenuItem>
++      <ContextMenuItem
++        data-name="move"
++        onSelect={() =>
++          navigate(
++            to.arrangeChannels(
++              group === FAVOURITES || group === RECENT ? ALL : group,
++              channel.Id!
++            )
++          )
++        }
++      >
++        <BiMove /> <Trans>Move</Trans>
++      </ContextMenuItem>
++      <ContextMenuItem data-name="hide" onSelect={() => void hide()}>
++        <BiHide /> <Trans>Hide channel</Trans>
++      </ContextMenuItem>
++    </>
++  );
++}
++
++function NameForm({
++  initial,
++  label,
++  onSave,
++  onReset,
++}: {
++  initial: string;
++  label: string;
++  onSave(name: string): void;
++  /** Goes back to the addon's own name. */
++  onReset?: () => void;
++}) {
++  const [name, setName] = React.useState(initial);
++  const ready = !!name.trim();
++  return (
++    <form
++      className="space-y-4"
++      onSubmit={(e) => {
++        e.preventDefault();
++        if (ready) onSave(name.trim());
++      }}
++    >
++      <TextInput
++        autoFocus
++        value={name}
++        onValueChange={setName}
++        maxLength={80}
++        aria-label={label}
++      />
++      <div className="flex flex-wrap justify-end gap-2">
++        {onReset && (
++          <Button
++            type="button"
++            intent="gray-outline"
++            className="rounded-full"
++            onClick={onReset}
++          >
++            <Trans>Original name</Trans>
++          </Button>
++        )}
++        <Button
++          type="submit"
++          intent="white"
++          className="rounded-full"
++          disabled={!ready}
++        >
++          <Trans>Save</Trans>
++        </Button>
++      </div>
++    </form>
++  );
++}
++
++const ROW =
++  'flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-start transition-colors hover:bg-white/10';
++
++function OwnGroups({ channel }: { channel: BaseItemDto }) {
++  const own = (useLayoutGroups().data ?? []).filter((g) => g.own);
++  const change = useChangeLayout();
++  const name = channel.Name ?? '';
++  return (
++    <div className="space-y-1">
++      {own.map((group) => (
++        <button
++          key={group.id}
++          type="button"
++          className={cn(ROW, 'bg-white/[0.03]')}
++          onClick={() => {
++            close();
++            void change({
++              op: 'groupChannel',
++              group: group.id,
++              channel: channel.Id!,
++              member: true,
++            }).then((done) => {
++              const groupName = group.name;
++              if (done) toast.success(t`${name} is in ${groupName}`);
++            });
++          }}
++        >
++          <BiCheck className="size-5 flex-none opacity-0" aria-hidden />
++          <span className="truncate">{group.name}</span>
++        </button>
++      ))}
++      <button
++        type="button"
++        className={ROW}
++        onClick={() => openLayoutDialog({ kind: 'new-group', channel })}
++      >
++        <BiPlus className="size-5 flex-none" aria-hidden />
++        <Trans>New group</Trans>
++      </button>
++    </div>
++  );
++}
++
++function titleOf(open: Dialog): string {
++  switch (open.kind) {
++    case 'rename-channel':
++      return t`Rename channel`;
++    case 'rename-group':
++      return t`Rename group`;
++    case 'new-group':
++      return t`New group`;
++    case 'groups':
++      return t`Add to a group`;
++  }
++}
++
++/** The one place these open, so a menu that closes doesn't take them with it. */
++export function LayoutDialogs() {
++  const open = useLive(dialog);
++  const change = useChangeLayout();
++  // Kept while it closes, so its words don't go before it does.
++  const last = React.useRef<Dialog | null>(null);
++  if (open) last.current = open;
++  const shown = open ?? last.current;
++  const save = (edit: Parameters<typeof change>[0]) => {
++    close();
++    void change(edit);
++  };
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="live-layout"
++      open={!!open}
++      onOpenChange={(next) => !next && close()}
++      title={shown ? titleOf(shown) : undefined}
++      contentClass="max-w-md"
++    >
++      {shown?.kind === 'rename-channel' && (
++        <NameForm
++          key={shown.channel.Id}
++          initial={shown.channel.Name ?? ''}
++          label={t`Channel name`}
++          onSave={(name) =>
++            save({ op: 'renameChannel', channel: shown.channel.Id!, name })
++          }
++          onReset={() =>
++            save({
++              op: 'renameChannel',
++              channel: shown.channel.Id!,
++              name: null,
++            })
++          }
++        />
++      )}
++      {shown?.kind === 'rename-group' && (
++        <NameForm
++          key={shown.group.id}
++          initial={shown.group.name}
++          label={t`Group name`}
++          onSave={(name) =>
++            save({ op: 'renameGroup', group: shown.group.id, name })
++          }
++          onReset={
++            shown.group.own
++              ? undefined
++              : () =>
++                  save({
++                    op: 'renameGroup',
++                    group: shown.group.id,
++                    name: null,
++                  })
++          }
++        />
++      )}
++      {shown?.kind === 'new-group' && (
++        <NameForm
++          key="new"
++          initial=""
++          label={t`Group name`}
++          onSave={(name) =>
++            save({ op: 'addGroup', name, channel: shown.channel?.Id })
++          }
++        />
++      )}
++      {shown?.kind === 'groups' && <OwnGroups channel={shown.channel} />}
++    </Modal>
++  );
++}
+diff --git a/packages/web/src/features/live-tv/layout.ts b/packages/web/src/features/live-tv/layout.ts
+new file mode 100644
+index 000000000..0f1228ec6
+--- /dev/null
++++ b/packages/web/src/features/live-tv/layout.ts
+@@ -0,0 +1,73 @@
++import { t } from '@lingui/core/macro';
++import React from 'react';
++import { useQuery, useQueryClient } from '@tanstack/react-query';
++import type { LiveGroup } from '@aiostreams/core';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey } from '@/lib/jellyfin/queries';
++import { useFeature } from '@/lib/jellyfin/server-info';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import { toast } from '@/lib/toast';
++
++export type { LiveGroup };
++
++/** Groups of the server's layout, unlike the app's own or a genre's id. */
++export const isLayoutGroup = (group: string) => /^(g|own):/.test(group);
++
++/** A change to the user's Live TV; channels go by their item ids. */
++export type LayoutChange =
++  | { op: 'hideChannels'; channels: string[]; hidden: boolean }
++  | { op: 'renameChannel'; channel: string; name: string | null }
++  | { op: 'moveChannel'; group: string; channel: string; to: number }
++  | { op: 'hideGroups'; groups: string[] | null; hidden: boolean }
++  | { op: 'renameGroup'; group: string; name: string | null }
++  | { op: 'moveGroup'; group: string; to: number }
++  | { op: 'addGroup'; name: string; channel?: string }
++  | { op: 'deleteGroup'; group: string }
++  | { op: 'groupChannel'; group: string; channel: string; member: boolean }
++  | { op: 'reset' };
++
++/** Every group in the user's order, the hidden with them. */
++export function useLayoutGroups() {
++  const { client } = useSession();
++  const offered = useFeature('liveLayout');
++  return useQuery({
++    queryKey: [...useKey(), 'live-groups'],
++    queryFn: async () =>
++      (await client.get<{ groups: LiveGroup[] }>('/AIOStreams/LiveTv/Groups'))
++        .groups,
++    enabled: offered,
++    staleTime: 5 * 60_000,
++  });
++}
++
++/** Resolves once the lists show the change; a failed one says so. */
++export function useChangeLayout() {
++  const { client } = useSession();
++  const queries = useQueryClient();
++  const key = useKey();
++  return React.useCallback(
++    async (change: LayoutChange): Promise<boolean> => {
++      try {
++        const { groups } = await client.post<{ groups: LiveGroup[] }>(
++          '/AIOStreams/LiveTv/Layout',
++          change
++        );
++        queries.setQueryData([...key, 'live-groups'], groups);
++        void queries.invalidateQueries({
++          queryKey: [...key, 'sports-channels'],
++        });
++        await queries.invalidateQueries({
++          queryKey: [...key, 'live-channels'],
++        });
++        return true;
++      } catch {
++        toast.error(t`Could not save that change`);
++        return false;
++      }
++    },
++    [client, queries, key]
++  );
++}
++
++export const isHidden = (channel: BaseItemDto) =>
++  !!(channel as { aiostreams?: { hidden?: boolean } }).aiostreams?.hidden;
+diff --git a/packages/web/src/features/live-tv/live-tv.ts b/packages/web/src/features/live-tv/live-tv.ts
+index d2c708fc6..a195265a4 100644
+--- a/packages/web/src/features/live-tv/live-tv.ts
++++ b/packages/web/src/features/live-tv/live-tv.ts
+@@ -13,6 +13,7 @@ import type { BaseItemDto, BaseItemDtoQueryResult } from '@/lib/jellyfin/types';
+ import { createLive, useLive } from '@/lib/live-value';
+ import { settings, useSetting } from '@/lib/settings';
+ import { lacksDetails } from '@/lib/format';
++import { isLayoutGroup, useLayoutGroups } from './layout';
+ 
+ /** Groups of the app's own, before the server's. */
+ export const FAVOURITES = 'favourites';
+@@ -146,7 +147,10 @@ export function useChannelGroups(): {
+   const grouped =
+     (view.data as { aiostreams?: { groups?: boolean } } | null | undefined)
+       ?.aiostreams?.groups === true;
+-  const genres = useGenres(grouped ? (view.data?.Id ?? '') : '');
++  const layout = useLayoutGroups();
++  const genres = useGenres(
++    grouped && !layout.data && !layout.isLoading ? (view.data?.Id ?? '') : ''
++  );
+   const favourites = useChannelPages(FAVOURITES, { pageSize: 1 });
+   const hasFavourites = !!favourites.data?.pages[0]?.TotalRecordCount;
+   const recent = useChannelPages(RECENT);
+@@ -156,28 +160,49 @@ export function useChannelGroups(): {
+       ...(hasFavourites ? [{ id: FAVOURITES, name: t`Favourites` }] : []),
+       ...(hasRecents ? [{ id: RECENT, name: t`Recent` }] : []),
+       { id: ALL, name: t`All channels` },
+-      ...((grouped && genres.data?.Items) || []).map((g) => ({
+-        id: g.Id!,
+-        name: g.Name ?? '',
+-      })),
++      ...(layout.data
++        ? layout.data
++            .filter((g) => !g.hidden)
++            .map(({ id, name }) => ({ id, name }))
++        : ((grouped && genres.data?.Items) || []).map((g) => ({
++            id: g.Id!,
++            name: g.Name ?? '',
++          }))),
+     ],
+-    [hasFavourites, hasRecents, genres.data]
++    [hasFavourites, hasRecents, genres.data, layout.data, grouped]
+   );
+   return {
+     groups,
+-    isLoading: view.isLoading || genres.isLoading || recent.isLoading,
++    isLoading:
++      view.isLoading ||
++      layout.isLoading ||
++      genres.isLoading ||
++      recent.isLoading,
+   };
+ }
+ 
+ export function useChannelPages(
+   group: string,
+-  opts: { pageSize?: number; enabled?: boolean } = {}
++  opts: {
++    pageSize?: number;
++    enabled?: boolean;
++    /** Lists the hidden too, without what is on. */
++    arranging?: boolean;
++  } = {}
+ ) {
+   const { client, user } = useSession();
++  const arranging = !!opts.arranging;
+   const pageSize = opts.pageSize ?? CHANNEL_PAGE;
+   const recent = group === RECENT ? recentChannels(user.Id!) : null;
+   return useInfiniteQuery({
+-    queryKey: [...useKey(), 'live-channels', group, pageSize, recent?.join()],
++    queryKey: [
++      ...useKey(),
++      'live-channels',
++      group,
++      pageSize,
++      recent?.join(),
++      arranging,
++    ],
+     initialPageParam: 0,
+     queryFn: async ({ pageParam, signal }) => {
+       if (recent) {
+@@ -203,8 +228,13 @@ export function useChannelPages(
+           StartIndex: pageParam,
+           Limit: pageSize,
+           IsFavorite: group === FAVOURITES || undefined,
+-          GenreIds: group === FAVOURITES || group === ALL ? undefined : group,
+-          AddCurrentProgram: true,
++          Group: isLayoutGroup(group) ? group : undefined,
++          GenreIds:
++            group === FAVOURITES || group === ALL || isLayoutGroup(group)
++              ? undefined
++              : group,
++          WithHidden: arranging || undefined,
++          AddCurrentProgram: !arranging,
+           EnableTotalRecordCount: true,
+         },
+         signal
+diff --git a/packages/web/src/features/player/controls.tsx b/packages/web/src/features/player/controls.tsx
+index 3c56c974a..44ef5976c 100644
+--- a/packages/web/src/features/player/controls.tsx
++++ b/packages/web/src/features/player/controls.tsx
+@@ -375,6 +375,11 @@ export function PlayerControls({
+     notice: showNotice,
+     togglePlay,
+     seekBy: (deltaMs, held) => {
++      // A channel has nothing to skip through, so Left lists the others.
++      if (tv && channel && live) {
++        if (deltaMs < 0 && !held) setChannels(true);
++        return true;
++      }
+       if (tv) return remoteStep(deltaMs, held);
+       seekBy(deltaMs, false);
+       return false;
+diff --git a/packages/web/src/features/player/live.tsx b/packages/web/src/features/player/live.tsx
+index 8cf7907fa..edefb039f 100644
+--- a/packages/web/src/features/player/live.tsx
++++ b/packages/web/src/features/player/live.tsx
+@@ -8,19 +8,32 @@ import {
+   airedShare,
+   airingAt,
+   caughtUp,
++  lastGroup,
+   rememberChannel,
++  rememberGroup,
++  setLineup,
++  useChannelGroups,
++  useChannelPages,
+   startOf,
+   useChannelByNumber,
+   useLineup,
+   useNow,
+   useSchedules,
+ } from '@/features/live-tv/live-tv';
++import { focusOn } from '@/lib/input';
+ import { party } from '@/lib/party/party';
+ import { lastVersions } from '@/lib/playback/sources';
+ import { zapTo } from '@/lib/playback/session';
+ import type { PlayerController } from '@/lib/playback/controller';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+-import { ChannelList, useRowSchedules } from '@/features/live-tv/channel-list';
++import { LuChevronDown } from 'react-icons/lu';
++import { GroupPanel } from '@/features/live-tv/group-panel';
++import { tvLayout } from '@/lib/device';
++import {
++  BATCH,
++  ChannelList,
++  useRowSchedules,
++} from '@/features/live-tv/channel-list';
+ 
+ /** The channel zapped away from, which the sheet offers to go back to. */
+ let previousChannel: string | null = null;
+@@ -227,9 +240,41 @@ export function ChannelsSheet({
+   open: boolean;
+   onClose(): void;
+ }) {
+-  const { lineup } = channel;
++  const { groups } = useChannelGroups();
++  // The lineup the player zaps through, until another group is picked here.
++  const [group, setGroup] = React.useState<string | null>(null);
++  const [choosing, setChoosing] = React.useState(false);
++  const shownGroup = group ?? lastGroup();
++  const groupName =
++    groups.find((g) => g.id === shownGroup)?.name ?? t`All channels`;
++  React.useEffect(() => {
++    if (!open) setChoosing(false);
++  }, [open]);
++  const pages = useChannelPages(group ?? '', { enabled: open && !!group });
++  const picked = React.useMemo(
++    () => pages.data?.pages.flatMap((p) => p.Items ?? []) ?? [],
++    [pages.data]
++  );
++  const lineup = group ? picked : channel.lineup;
++  const { hasNextPage, isFetchingNextPage, fetchNextPage } = pages;
+   const now = useNow();
+-  const { schedules, onRange } = useRowSchedules(lineup);
++  const { schedules, onRange, range } = useRowSchedules(lineup);
++  React.useEffect(() => {
++    if (
++      group &&
++      hasNextPage &&
++      !isFetchingNextPage &&
++      range.last >= picked.length - BATCH
++    )
++      void fetchNextPage();
++  }, [
++    group,
++    range.last,
++    picked.length,
++    hasNextPage,
++    isFetchingNextPage,
++    fetchNextPage,
++  ]);
+   const playingAt = Math.max(
+     0,
+     lineup.findIndex((c) => c.Id === item.Id)
+@@ -243,15 +288,37 @@ export function ChannelsSheet({
+       onOpenChange={(next) => !next && onClose()}
+       title={t`Channels`}
+       headerClass="sr-only"
+-      side="right"
++      side={tvLayout() ? 'left' : 'right'}
+       size="md"
+       contentClass="flex flex-col gap-0 overflow-hidden p-0"
+       closeClass="end-2 top-[calc(0.75rem+env(safe-area-inset-top))]"
++      onOpenAutoFocus={(e) => {
++        // The keys start on the playing channel rather than the buttons above.
++        const list = (
++          e.currentTarget as HTMLElement
++        ).querySelector<HTMLElement>('[data-ui=channel-list]');
++        if (!list) return;
++        e.preventDefault();
++        focusOn(list);
++      }}
+     >
+       <div className="flex items-center gap-3 px-4 pb-3 pe-12 pt-[calc(0.75rem+env(safe-area-inset-top))]">
+-        <p className="text-xs font-semibold uppercase tracking-wider text-[--muted]">
+-          <Trans>Channels</Trans>
+-        </p>
++        {groups.length > 1 ? (
++          <button
++            type="button"
++            data-ui="sheet-group"
++            aria-expanded={choosing}
++            className="flex min-w-0 items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-sm font-semibold hover:bg-white/20"
++            onClick={() => setChoosing(!choosing)}
++          >
++            <span className="truncate">{groupName}</span>
++            <LuChevronDown className="size-4 flex-none" aria-hidden />
++          </button>
++        ) : (
++          <p className="text-xs font-semibold uppercase tracking-wider text-[--muted]">
++            <Trans>Channels</Trans>
++          </p>
++        )}
+         {channel.previous && (
+           <button
+             type="button"
+@@ -266,8 +333,22 @@ export function ChannelsSheet({
+           </button>
+         )}
+       </div>
+-      {open && (
++      {open && choosing && (
++        <GroupPanel
++          className="mx-2 mb-2 min-h-0 flex-1"
++          groups={groups}
++          value={shownGroup}
++          onPick={(id) => {
++            setGroup(id);
++            setChoosing(false);
++          }}
++          onClose={() => setChoosing(false)}
++        />
++      )}
++      {open && !choosing && (
+         <ChannelList
++          key={shownGroup}
++          autoFocus={!!group}
+           className="min-h-0 flex-1 px-2 pb-[env(safe-area-inset-bottom)]"
+           channels={lineup}
+           total={lineup.length}
+@@ -275,11 +356,17 @@ export function ChannelsSheet({
+           now={now}
+           placed={placed}
+           playingId={item.Id}
+-          onPlay={(picked) => {
++          onPlay={(next) => {
+             onClose();
+-            channel.play(picked);
++            // Up and Down go through the group it was picked from.
++            if (group) {
++              setLineup(lineup);
++              rememberGroup(group);
++            }
++            channel.play(next);
+           }}
+           onRange={onRange}
++          onLeft={groups.length > 1 ? () => setChoosing(true) : undefined}
+         />
+       )}
+     </Drawer>
+diff --git a/packages/web/src/features/player/picture-in-picture.tsx b/packages/web/src/features/player/picture-in-picture.tsx
+index 7fd4ad931..faf840cfe 100644
+--- a/packages/web/src/features/player/picture-in-picture.tsx
++++ b/packages/web/src/features/player/picture-in-picture.tsx
+@@ -189,10 +189,7 @@ export function PictureInPicture({
+         <div ref={bottomBar} className="px-3 pb-1.5 [--time:0.75rem]">
+           {!live && durationMs > 0 && (
+             <>
+-              <PlayerTime
+-                durationMs={durationMs}
+-                playhead={player.playhead}
+-              />
++              <PlayerTime durationMs={durationMs} playhead={player.playhead} />
+               <SeekBar
+                 playhead={player.playhead}
+                 durationMs={durationMs}
+diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
+index 677011040..085874715 100644
+--- a/packages/web/src/lib/jellyfin/server-info.ts
++++ b/packages/web/src/lib/jellyfin/server-info.ts
+@@ -20,7 +20,8 @@ export type Feature =
+   | 'parties'
+   | 'reports'
+   | 'clientHints'
+-  | 'sports';
++  | 'sports'
++  | 'liveLayout';
+ 
+ /** What a server's public info says about it. */
+ export interface ServerInfo extends Branding {
+diff --git a/packages/web/src/lib/paths.ts b/packages/web/src/lib/paths.ts
+index 7f8fa7c04..0a0fa184a 100644
+--- a/packages/web/src/lib/paths.ts
++++ b/packages/web/src/lib/paths.ts
+@@ -15,6 +15,14 @@ export const to = {
+     month ? `/calendar?month=${month}` : '/calendar',
+   favourites: (kind?: string) =>
+     kind ? `/favourites?kind=${kind}` : '/favourites',
++  /** With `channel`, it opens with that channel picked up to move. */
++  arrangeChannels: (group?: string, channel?: string) => {
++    const params = new URLSearchParams();
++    if (group) params.set('group', group);
++    if (channel) params.set('channel', channel);
++    const query = params.toString();
++    return `/live/arrange${query ? `?${query}` : ''}`;
++  },
+   sports: (view?: string) => (view ? `/sports?view=${view}` : '/sports'),
+   live: (opts: { group?: string; view?: string } = {}) => {
+     const params = new URLSearchParams();
+diff --git a/packages/web/src/lib/settings/index.ts b/packages/web/src/lib/settings/index.ts
+index 0fe303bff..528ca02a2 100644
+--- a/packages/web/src/lib/settings/index.ts
++++ b/packages/web/src/lib/settings/index.ts
+@@ -488,6 +488,8 @@ export const settings = {
+     blurSpoilers: syncedFlag('blurSpoilers'),
+     heroMode: syncedChoice<HeroMode>('heroMode', HERO_MODES, 'rotate'),
+     heroSeconds: syncedChoice<number>('heroSeconds', HERO_SECONDS, 9),
++    /** Lower guide rows, so more channels fit. */
++    guideCompact: device<boolean>('aiostreams-web-guide-compact', true),
+     liveTv: syncedChoice<LiveTvPlace>('liveTv', LIVE_TV_PLACES, 'home'),
+     episodeLayout: device<EpisodeLayout>(
+       'aiostreams-web-interface-episode-layout',
+diff --git a/packages/web/src/router.tsx b/packages/web/src/router.tsx
+index 8c7300d88..9761cf294 100644
+--- a/packages/web/src/router.tsx
++++ b/packages/web/src/router.tsx
+@@ -19,6 +19,7 @@ import { DiscoverIndex, DiscoverPage } from './app/discover/page';
+ import { FavouritesPage } from './app/favourites/page';
+ import { CalendarPage } from './app/calendar/page';
+ import { LiveTvPage } from './app/live-tv/page';
++import { ArrangeChannelsPage } from './app/arrange-channels/page';
+ import { SportsPage } from './app/sports/page';
+ import { SearchPage } from './app/search/page';
+ import { ItemPage } from './app/item/page';
+@@ -90,6 +91,20 @@ const liveRoute = createRoute({
+   },
+ });
+ 
++const arrangeRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/live/arrange',
++  validateSearch: (search: Record<string, unknown>) => ({
++    group: search.group == null ? undefined : String(search.group),
++    channel: search.channel == null ? undefined : String(search.channel),
++  }),
++  staticData: {
++    page: ({ search }) => (
++      <ArrangeChannelsPage group={search.group} channel={search.channel} />
++    ),
++  },
++});
++
+ const sportsRoute = createRoute({
+   getParentRoute: () => shellRoute,
+   path: '/sports',
+@@ -277,6 +292,7 @@ const routeTree = rootRoute.addChildren([
+     downloadsRoute,
+     favouritesRoute,
+     liveRoute,
++    arrangeRoute,
+     sportsRoute,
+     calendarRoute,
+     settingsRoute,
+-- 
+2.43.0
+

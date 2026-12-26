@@ -1,0 +1,281 @@
+name: Nightly
+
+# Each day, takes the newest AIOStreams nightly, puts the changes in patches/ on
+# top, tests it, and publishes the server image and the Android TV app. When a
+# step fails nothing is published, so the last good build stays in use.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  push:
+    branches: [main]
+    paths: ['patches/**']
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if nothing changed
+        type: boolean
+        default: false
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.find.outputs.changed }}
+      tag: ${{ steps.find.outputs.tag }}
+      key: ${{ steps.find.outputs.key }}
+      image: ${{ steps.find.outputs.image }}
+      android: ${{ steps.find.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a newer nightly
+        id: find
+        env:
+          FORCE: ${{ inputs.force }}
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          tag=$(scripts/newest-nightly.sh)
+          key="$tag $(cat patches/BASE patches/*.patch | sha256sum | cut -c1-12) $(scripts/follow-nuvio.sh --hash | tail -n 1 | tr -cd 'a-f0-9')"
+          if [ "$FORCE" != true ] && [ "$key" = "$(cat last-build.txt 2>/dev/null)" ]; then
+            changed=false
+          else
+            changed=true
+          fi
+          {
+            echo "tag=$tag"
+            echo "key=$key"
+            echo "changed=$changed"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "android=$HAS_KEY"
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: Put the changes on top
+        if: steps.find.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+        run: scripts/prepare.sh "$TAG"
+      - name: Follow Nuvio's sports lists
+        if: steps.find.outputs.changed == 'true'
+        run: scripts/follow-nuvio.sh
+      - uses: pnpm/action-setup@v6
+        if: steps.find.outputs.changed == 'true'
+        with:
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v7
+        if: steps.find.outputs.changed == 'true'
+        with:
+          node-version: 24
+      - name: Test
+        if: steps.find.outputs.changed == 'true'
+        working-directory: source
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+        run: |
+          pnpm install --frozen-lockfile
+          # Labels are read from the code, so no translation file needs patching.
+          pnpm -F web i18n:extract
+          pnpm -F core build
+          pnpm -F server build
+          pnpm -F web typecheck
+          pnpm -F core exec vitest run src/jellyfin/sports src/jellyfin/live-layout.test.ts src/jellyfin/channel-names.test.ts src/jellyfin/stations.test.ts
+          pnpm exec vitest run packages/web/src/features/live-tv packages/web/src/features/sports
+          node scripts/generateMetadata.cjs --channel=nightly --commit="$(git rev-parse "$TAG")"
+      - name: Pack the source
+        if: steps.find.outputs.changed == 'true'
+        run: tar -C source --exclude=.git --exclude=node_modules --exclude=dist --exclude='*.tsbuildinfo' -czf source.tar.gz .
+      - uses: actions/upload-artifact@v7
+        if: steps.find.outputs.changed == 'true'
+        with:
+          name: source
+          path: source.tar.gz
+          retention-days: 3
+
+  image:
+    name: image (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+      - run: mkdir source && tar -C source -xzf source.tar.gz
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: source
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.arch }}
+      - run: scripts/smoke-test.sh "$IMAGE"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: docker push "$IMAGE"
+
+  publish:
+    needs: [prepare, image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move the nightly tag to it
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:nightly" -t "$IMAGE:$TAG" \
+            "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+
+  android:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+      - run: tar -xzf source.tar.gz && rm source.tar.gz
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile --filter "@aiostreams/web..."
+      - run: pnpm -F @aiostreams/web build:standalone
+        env:
+          LEAVE_OUT: webgpu-player,wasm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk,cargo-about@0.9.3
+      - name: Install the SDK platform, NDK and CMake
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          pinned() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" packages/android/gradle/libs.versions.toml; }
+          platform="$(pinned android-compileSdk).$(pinned android-compileSdkMinor)"
+          "$sdkmanager" --install "platforms;android-$platform" "ndk;$(pinned android-ndk)" "cmake;$(pinned android-cmake)" >/dev/null
+      - name: Build
+        working-directory: packages/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          echo "$KEYSTORE_BASE64" | base64 -d >"$ANDROID_KEYSTORE"
+          # Minutes since 2024, as upstream counts them, so every build is newer than the last.
+          code=$(( ($(date -u +%s) - 1704067200) / 60 ))
+          version="$(tr -d '[:space:]' <version.txt)-nightly.$(date -u +%Y%m%d%H%M)"
+          ./gradlew --no-configuration-cache :app:assembleRelease \
+            -Paiostreams.version="$version" -Paiostreams.versionCode="$code" \
+            -Paiostreams.compressLibs=true \
+            -Paiostreams.updateFeed="https://github.com/$GITHUB_REPOSITORY/releases/download"
+          mkdir -p out
+          apks='{}'
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            name="aiostreams-sports-$abi.apk"
+            cp "app/build/outputs/apk/release/app-$abi-release.apk" "out/$name"
+            apks=$(jq --arg abi "$abi" --arg name "$name" \
+              --arg sha256 "$(sha256sum "out/$name" | cut -d' ' -f1)" \
+              --argjson size "$(stat -c %s "out/$name")" \
+              '.[$abi] = {name: $name, sha256: $sha256, size: $size}' <<<"$apks")
+          done
+          jq -n --arg version "$version" --argjson code "$code" --argjson apks "$apks" \
+            '{version: $version, versionCode: $code, apks: $apks}' >out/update.json
+      - name: Publish where installed copies look
+        working-directory: packages/android/out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          notes="Built on AIOStreams $TAG. Newer TV boxes and phones take arm64-v8a, most Fire TV sticks armeabi-v7a."
+          gh release view android-nightly >/dev/null 2>&1 ||
+            gh release create android-nightly --prerelease --title "Android TV app" --notes "$notes"
+          # The APKs first, so update.json never names one that isn't there yet.
+          gh release upload android-nightly ./*.apk --clobber
+          gh release upload android-nightly update.json --clobber
+          gh release edit android-nightly --notes "$notes"
+
+  finish:
+    needs: [prepare, image, publish, android]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The nightly build needs attention
+    steps:
+      - uses: actions/checkout@v7
+      - name: Note what was built
+        # A commit a day also keeps GitHub from pausing the schedule on an idle repository.
+        if: needs.publish.result == 'success' && needs.android.result != 'failure'
+        env:
+          KEY: ${{ needs.prepare.outputs.key }}
+        run: |
+          echo "$KEY" >last-build.txt
+          git add last-build.txt
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "Built on AIOStreams ${KEY%% *}"
+          git pull -q --rebase && git push -q
+      - name: Open or close the issue
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          BUILT: ${{ needs.prepare.outputs.changed }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$FAILED" = true ]; then
+            body="Building on AIOStreams ${TAG:-(unknown)} failed, so the last good build stays in use. What went wrong: $RUN"
+            if [ -n "$open" ]; then gh issue comment "$open" --body "$body"
+            else gh issue create --title "$TITLE" --body "$body"; fi
+          elif [ "$BUILT" = true ] && [ -n "$open" ]; then
+            gh issue close "$open" --comment "Fixed by $RUN"
+          fi

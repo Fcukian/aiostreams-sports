@@ -1,0 +1,562 @@
+From 9d4d2938f5b84b6c0eaa65d1011f68806c7ff288 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 20:06:28 +0000
+Subject: [PATCH 10/10] feat: list followed games on home, and back the clock
+
+---
+ packages/web/src/app/home/page.tsx            |   2 +
+ .../src/app/sports/_components/games-row.tsx  |   2 +-
+ .../app/sports/_components/settings-sheet.tsx |  11 +
+ packages/web/src/app/sports/page.tsx          |  36 ++--
+ packages/web/src/features/player/controls.tsx |   2 +-
+ packages/web/src/features/sports/days.ts      |  20 ++
+ packages/web/src/features/sports/home-row.tsx | 191 ++++++++++++++++++
+ packages/web/src/features/sports/hub.test.ts  |  29 +++
+ packages/web/src/features/sports/prefs.ts     |   4 +
+ packages/web/src/features/sports/soonest.ts   |  33 +++
+ packages/web/src/lib/paths.ts                 |  14 +-
+ packages/web/src/router.tsx                   |   7 +-
+ 12 files changed, 321 insertions(+), 30 deletions(-)
+ create mode 100644 packages/web/src/features/sports/days.ts
+ create mode 100644 packages/web/src/features/sports/home-row.tsx
+ create mode 100644 packages/web/src/features/sports/soonest.ts
+
+diff --git a/packages/web/src/app/home/page.tsx b/packages/web/src/app/home/page.tsx
+index 079416592..d6de4f78e 100644
+--- a/packages/web/src/app/home/page.tsx
++++ b/packages/web/src/app/home/page.tsx
+@@ -38,6 +38,7 @@ import { FollowHero, Hero } from '@/components/media/hero';
+ import { CardPreviewHost } from '@/components/media/card-preview';
+ import { MediaRow } from '@/components/media/media-row';
+ import { ItemsRow, ROW_PAGE } from '@/components/media/items-row';
++import { HomeSportsRow } from '@/features/sports/home-row';
+ import { ChannelCard } from '@/features/live-tv/channel-card';
+ import {
+   FAVOURITES,
+@@ -149,6 +150,7 @@ export function HomePage() {
+ 
+   const rows = (
+     <>
++      <HomeSportsRow />
+       <EpisodeRow
+         id="resume"
+         title={t`Continue watching`}
+diff --git a/packages/web/src/app/sports/_components/games-row.tsx b/packages/web/src/app/sports/_components/games-row.tsx
+index d59000154..77bbb841f 100644
+--- a/packages/web/src/app/sports/_components/games-row.tsx
++++ b/packages/web/src/app/sports/_components/games-row.tsx
+@@ -45,7 +45,7 @@ export function GamesRow({
+         !hideTable && (
+           <button
+             type="button"
+-            onClick={() => navigate(to.sports('tables', league))}
++            onClick={() => navigate(to.sports('tables', { league }))}
+             className="flex h-10 flex-none items-center gap-1 rounded-full px-4 font-semibold hover:bg-white/10"
+           >
+             <Trans>Table</Trans>
+diff --git a/packages/web/src/app/sports/_components/settings-sheet.tsx b/packages/web/src/app/sports/_components/settings-sheet.tsx
+index d9d23f020..1dbfe119f 100644
+--- a/packages/web/src/app/sports/_components/settings-sheet.tsx
++++ b/packages/web/src/app/sports/_components/settings-sheet.tsx
+@@ -5,6 +5,7 @@ import { Select } from '@aiostreams/ui/select';
+ import { Switch } from '@/components/switch';
+ import {
+   DELAYS,
++  HOME_HOURS,
+   LEADS,
+   useSportsPrefs,
+   type SportsPrefs,
+@@ -93,6 +94,16 @@ export function SportsSettings({
+           t`Auto switch new reminders`,
+           t`Goes to the game by itself about a minute before it starts. Each game has its own switch too.`
+         )}
++        <Select
++          label={t`Your games on the home screen`}
++          help={t`A row at the top with what you follow that is on now or soon.`}
++          value={String(prefs.homeHours)}
++          onValueChange={(value) => setPrefs({ homeHours: Number(value) })}
++          options={HOME_HOURS.map((hours) => ({
++            value: String(hours),
++            label: hours ? t`The next ${hours} hours` : t`Off`,
++          }))}
++        />
+         {toggle(
+           'autoplay',
+           t`Play live games straight away`,
+diff --git a/packages/web/src/app/sports/page.tsx b/packages/web/src/app/sports/page.tsx
+index c423b4630..0eea8e811 100644
+--- a/packages/web/src/app/sports/page.tsx
++++ b/packages/web/src/app/sports/page.tsx
+@@ -9,8 +9,8 @@ import { BarButton, FilterChip } from '@/components/filter-bar';
+ import { PillTabs } from '@/components/pill-tabs';
+ import { PageBody, PageHeader, PageMessage } from '@/components/shell/page';
+ import { useSession } from '@/lib/jellyfin/session';
+-import { clockTime, dayLabel } from '@/lib/format';
+-import { navigate, to } from '@/lib/paths';
++import { clockTime } from '@/lib/format';
++import { goBackInApp, navigate, to } from '@/lib/paths';
+ import { toast } from '@/lib/toast';
+ import {
+   rememberChannel,
+@@ -38,6 +38,7 @@ import {
+   watchable,
+   type SportsGame,
+ } from '@/features/sports/sports';
++import { dayAt, dayName, dayOffset } from '@/features/sports/days';
+ import { usePins } from '@/features/sports/pins';
+ import { useSportsPrefs } from '@/features/sports/prefs';
+ import { noteWatching } from '@/features/sports/watching';
+@@ -70,33 +71,18 @@ const DAYS_AHEAD = 6;
+ const GRID =
+   'grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4';
+ 
+-/** Midnight that many days from today, in the viewer's own time. */
+-function dayAt(offset: number): number {
+-  const day = new Date();
+-  day.setHours(0, 0, 0, 0);
+-  return day.setDate(day.getDate() + offset);
+-}
+-
+-function dayName(offset: number): string {
+-  if (offset === 0) return t`Today`;
+-  if (offset === 1) return t`Tomorrow`;
+-  if (offset === -1) return t`Yesterday`;
+-  return dayLabel(new Date(dayAt(offset)).toISOString());
+-}
+-
+-/** Days from today, by the calendar. */
+-const dayOffset = (at: number) =>
+-  Math.round((new Date(at).setHours(0, 0, 0, 0) - dayAt(0)) / 86_400_000);
+-
+ const reminderId = (game: SportsGame) => `game:${game.id}`;
+ 
+ export function SportsPage({
+   view: requested,
+   league: requestedLeague,
++  game: requestedGame,
+ }: {
+   view?: string;
+   /** The league whose table it opens on. */
+   league?: string;
++  /** The game whose page it opens on. */
++  game?: string;
+ }) {
+   const shown = useSportsShown();
+   const { user } = useSession();
+@@ -129,7 +115,8 @@ export function SportsPage({
+   const [adjusting, setAdjusting] = React.useState(false);
+   const [fixing, setFixing] = React.useState<SportsGame>();
+   const [following, setFollowing] = React.useState(false);
+-  const [openId, setOpenId] = React.useState<string>();
++  const [openId, setOpenId] = React.useState(requestedGame);
++  React.useEffect(() => setOpenId(requestedGame), [requestedGame]);
+   const now = useNow();
+   const picker = useVersionPicker();
+   const reminders = useReminders();
+@@ -655,7 +642,12 @@ export function SportsPage({
+             : undefined
+         }
+         onWatch={(channel) => watch(channel, open)}
+-        onClose={() => setOpenId(undefined)}
++        onClose={() => {
++          // Opened from home for this game alone, so it goes back there, and
++          // closing it first would take the focus home puts back.
++          if (requestedGame) goBackInApp(to.sports(view));
++          else setOpenId(undefined);
++        }}
+       />
+       <FollowSheet
+         open={following}
+diff --git a/packages/web/src/features/player/controls.tsx b/packages/web/src/features/player/controls.tsx
+index 29d6432f5..d1e3089cb 100644
+--- a/packages/web/src/features/player/controls.tsx
++++ b/packages/web/src/features/player/controls.tsx
+@@ -1119,7 +1119,7 @@ function StayingClock({ hidden }: { hidden: boolean }) {
+       data-ui="staying-clock"
+       style={{ translate: `${-x}px ${y}px` }}
+       className={cn(
+-        'pointer-events-none absolute end-[max(1.5rem,env(safe-area-inset-right))] top-[max(1.5rem,env(safe-area-inset-top))] whitespace-nowrap text-xl font-semibold tabular-nums text-white/70 transition-opacity duration-300 [text-shadow:0_1px_4px_rgb(0_0_0/.9)]',
++        'pointer-events-none absolute end-[max(1.5rem,env(safe-area-inset-right))] top-[max(1.5rem,env(safe-area-inset-top))] whitespace-nowrap rounded-lg bg-black/60 px-2.5 py-1 text-xl font-semibold leading-tight tabular-nums text-white/90 transition-opacity duration-300',
+         hidden && 'opacity-0'
+       )}
+     >
+diff --git a/packages/web/src/features/sports/days.ts b/packages/web/src/features/sports/days.ts
+new file mode 100644
+index 000000000..adf9d4a04
+--- /dev/null
++++ b/packages/web/src/features/sports/days.ts
+@@ -0,0 +1,20 @@
++import { t } from '@lingui/core/macro';
++import { dayLabel } from '@/lib/format';
++
++/** Midnight that many days from today, in the viewer's own time. */
++export function dayAt(offset: number): number {
++  const day = new Date();
++  day.setHours(0, 0, 0, 0);
++  return day.setDate(day.getDate() + offset);
++}
++
++export function dayName(offset: number): string {
++  if (offset === 0) return t`Today`;
++  if (offset === 1) return t`Tomorrow`;
++  if (offset === -1) return t`Yesterday`;
++  return dayLabel(new Date(dayAt(offset)).toISOString());
++}
++
++/** Days from today, by the calendar. */
++export const dayOffset = (at: number) =>
++  Math.round((new Date(at).setHours(0, 0, 0, 0) - dayAt(0)) / 86_400_000);
+diff --git a/packages/web/src/features/sports/home-row.tsx b/packages/web/src/features/sports/home-row.tsx
+new file mode 100644
+index 000000000..89aae750f
+--- /dev/null
++++ b/packages/web/src/features/sports/home-row.tsx
+@@ -0,0 +1,191 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { BiFootball } from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { MediaRow } from '@/components/media/media-row';
++import {
++  rememberChannel,
++  useNow,
++  useReminders,
++} from '@/features/live-tv/live-tv';
++import { useVersionPicker } from '@/features/versions/version-picker';
++import { GameCard } from '@/app/sports/_components/game-card';
++import { useLiveTvView } from '@/lib/jellyfin/queries';
++import { navigate, to } from '@/lib/paths';
++import { dayName, dayOffset } from './days';
++import { usePins } from './pins';
++import { useSportsPrefs } from './prefs';
++import { soonest } from './soonest';
++import {
++  leaguesOfTeam,
++  useFollows,
++  useGameChannels,
++  useGames,
++  useLeagues,
++  useSportsShown,
++  watchable,
++  type SportsGame,
++} from './sports';
++import { noteWatching } from './watching';
++
++const HOUR_MS = 3_600_000;
++/** Guides are read at most this much at a time. */
++const PART_MS = 26 * HOUR_MS;
++/** A game that began this long ago can still be on. */
++const BEGAN_MS = 4 * HOUR_MS;
++
++/** Home's row of what the user follows that is on now or soon. */
++export function HomeSportsRow() {
++  const { follows } = useFollows();
++  const { prefs } = useSportsPrefs();
++  const any =
++    follows.teams.length +
++    follows.leagues.length +
++    (follows.names?.length ?? 0);
++  return any && prefs.homeHours ? (
++    <FollowedGames hours={prefs.homeHours} />
++  ) : null;
++}
++
++const NONE: string[] = [];
++
++function FollowedGames({ hours }: { hours: number }) {
++  const shown = useSportsShown();
++  // Its place is kept from the start, or a remote would land on the row under it.
++  const deciding = useLiveTvView().isLoading;
++  const { follows, followsTeam } = useFollows();
++  const { prefs } = useSportsPrefs();
++  const picker = useVersionPicker();
++  const reminders = useReminders();
++  const pins = usePins();
++  const now = useNow();
++  const leaguesQuery = useLeagues();
++  const leagues = shown ? leaguesQuery.data : undefined;
++  const names = (shown && follows.names) || NONE;
++  const asked = React.useMemo(
++    () =>
++      leagues
++        ? [
++            ...new Set([
++              ...follows.leagues,
++              ...follows.teams.flatMap((team) => leaguesOfTeam(team, leagues)),
++            ]),
++          ]
++        : NONE,
++    [follows.leagues, follows.teams, leagues]
++  );
++  // By the hour, so what was read is asked for again no more often.
++  const hour = Math.floor(now / HOUR_MS) * HOUR_MS;
++  const from = hour - BEGAN_MS;
++  const middle = from + PART_MS;
++  const more = hours > 24;
++  const first = useGames(asked, from, middle, names);
++  const second = useGames(
++    more ? asked : NONE,
++    middle,
++    middle + PART_MS,
++    more ? names : NONE
++  );
++  const mine = (game: SportsGame) =>
++    followsTeam(game.home?.id) || followsTeam(game.away?.id);
++  const games = soonest(
++    [...(first.data?.games ?? []), ...(second.data?.games ?? [])].filter(
++      (game) =>
++        mine(game) ||
++        follows.leagues.includes(game.league) ||
++        !leagues?.some((l) => l.id === game.league)
++    ),
++    mine,
++    now,
++    now + hours * HOUR_MS
++  );
++  // Only the leagues that play, as reading guides is the slow part.
++  const playing = (after: number, before: number) => [
++    ...new Set(
++      games.flatMap((g) =>
++        g.start >= after && g.start < before ? [g.league] : []
++      )
++    ),
++  ];
++  const near = playing(0, middle);
++  const far = playing(middle, Infinity);
++  const known = (ids: string[]) =>
++    ids.filter((id) => leagues?.some((l) => l.id === id));
++  const today = useGameChannels(
++    known(near),
++    from,
++    middle,
++    near.length ? names : NONE
++  );
++  const later = useGameChannels(
++    known(far),
++    middle,
++    middle + PART_MS,
++    far.length ? names : NONE
++  );
++  const channelsOf = (game: SportsGame) =>
++    (game.start < middle ? today : later).data?.matches[game.id];
++  const looking = (game: SportsGame) =>
++    (game.start < middle ? today : later).isLoading;
++  const listed = games.filter(
++    (game) =>
++      !prefs.onlyOnMine || mine(game) || looking(game) || !!channelsOf(game)
++  );
++  const open = (game: SportsGame) =>
++    navigate(to.sports('mine', { game: game.id }));
++  const press = (game: SportsGame) => {
++    const [best] = channelsOf(game) ?? [];
++    if (!prefs.autoplay || !watchable(game, now) || best?.kind !== 'showing')
++      return open(game);
++    noteWatching(game, best.channel.Id!);
++    rememberChannel(best.channel.Id);
++    picker.play(best.channel);
++  };
++  if (!shown && !deciding) return null;
++  return (
++    <MediaRow
++      id="sports"
++      title={t`Your games`}
++      shape="wide"
++      itemClass="basis-[min(22rem,86vw)]"
++      loading={
++        deciding ||
++        leaguesQuery.isLoading ||
++        first.isLoading ||
++        second.isLoading
++      }
++      action={
++        <Button
++          size="sm"
++          intent="gray-subtle"
++          className="rounded-full"
++          leftIcon={<BiFootball />}
++          onClick={() => navigate(to.sports('mine'))}
++        >
++          <Trans>Sports</Trans>
++        </Button>
++      }
++    >
++      {listed.map((game) => (
++        <GameCard
++          key={game.id}
++          game={game}
++          league={leagues?.find((l) => l.id === game.league)}
++          leagueLogo={
++            first.data?.logos[game.league] ?? second.data?.logos[game.league]
++          }
++          day={dayName(dayOffset(game.start))}
++          channels={channelsOf(game)}
++          looking={looking(game)}
++          followsTeam={followsTeam}
++          hideScores={!!follows.hideScores}
++          reminded={reminders.has(`game:${game.id}`)}
++          pinned={pins.pinned(game.id)}
++          onOpen={() => press(game)}
++          onHold={() => open(game)}
++        />
++      ))}
++    </MediaRow>
++  );
++}
+diff --git a/packages/web/src/features/sports/hub.test.ts b/packages/web/src/features/sports/hub.test.ts
+index 359a9fca9..1d3cf7973 100644
+--- a/packages/web/src/features/sports/hub.test.ts
++++ b/packages/web/src/features/sports/hub.test.ts
+@@ -1,6 +1,7 @@
+ /* eslint-disable lingui/no-unlocalized-strings -- names and scores to read */
+ import { describe, expect, it } from 'vitest';
+ import { holdBack, type Held } from './hold-back';
++import { soonest } from './soonest';
+ import { scored, type Scores } from './scoring';
+ import type { SportsGame } from '@aiostreams/core';
+ 
+@@ -45,3 +46,31 @@ describe('scoring', () => {
+     expect(next(game('1', '1', 'post'))).toEqual([]);
+   });
+ });
++
++describe("home's games", () => {
++  const H = 3_600_000;
++  const at = (id: string, hours: number, state = 'pre') =>
++    ({ ...game('0', '0'), id, state, start: hours * H }) as SportsGame;
++  const ids = (games: SportsGame[], mine = (_: SportsGame) => false) =>
++    soonest(games, mine, 0, 48 * H).map((g) => g.id);
++  it('has what is on first, then what is next, and nothing over or far off', () => {
++    expect(
++      ids([
++        at('late', 40),
++        at('soon', 2),
++        at('on', -1, 'in'),
++        at('over', -3, 'post'),
++        at('far', 60),
++        at('soon', 2),
++        { ...at('off', 3), off: true },
++      ])
++    ).toEqual(['on', 'soon', 'late']);
++  });
++  it("keeps followed teams' games when there are too many", () => {
++    const many = Array.from({ length: 40 }, (_, i) => at(`g${i}`, i + 1));
++    const kept = ids(many, (g) => g.id === 'g39');
++    expect(kept).toHaveLength(30);
++    expect(kept[0]).toBe('g0');
++    expect(kept.at(-1)).toBe('g39');
++  });
++});
+diff --git a/packages/web/src/features/sports/prefs.ts b/packages/web/src/features/sports/prefs.ts
+index 6ee91f7a6..994417ead 100644
+--- a/packages/web/src/features/sports/prefs.ts
++++ b/packages/web/src/features/sports/prefs.ts
+@@ -20,9 +20,12 @@ export interface SportsPrefs {
+   onlyOnMine: boolean;
+   /** Channels whose names begin with this go first, as UK. */
+   region: string;
++  /** How far ahead home's row looks, in hours; 0 for no row. */
++  homeHours: number;
+ }
+ 
+ export const DELAYS = [0, 15, 30, 60, 120, 180, 300];
++export const HOME_HOURS = [48, 24, 0];
+ export const LEADS = [1, 5, 10, 15, 30, 60];
+ const DEFAULTS: SportsPrefs = {
+   scoreDelay: 30,
+@@ -33,6 +36,7 @@ const DEFAULTS: SportsPrefs = {
+   autoplay: false,
+   onlyOnMine: false,
+   region: '',
++  homeHours: 48,
+ };
+ 
+ const stored = storedMap<Partial<SportsPrefs>>(
+diff --git a/packages/web/src/features/sports/soonest.ts b/packages/web/src/features/sports/soonest.ts
+new file mode 100644
+index 000000000..9bcb7f2d4
+--- /dev/null
++++ b/packages/web/src/features/sports/soonest.ts
+@@ -0,0 +1,33 @@
++import type { SportsGame } from '@aiostreams/core';
++
++const MOST = 30;
++
++/** What is on, then what starts before `until`; too many leave out those of teams not followed, the latest first. */
++export function soonest(
++  games: SportsGame[],
++  mine: (game: SportsGame) => boolean,
++  now: number,
++  until: number
++): SportsGame[] {
++  const seen = new Set<string>();
++  const soon = games
++    .filter(
++      (g) =>
++        !g.off &&
++        // One whose start just passed is about to be told as on.
++        (g.state === 'in' ||
++          (g.state === 'pre' &&
++            g.start > now - 3_600_000 &&
++            g.start < until)) &&
++        !seen.has(g.id) &&
++        !!seen.add(g.id)
++    )
++    .sort(
++      (a, b) =>
++        Number(b.state === 'in') - Number(a.state === 'in') || a.start - b.start
++    );
++  let extra = soon.length - MOST;
++  if (extra <= 0) return soon;
++  const kept = [...soon].reverse().filter((g) => mine(g) || extra-- <= 0);
++  return kept.reverse().slice(0, MOST);
++}
+diff --git a/packages/web/src/lib/paths.ts b/packages/web/src/lib/paths.ts
+index 7aa9ae011..15d28f809 100644
+--- a/packages/web/src/lib/paths.ts
++++ b/packages/web/src/lib/paths.ts
+@@ -23,11 +23,15 @@ export const to = {
+     const query = params.toString();
+     return `/live/arrange${query ? `?${query}` : ''}`;
+   },
+-  /** With `league`, the league whose table it opens on. */
+-  sports: (view?: string, league?: string) =>
+-    view
+-      ? `/sports?view=${view}${league ? `&league=${encodeURIComponent(league)}` : ''}`
+-      : '/sports',
++  /** With `league`, on that league's table; with `game`, on that game's page. */
++  sports: (view?: string, opts: { league?: string; game?: string } = {}) => {
++    const params = new URLSearchParams();
++    if (view) params.set('view', view);
++    if (opts.league) params.set('league', opts.league);
++    if (opts.game) params.set('game', opts.game);
++    const query = params.toString();
++    return `/sports${query ? `?${query}` : ''}`;
++  },
+   live: (opts: { group?: string; view?: string } = {}) => {
+     const params = new URLSearchParams();
+     if (opts.group) params.set('group', opts.group);
+diff --git a/packages/web/src/router.tsx b/packages/web/src/router.tsx
+index 81d9d4fd2..fe205e485 100644
+--- a/packages/web/src/router.tsx
++++ b/packages/web/src/router.tsx
+@@ -111,10 +111,15 @@ const sportsRoute = createRoute({
+   validateSearch: (search: Record<string, unknown>) => ({
+     view: search.view == null ? undefined : String(search.view),
+     league: search.league == null ? undefined : String(search.league),
++    game: search.game == null ? undefined : String(search.game),
+   }),
+   staticData: {
+     page: ({ search }) => (
+-      <SportsPage view={search.view} league={search.league} />
++      <SportsPage
++        view={search.view}
++        league={search.league}
++        game={search.game}
++      />
+     ),
+   },
+ });
+-- 
+2.43.0
+

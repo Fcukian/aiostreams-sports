@@ -1,0 +1,16 @@
+release.keystore
+keystore-password.txt
+source/
+source.tar.gz
+rebase.log
+# Nothing of a running copy belongs in this repository, which is public.
+.env*
+compose*.y*ml
+docker-compose*.y*ml
+data/
+backups/
+*.sqlite*
+*.db*
+*.log
+*.zip
+*.tar.gz

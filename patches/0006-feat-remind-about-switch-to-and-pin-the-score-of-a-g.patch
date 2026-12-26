@@ -1,0 +1,1048 @@
+From 691b34d6da8e52d6db86ada26782d0ac4f30eedb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 18:57:07 +0000
+Subject: [PATCH 06/10] feat: remind about, switch to and pin the score of a
+ game, and show frame rates
+
+---
+ packages/core/src/jellyfin/stations.test.ts   |  42 ++++-
+ packages/core/src/jellyfin/stations.ts        |   9 +-
+ packages/server/src/routes/jellyfin/sports.ts |  29 +++-
+ .../web/src/app/live-tv/_components/guide.tsx |   4 +-
+ .../src/app/sports/_components/game-card.tsx  |  10 +-
+ .../src/app/sports/_components/game-sheet.tsx |  78 ++++++++-
+ packages/web/src/app/sports/page.tsx          |  76 ++++++--
+ .../web/src/features/live-tv/channel-list.tsx |   2 +-
+ .../src/features/live-tv/channel-marks.tsx    |  34 +++-
+ .../src/features/live-tv/live-reminders.tsx   | 163 +++++++++++++++---
+ packages/web/src/features/live-tv/live-tv.ts  |   5 +
+ packages/web/src/features/player/controls.tsx |   2 +
+ .../web/src/features/sports/pinned-scores.tsx |  56 ++++++
+ packages/web/src/features/sports/pins.ts      | 102 +++++++++++
+ packages/web/src/features/sports/sports.ts    |  27 +++
+ 15 files changed, 567 insertions(+), 72 deletions(-)
+ create mode 100644 packages/web/src/features/sports/pinned-scores.tsx
+ create mode 100644 packages/web/src/features/sports/pins.ts
+
+diff --git a/packages/core/src/jellyfin/stations.test.ts b/packages/core/src/jellyfin/stations.test.ts
+index bb262e77d..aefd68ccf 100644
+--- a/packages/core/src/jellyfin/stations.test.ts
++++ b/packages/core/src/jellyfin/stations.test.ts
+@@ -60,7 +60,7 @@ describe('stations', () => {
+     expect(order()).toEqual(['FHD 50FPS', 'FHD RAW', 'HD 50FPS', 'SD']);
+     expect(m.marksOf(stations.get('tv|0')!)).toEqual({
+       quality: 'FHD',
+-      smooth: true,
++      fps: 50,
+       copies: 4,
+     });
+   });
+@@ -112,6 +112,46 @@ describe('stations', () => {
+     );
+     expect(m.asStations(channels, all)).toHaveLength(5);
+   });
++  it('merges across groups, and never regions', () => {
++    const of = (names: [string, string][]) => {
++      const listed = names.map(([name, group], i) => ({
++        meta: { type: 'tv', id: `${i}`, name, genres: [group] },
++        number: `${i}`,
++      })) as never;
++      return m
++        .asStations(
++          listed,
++          m.buildStations(listed, l.NO_LAYOUT, quality({}), NOW)
++        )
++        .map((s) => [s.name, s.copies.length]);
++    };
++    expect(
++      of([
++        ['UK: BBC One FHD', 'UK: ENTERTAINMENT'],
++        ['UK: BBC One HD', 'UK: FREEVIEW'],
++        ['UK: BBC One London HD', 'UK: REGIONAL'],
++        ['UK: BBC One Scotland HD', 'UK: REGIONAL'],
++        ['UK: BBC One (Wales) FHD', 'UK: REGIONAL'],
++        ['UK: BBC One N West', 'UK: REGIONAL'],
++        ['UK: BBC One N East', 'UK: REGIONAL'],
++        ['BBC One HD', 'OTHER'],
++        ['IE: BBC One HD', 'IRELAND'],
++        ['UK: ITV1 +1 HD', 'UK: ENTERTAINMENT'],
++        ['UK: ITV1 HD', 'UK: ENTERTAINMENT'],
++      ])
++    ).toEqual([
++      ['UK: BBC One', 2],
++      ['UK: BBC One London', 1],
++      ['UK: BBC One Scotland', 1],
++      ['UK: BBC One (Wales)', 1],
++      ['UK: BBC One N West', 1],
++      ['UK: BBC One N East', 1],
++      ['BBC One', 1],
++      ['IE: BBC One', 1],
++      ['UK: ITV1 +1', 1],
++      ['UK: ITV1', 1],
++    ]);
++  });
+   it('leaves out copies hidden by themselves', () => {
+     expect(
+       order(edit({ op: 'hideChannels', channels: ['tv|3'], hidden: true }))
+diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
+index 6bf2f6089..9448b3c2e 100644
+--- a/packages/core/src/jellyfin/stations.ts
++++ b/packages/core/src/jellyfin/stations.ts
+@@ -147,6 +147,7 @@ export interface Copy {
+   /** Lines of picture: as seen, else as its name says. */
+   height: number;
+   fps: number;
++  fpsMeasured: boolean;
+   /** Seen rather than promised. */
+   measured: boolean;
+   down: boolean;
+@@ -194,6 +195,7 @@ export function buildStations(
+       read,
+       height: seen?.height ?? read.height,
+       fps: seen?.fps ?? read.fps,
++      fpsMeasured: !!seen?.fps,
+       measured: !!seen?.height,
+       down: !!seen?.down && now - seen.down < DOWN_MS,
+     };
+@@ -354,7 +356,9 @@ export interface StationMarks {
+   quality?: string;
+   /** Seen playing or checked, not only what its name says. */
+   measured?: boolean;
+-  smooth?: boolean;
++  /** Frames a second, where known. */
++  fps?: number;
++  fpsMeasured?: boolean;
+   copies?: number;
+   catchup?: boolean;
+ }
+@@ -365,7 +369,8 @@ export function marksOf(station: Station): StationMarks {
+   return {
+     ...(quality && { quality }),
+     ...(quality && best.measured && { measured: true }),
+-    ...(best.fps >= 45 && { smooth: true }),
++    ...(best.fps && { fps: Math.round(best.fps) }),
++    ...(best.fpsMeasured && { fpsMeasured: true }),
+     ...(station.copies.length > 1 && { copies: station.copies.length }),
+     ...(station.copies.some((c) => catchupDaysOf(c.listed.meta) > 0) && {
+       catchup: true,
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+index 6dd0c4985..55b97e2db 100644
+--- a/packages/server/src/routes/jellyfin/sports.ts
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -1,5 +1,6 @@
+ import { Router, type Request } from 'express';
+ import {
++  betterCopy,
+   buildChannelItem,
+   buildProgramItem,
+   config as appConfig,
+@@ -28,6 +29,8 @@ const MAX_WINDOW_MS = 8 * DAY_MS;
+ /** Reading guides for longer than a day at once would be slow. */
+ const MAX_CHANNEL_WINDOW_MS = 26 * 3_600_000;
+ const MAX_LEAGUES = 160;
++/** Channels listed for a game, each station once. */
++const MOST_CHANNELS = 60;
+ /** A programme can begin well before its game, and run past the window. */
+ const GUIDE_LEAD_MS = 3 * 3_600_000;
+ const GUIDE_TAIL_MS = 3_600_000;
+@@ -96,13 +99,27 @@ router.get(
+     const channels = found.filter((c) => channelShown(layout, c.listed.meta));
+     const matches = Object.fromEntries(
+       games.flatMap((game) => {
+-        // A station once, by whichever of its copies names the game best.
++        // A station once, by whichever of its copies names the game best, and those
++        // that name it with the best picture first.
+         const seen = new Set<string>();
+-        const matched = matchGame(game, channels).filter(({ channel }) => {
+-          const key = liveChannelKey(channel.listed.meta);
+-          const station = stations.get(key)?.key ?? key;
+-          return !seen.has(station) && !!seen.add(station);
+-        });
++        const bestOf = ({ channel }: { channel: (typeof channels)[number] }) =>
++          stations.get(liveChannelKey(channel.listed.meta))?.copies[0];
++        const matched = matchGame(game, channels, Infinity)
++          .filter(({ channel }) => {
++            const key = liveChannelKey(channel.listed.meta);
++            const station = stations.get(key)?.key ?? key;
++            return !seen.has(station) && !!seen.add(station);
++          })
++          .sort((a, b) => {
++            if (a.kind !== b.kind) return a.kind === 'showing' ? -1 : 1;
++            const [first, second] = [bestOf(a), bestOf(b)];
++            return (
++              (a.kind === 'maybe' ? b.score - a.score : 0) ||
++              (first && second ? betterCopy(first, second) : 0) ||
++              b.score - a.score
++            );
++          })
++          .slice(0, MOST_CHANNELS);
+         if (!matched.length) return [];
+         return [
+           [
+diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
+index 00dceb437..c317bf307 100644
+--- a/packages/web/src/app/live-tv/_components/guide.tsx
++++ b/packages/web/src/app/live-tv/_components/guide.tsx
+@@ -20,7 +20,7 @@ const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
+ /** Left held this long goes back in time rather than to the groups. */
+ const HOLD_MS = 600;
+ const RULER = 32;
+-const CHANNEL_COLUMN = 296;
++const CHANNEL_COLUMN = 304;
+ const PX_PER_MINUTE = 5;
+ const MINUTE = 60_000;
+ const DAY = 24 * 60 * MINUTE;
+@@ -642,7 +642,7 @@ const GuideRow = React.memo(function GuideRow({
+             <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
+               {channel.Name}
+             </span>
+-            <ChannelMarks channel={channel} />
++            <ChannelMarks channel={channel} stacked />
+           </>
+         ) : (
+           <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
+diff --git a/packages/web/src/app/sports/_components/game-card.tsx b/packages/web/src/app/sports/_components/game-card.tsx
+index 89a1da915..a24bdf214 100644
+--- a/packages/web/src/app/sports/_components/game-card.tsx
++++ b/packages/web/src/app/sports/_components/game-card.tsx
+@@ -1,6 +1,6 @@
+ import { t } from '@lingui/core/macro';
+ import { Plural, Trans } from '@lingui/react/macro';
+-import { BiStar } from 'react-icons/bi';
++import { BiSolidBell, BiSolidPin, BiStar } from 'react-icons/bi';
+ import { cn } from '@aiostreams/ui/core/styling';
+ import { CachedImage } from '@/components/cached-image';
+ import { clockTime } from '@/lib/format';
+@@ -118,6 +118,8 @@ export function GameCard({
+   looking,
+   followsTeam,
+   hideScores,
++  reminded,
++  pinned,
+   onOpen,
+ }: {
+   game: SportsGame;
+@@ -127,6 +129,8 @@ export function GameCard({
+   looking: boolean;
+   followsTeam(id: string | undefined): boolean;
+   hideScores: boolean;
++  reminded: boolean;
++  pinned: boolean;
+   onOpen(): void;
+ }) {
+   const sure = channels?.filter((c) => c.kind === 'showing') ?? [];
+@@ -145,7 +149,9 @@ export function GameCard({
+     >
+       <div className="flex w-full items-center justify-between gap-3 text-sm text-gray-300">
+         <span className="truncate">{league}</span>
+-        <span className="flex-none">
++        <span className="flex flex-none items-center gap-1.5">
++          {reminded && <BiSolidBell aria-label={t`Reminder set`} />}
++          {pinned && <BiSolidPin aria-label={t`Score pinned`} />}
+           <GameStatus game={game} hideScores={hideScores} />
+         </span>
+       </div>
+diff --git a/packages/web/src/app/sports/_components/game-sheet.tsx b/packages/web/src/app/sports/_components/game-sheet.tsx
+index 611bfd55c..fd7234273 100644
+--- a/packages/web/src/app/sports/_components/game-sheet.tsx
++++ b/packages/web/src/app/sports/_components/game-sheet.tsx
+@@ -1,9 +1,19 @@
+ import { t } from '@lingui/core/macro';
+ import { Trans } from '@lingui/react/macro';
+-import { BiBell, BiPlay, BiSolidBell, BiStar } from 'react-icons/bi';
++import {
++  BiBell,
++  BiPin,
++  BiPlay,
++  BiSolidBell,
++  BiSolidPin,
++  BiStar,
++  BiTransferAlt,
++} from 'react-icons/bi';
+ import { Badge } from '@aiostreams/ui/badge';
+ import { Button } from '@aiostreams/ui/button';
+ import { Modal } from '@aiostreams/ui/modal';
++import { ChannelMarks } from '@/features/live-tv/channel-marks';
++import type { Reminder } from '@/features/live-tv/live-tv';
+ import { CachedImage } from '@/components/cached-image';
+ import { posterUrl } from '@/lib/artwork/urls';
+ import { clockTime, dayLabel } from '@/lib/format';
+@@ -55,6 +65,7 @@ function ChannelRow({
+       <span className="min-w-0 flex-1">
+         <span className="flex items-center gap-2">
+           <span className="truncate font-medium">{found.channel.Name}</span>
++          <ChannelMarks channel={found.channel} className="ms-0" />
+           <Badge
+             size="sm"
+             intent={found.kind === 'showing' ? 'success' : 'warning'}
+@@ -100,8 +111,11 @@ export function GameSheet({
+   hideScores,
+   followsTeam,
+   onToggleTeam,
+-  remindedOn,
++  reminder,
+   onRemind,
++  onSwitches,
++  pinned,
++  onPin,
+   onWatch,
+   onClose,
+ }: {
+@@ -113,9 +127,12 @@ export function GameSheet({
+   hideScores: boolean;
+   followsTeam(id: string | undefined): boolean;
+   onToggleTeam(team: SportsTeam): void;
+-  /** The channel its reminder opens, if it has one. */
+-  remindedOn: string | undefined;
+-  onRemind(channel: BaseItemDto): void;
++  reminder: Reminder | undefined;
++  /** On that channel, or on the best there is by then. */
++  onRemind(channel?: BaseItemDto): void;
++  onSwitches(on: boolean): void;
++  pinned: boolean;
++  onPin(): void;
+   onWatch(channel: BaseItemDto): void;
+   onClose(): void;
+ }) {
+@@ -136,7 +153,7 @@ export function GameSheet({
+               .join(' · ')
+           : undefined
+       }
+-      contentClass="max-w-xl"
++      contentClass="max-w-2xl"
+     >
+       {game && (
+         <div className="space-y-5">
+@@ -176,9 +193,56 @@ export function GameSheet({
+               </div>
+             </div>
+           )}
++          {!over && !game.off && (
++            <div data-ui="game-actions" className="flex flex-wrap gap-2">
++              {game.state === 'pre' && (
++                <>
++                  <Button
++                    size="sm"
++                    intent={reminder ? 'white' : 'gray-subtle'}
++                    className="rounded-full"
++                    aria-pressed={!!reminder}
++                    leftIcon={reminder ? <BiSolidBell /> : <BiBell />}
++                    onClick={() => onRemind()}
++                  >
++                    {reminder ? t`Reminder set` : t`Remind me`}
++                  </Button>
++                  <Button
++                    size="sm"
++                    intent={reminder?.switches ? 'white' : 'gray-subtle'}
++                    className="rounded-full"
++                    aria-pressed={!!reminder?.switches}
++                    leftIcon={<BiTransferAlt />}
++                    onClick={() => onSwitches(!reminder?.switches)}
++                  >
++                    {reminder?.switches
++                      ? t`Auto switch on`
++                      : t`Auto switch off`}
++                  </Button>
++                </>
++              )}
++              {sides.length === 2 && !hideScores && (
++                <Button
++                  size="sm"
++                  intent={pinned ? 'white' : 'gray-subtle'}
++                  className="rounded-full"
++                  aria-pressed={pinned}
++                  leftIcon={pinned ? <BiSolidPin /> : <BiPin />}
++                  onClick={onPin}
++                >
++                  {pinned ? t`Score pinned` : t`Pin score`}
++                </Button>
++              )}
++            </div>
++          )}
+           <div className="space-y-1">
+             <h3 className="font-semibold">
+               <Trans>On your channels</Trans>
++              {!!channels?.length && !over && (
++                <span className="ms-2 text-sm font-normal text-[--muted]">
++                  <Trans>best picture first</Trans>
++                </span>
++              )}
+             </h3>
+             {channels?.length && !over ? (
+               <div className="-mx-2 max-h-[40dvh] overflow-y-auto">
+@@ -188,7 +252,7 @@ export function GameSheet({
+                     found={found}
+                     first={i === 0}
+                     playable={watchable(game, now)}
+-                    reminded={remindedOn === found.channel.Id}
++                    reminded={reminder?.channelId === found.channel.Id}
+                     onWatch={() => onWatch(found.channel)}
+                     onRemind={() => onRemind(found.channel)}
+                   />
+diff --git a/packages/web/src/app/sports/page.tsx b/packages/web/src/app/sports/page.tsx
+index 191267908..0703523ac 100644
+--- a/packages/web/src/app/sports/page.tsx
++++ b/packages/web/src/app/sports/page.tsx
+@@ -18,6 +18,7 @@ import {
+   remindersOf,
+   useNow,
+   useReminders,
++  type Reminder,
+ } from '@/features/live-tv/live-tv';
+ import { useVersionPicker } from '@/features/versions/version-picker';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+@@ -32,6 +33,7 @@ import {
+   viewerRegion,
+   type SportsGame,
+ } from '@/features/sports/sports';
++import { usePins } from '@/features/sports/pins';
+ import { GameCard } from './_components/game-card';
+ import { GameSheet } from './_components/game-sheet';
+ import { bySport, FollowSheet } from './_components/follow-sheet';
+@@ -81,6 +83,7 @@ export function SportsPage({ view: requested }: { view?: string }) {
+   const now = useNow();
+   const picker = useVersionPicker();
+   const reminders = useReminders();
++  const pins = usePins();
+   const [region] = React.useState(viewerRegion);
+   const hideScores = !!follows.hideScores;
+ 
+@@ -149,29 +152,62 @@ export function SportsPage({ view: requested }: { view?: string }) {
+     rememberChannel(channel.Id);
+     picker.play(channel);
+   };
+-  const remind = (game: SportsGame, channel: BaseItemDto) => {
++  const reminderOf = (game: SportsGame | undefined) =>
++    game && reminders.list.find((r) => r.id === reminderId(game));
++  const saveReminder = (
++    game: SportsGame,
++    edit: Partial<
++      Pick<Reminder, 'channelId' | 'channelName' | 'switches'>
++    > | null
++  ) => {
+     const id = reminderId(game);
+     const current = remindersOf(user.Id!);
+-    const kept = current.filter((r) => r.id !== id);
+-    // The same channel again takes it off; another one moves it there.
+-    if (current.some((r) => r.id === id && r.channelId === channel.Id)) {
+-      setReminders(user.Id!, kept);
++    const others = current.filter((r) => r.id !== id);
++    setReminders(
++      user.Id!,
++      edit
++        ? [
++            ...others,
++            {
++              channelId: '',
++              channelName: '',
++              ...current.find((r) => r.id === id),
++              ...edit,
++              id,
++              title: gameTitle(game),
++              start: game.start,
++              game: { id: game.id, league: game.league },
++            },
++          ]
++        : others
++    );
++  };
++  const remind = (game: SportsGame, channel?: BaseItemDto) => {
++    const current = reminderOf(game);
++    // The same again takes it off; another channel moves it there.
++    if (current && (!channel || current.channelId === channel.Id)) {
++      saveReminder(game, null);
+       toast(t`Reminder removed`);
+       return;
+     }
+-    setReminders(user.Id!, [
+-      ...kept,
+-      {
+-        id,
+-        title: gameTitle(game),
+-        start: game.start,
+-        channelId: channel.Id!,
+-        channelName: channel.Name ?? '',
+-      },
+-    ]);
++    saveReminder(
++      game,
++      channel ? { channelId: channel.Id!, channelName: channel.Name ?? '' } : {}
++    );
+     const time = clockTime(game.start);
+     toast.success(t`You'll be reminded at ${time}`);
+   };
++  const setSwitches = (game: SportsGame, switches: boolean) => {
++    saveReminder(game, { switches });
++    const time = clockTime(game.start);
++    if (switches) toast.success(t`The TV will switch to it at ${time}`);
++  };
++  const pin = (game: SportsGame) =>
++    toast(
++      pins.toggle(game)
++        ? t`Its score will stay on screen while you watch`
++        : t`Score unpinned`
++    );
+ 
+   if (!shown)
+     return (
+@@ -310,6 +346,8 @@ export function SportsPage({ view: requested }: { view?: string }) {
+                   looking={looking}
+                   followsTeam={followsTeam}
+                   hideScores={hideScores}
++                  reminded={!!reminderOf(game)}
++                  pinned={pins.pinned(game.id)}
+                   onOpen={() => setOpenId(game.id)}
+                 />
+               ))}
+@@ -330,11 +368,11 @@ export function SportsPage({ view: requested }: { view?: string }) {
+         hideScores={hideScores}
+         followsTeam={followsTeam}
+         onToggleTeam={toggleTeam}
+-        remindedOn={
+-          open &&
+-          reminders.list.find((r) => r.id === reminderId(open))?.channelId
+-        }
++        reminder={reminderOf(open)}
+         onRemind={(channel) => open && remind(open, channel)}
++        onSwitches={(on) => open && setSwitches(open, on)}
++        pinned={pins.pinned(open?.id)}
++        onPin={() => open && pin(open)}
+         onWatch={watch}
+         onClose={() => setOpenId(undefined)}
+       />
+diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
+index b15ebb1c7..cc27a7ece 100644
+--- a/packages/web/src/features/live-tv/channel-list.tsx
++++ b/packages/web/src/features/live-tv/channel-list.tsx
+@@ -379,7 +379,7 @@ const ChannelRow = React.memo(function ChannelRow({
+                 className="flex-none text-xs text-[--muted]"
+               />
+             )}
+-            <ChannelMarks channel={channel} />
++            <ChannelMarks channel={channel} stacked />
+           </p>
+           {current ? (
+             <>
+diff --git a/packages/web/src/features/live-tv/channel-marks.tsx b/packages/web/src/features/live-tv/channel-marks.tsx
+index 69d56c465..5bb7ce1fe 100644
+--- a/packages/web/src/features/live-tv/channel-marks.tsx
++++ b/packages/web/src/features/live-tv/channel-marks.tsx
+@@ -46,18 +46,24 @@ export function QualityBadge({
+   );
+ }
+ 
+-/** After a channel's name: whether its programmes can be played back, and its quality. */
++/** After a channel's name: whether its programmes can be played back, its quality and its frame rate. */
+ export function ChannelMarks({
+   channel,
++  stacked = false,
++  inverted,
+   className,
+ }: {
+   channel: BaseItemDto;
++  /** The frame rate under the quality, where a row is short on width. */
++  stacked?: boolean;
++  inverted?: boolean;
+   className?: string;
+ }) {
+-  const { quality, measured, catchup } = marksOf(channel);
+-  if (!quality && !catchup) return null;
++  const { quality, measured, catchup, fps, fpsMeasured } = marksOf(channel);
++  if (!quality && !catchup && !fps) return null;
+   return (
+     <span
++      data-ui="channel-marks"
+       className={cn('ms-auto flex flex-none items-center gap-1', className)}
+     >
+       {catchup && (
+@@ -70,7 +76,27 @@ export function ChannelMarks({
+           <BiHistory aria-hidden />
+         </span>
+       )}
+-      {quality && <QualityBadge quality={quality} measured={measured} />}
++      <span
++        className={cn(
++          'flex gap-0.5',
++          stacked ? 'flex-col items-stretch text-center' : 'items-center gap-1'
++        )}
++      >
++        {quality && (
++          <QualityBadge
++            quality={quality}
++            measured={measured}
++            inverted={inverted}
++          />
++        )}
++        {!!fps && (
++          <QualityBadge
++            quality={t`${fps}fps`}
++            measured={fpsMeasured}
++            inverted={inverted}
++          />
++        )}
++      </span>
+     </span>
+   );
+ }
+diff --git a/packages/web/src/features/live-tv/live-reminders.tsx b/packages/web/src/features/live-tv/live-reminders.tsx
+index fe7fbff4d..aa4c2d4aa 100644
+--- a/packages/web/src/features/live-tv/live-reminders.tsx
++++ b/packages/web/src/features/live-tv/live-reminders.tsx
+@@ -12,42 +12,115 @@ import {
+   type Reminder,
+ } from './live-tv';
+ import { playbackNow, titleOf } from '@/lib/playback/session';
++import { party } from '@/lib/party/party';
+ import { clockTime } from '@/lib/format';
++import { navigate, to } from '@/lib/paths';
++import { toast } from '@/lib/toast';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+ import { useVersionPicker } from '@/features/versions/version-picker';
++import { useGameLookup } from '@/features/sports/sports';
+ 
+ /** A reminder shows this long before its programme starts, and until this long after. */
+ const EARLY_MS = 60_000;
+ const LATE_MS = 10 * 60_000;
+ const CHECK_MS = 15_000;
++/** Put back by less than this, a game is as good as on time. */
++const MOVED_MS = 3 * 60_000;
++/** Time to say no before the channel changes. */
++const COUNTDOWN_S = 10;
+ 
+-/** Asks whether to watch a programme as it starts, while the app is open. */
++interface Due extends Reminder {
++  /** Goes to its channel once the countdown runs out. */
++  counting?: boolean;
++}
++
++/** Asks whether to watch a programme or game as it starts, or goes to it, while the app is open. */
+ export function ReminderHost() {
+   const { user } = useSession();
+   const userId = user.Id!;
+   const picker = useVersionPicker();
+-  const [due, setDue] = React.useState<Reminder | null>(null);
+-  const showing = React.useRef(false);
+-  showing.current = !!due;
++  const lookUp = useGameLookup();
++  const [due, setDue] = React.useState<Due | null>(null);
++  const [left, setLeft] = React.useState(COUNTDOWN_S);
++  const latest = React.useRef({ due, lookUp });
++  latest.current = { due, lookUp };
+ 
+   React.useEffect(() => {
+-    const check = () => {
++    let busy = false;
++    let gone = false;
++    const drop = (id: string) =>
++      setReminders(
++        userId,
++        remindersOf(userId).filter((r) => r.id !== id)
++      );
++    /** The reminder as it stands now, or null where there is nothing left to say. */
++    const settle = async (r: Reminder): Promise<Due | null> => {
++      if (!r.game) return r;
++      const { title } = r;
++      const found = await latest.current
++        .lookUp(r.game, r.start)
++        .catch(() => undefined);
++      // Without an answer the reminder still stands as it was set.
++      if (!found)
++        return {
++          ...r,
++          counting: r.switches && !!r.channelId && !party.state(),
++        };
++      const { game, channels } = found;
++      if (game.off || game.state === 'post') {
++        toast(game.off ? t`${title} was called off` : t`${title} is over`);
++        return null;
++      }
++      if (game.state === 'pre' && game.start - r.start > MOVED_MS) {
++        setReminders(userId, [
++          ...remindersOf(userId).filter((o) => o.id !== r.id),
++          { ...r, start: game.start },
++        ]);
++        const time = clockTime(game.start);
++        toast(t`${title} now starts at ${time}`);
++        return null;
++      }
++      const picked = channels.find((c) => c.channel.Id === r.channelId);
++      const best = r.channelId ? picked : channels[0];
++      return {
++        ...r,
++        channelId: r.channelId || best?.channel.Id || '',
++        channelName: r.channelName || best?.channel.Name || '',
++        // A channel that only might have it isn't worth leaving another for.
++        counting:
++          r.switches &&
++          (!!r.channelId || best?.kind === 'showing') &&
++          !party.state(),
++      };
++    };
++    const check = async () => {
++      if (busy || latest.current.due) return;
+       const now = Date.now();
+       const current = remindersOf(userId);
+-      const ready = showing.current
+-        ? undefined
+-        : current.find((r) => r.start - EARLY_MS <= now);
+-      const kept = current.filter(
+-        (r) => r !== ready && r.start + LATE_MS >= now
+-      );
++      const kept = current.filter((r) => r.start + LATE_MS >= now);
+       if (kept.length !== current.length) setReminders(userId, kept);
++      const ready = kept.find((r) => r.start - EARLY_MS <= now);
++      if (!ready) return;
++      busy = true;
++      drop(ready.id);
++      const next = await settle(ready);
++      busy = false;
+       // Already on that channel, there is nothing to ask.
+-      if (ready && titleOf(playbackNow())?.itemId !== ready.channelId)
+-        setDue(ready);
++      if (
++        gone ||
++        !next ||
++        (next.channelId && titleOf(playbackNow())?.itemId === next.channelId)
++      )
++        return;
++      setLeft(COUNTDOWN_S);
++      setDue(next);
++    };
++    void check();
++    const timer = setInterval(() => void check(), CHECK_MS);
++    return () => {
++      gone = true;
++      clearInterval(timer);
+     };
+-    check();
+-    const timer = setInterval(check, CHECK_MS);
+-    return () => clearInterval(timer);
+   }, [userId]);
+ 
+   const at = due ? clockTime(due.start) : '';
+@@ -63,6 +136,18 @@ export function ReminderHost() {
+     rememberChannel(due.channelId);
+     picker.play(channel);
+   };
++  const go = React.useRef(watch);
++  go.current = watch;
++  const counting = !!due?.counting;
++  React.useEffect(() => {
++    if (!counting) return;
++    const timer = setInterval(() => setLeft((s) => s - 1), 1_000);
++    return () => clearInterval(timer);
++  }, [counting]);
++  React.useEffect(() => {
++    if (counting && left <= 0) go.current();
++  }, [counting, left]);
++
+   return (
+     <Modal
+       data-ui="dialog"
+@@ -70,7 +155,15 @@ export function ReminderHost() {
+       open={!!due}
+       onOpenChange={(open) => !open && setDue(null)}
+       title={due?.title}
+-      description={due ? t`${at} on ${channelName}` : undefined}
++      description={
++        !due
++          ? undefined
++          : counting
++            ? t`Switching to ${channelName} in ${left}`
++            : channelName
++              ? t`${at} on ${channelName}`
++              : t`${at}. None of your channels name it yet.`
++      }
+       contentClass="max-w-md"
+       footer={
+         <>
+@@ -79,18 +172,32 @@ export function ReminderHost() {
+             className="rounded-full"
+             onClick={() => setDue(null)}
+           >
+-            <Trans>Dismiss</Trans>
+-          </Button>
+-          <Button
+-            data-name="watch"
+-            intent="white"
+-            className="rounded-full"
+-            leftIcon={<BiPlay />}
+-            autoFocus
+-            onClick={watch}
+-          >
+-            <Trans>Watch</Trans>
++            {counting ? t`Don't switch` : t`Dismiss`}
+           </Button>
++          {due?.channelId ? (
++            <Button
++              data-name="watch"
++              intent="white"
++              className="rounded-full"
++              leftIcon={<BiPlay />}
++              autoFocus
++              onClick={watch}
++            >
++              {counting ? t`Switch now` : t`Watch`}
++            </Button>
++          ) : (
++            <Button
++              intent="white"
++              className="rounded-full"
++              autoFocus
++              onClick={() => {
++                setDue(null);
++                navigate(to.sports());
++              }}
++            >
++              <Trans>Open Sports</Trans>
++            </Button>
++          )}
+         </>
+       }
+     />
+diff --git a/packages/web/src/features/live-tv/live-tv.ts b/packages/web/src/features/live-tv/live-tv.ts
+index a195265a4..876f939a1 100644
+--- a/packages/web/src/features/live-tv/live-tv.ts
++++ b/packages/web/src/features/live-tv/live-tv.ts
+@@ -61,8 +61,13 @@ export interface Reminder {
+   id: string;
+   title: string;
+   start: number;
++  /** Empty for a game that takes the best channel there is by then. */
+   channelId: string;
+   channelName: string;
++  /** A game, whose time and channels are looked up again as it nears. */
++  game?: { id: string; league: string };
++  /** Goes to its channel by itself as it starts. */
++  switches?: boolean;
+ }
+ 
+ /** Reminders on this device, by user. */
+diff --git a/packages/web/src/features/player/controls.tsx b/packages/web/src/features/player/controls.tsx
+index 44ef5976c..7924da22e 100644
+--- a/packages/web/src/features/player/controls.tsx
++++ b/packages/web/src/features/player/controls.tsx
+@@ -1,3 +1,4 @@
++import { PinnedScores } from '@/features/sports/pinned-scores';
+ import { plural, t } from '@lingui/core/macro';
+ import { Trans } from '@lingui/react/macro';
+ import React from 'react';
+@@ -895,6 +896,7 @@ function ControlsLayer({
+       >
+         {under}
+         {paused && <PauseScreen item={item} shown={pauseScreen} />}
++        <PinnedScores hidden={visible || pauseScreen} />
+         {children}
+       </div>
+     </ControlsShown.Provider>
+diff --git a/packages/web/src/features/sports/pinned-scores.tsx b/packages/web/src/features/sports/pinned-scores.tsx
+new file mode 100644
+index 000000000..3506e5335
+--- /dev/null
++++ b/packages/web/src/features/sports/pinned-scores.tsx
+@@ -0,0 +1,56 @@
++import { t } from '@lingui/core/macro';
++import { cn } from '@aiostreams/ui/core/styling';
++import type { SportsGame } from './sports';
++import { usePinnedGames } from './pins';
++
++function PinnedScore({ game }: { game: SportsGame }) {
++  const { home, away } = game;
++  if (!home || !away) return null;
++  return (
++    <li
++      data-ui="pinned-score"
++      className="w-44 overflow-hidden rounded-md border border-white/15 bg-black/75 text-white shadow-lg"
++    >
++      <div className="flex">
++        {[home, away].map((side) => (
++          <span
++            key={side.id}
++            className="flex min-w-0 flex-1 items-center justify-between gap-1 px-2 py-0.5 text-sm font-bold"
++            style={{
++              // Darkened, as a team's colour can be white.
++              backgroundColor: `color-mix(in srgb, ${side.color ?? 'transparent'} 55%, black)`,
++            }}
++          >
++            <span className="truncate">
++              {side.abbreviation ?? side.shortName.slice(0, 3).toUpperCase()}
++            </span>
++            <span className="tabular-nums">{side.score ?? ''}</span>
++          </span>
++        ))}
++      </div>
++      <p className="truncate px-2 py-0.5 text-xs font-medium tabular-nums">
++        {game.detail || (game.state === 'post' ? t`Finished` : t`Live`)}
++      </p>
++    </li>
++  );
++}
++
++/** Up to three games' scores in the corner of what plays, out of the controls' way. */
++export function PinnedScores({ hidden }: { hidden: boolean }) {
++  const games = usePinnedGames();
++  if (!games.length) return null;
++  return (
++    <ul
++      data-ui="pinned-scores"
++      aria-label={t`Pinned scores`}
++      className={cn(
++        'pointer-events-none absolute start-[max(1.5rem,env(safe-area-inset-left))] top-[max(1.5rem,env(safe-area-inset-top))] space-y-1 transition-opacity duration-300',
++        hidden && 'opacity-0'
++      )}
++    >
++      {games.map((game) => (
++        <PinnedScore key={game.id} game={game} />
++      ))}
++    </ul>
++  );
++}
+diff --git a/packages/web/src/features/sports/pins.ts b/packages/web/src/features/sports/pins.ts
+new file mode 100644
+index 000000000..5545dddfd
+--- /dev/null
++++ b/packages/web/src/features/sports/pins.ts
+@@ -0,0 +1,102 @@
++import React from 'react';
++import { useSession } from '@/lib/jellyfin/session';
++import { storedMap } from '@/lib/storage';
++import { createLive, useLive } from '@/lib/live-value';
++import { useFollows, useGames, type SportsGame } from './sports';
++
++/** A game whose score stays on the picture. */
++interface Pin {
++  id: string;
++  league: string;
++  start: number;
++  /** When it was first seen over. */
++  over?: number;
++}
++
++export const MOST_PINS = 3;
++const HOUR = 3_600_000;
++/** Its final score is worth a look, then it makes room. */
++const OVER_MS = 2 * 60_000;
++const LONGEST_MS = 12 * HOUR;
++
++const stored = storedMap<Pin[]>('aiostreams-web-sports-pins', 20);
++const version = createLive(0);
++
++export const keptPins = (pins: Pin[], now: number): Pin[] =>
++  pins.filter(
++    (pin) =>
++      now - pin.start < LONGEST_MS && !(pin.over && now - pin.over > OVER_MS)
++  );
++
++export function usePins() {
++  const { user } = useSession();
++  const userId = user.Id!;
++  const changed = useLive(version);
++  const pins = React.useMemo(
++    () => keptPins(stored.get(userId) ?? [], Date.now()),
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again on each change
++    [userId, changed]
++  );
++  const save = (next: Pin[]) => {
++    stored.set(userId, next.length ? next : undefined);
++    version.set(version.get() + 1);
++  };
++  return {
++    pins,
++    save,
++    pinned: (id: string | undefined) => pins.some((pin) => pin.id === id),
++    /** True when it now is; the oldest makes room for a fourth. */
++    toggle(game: SportsGame): boolean {
++      const others = pins.filter((pin) => pin.id !== game.id);
++      const on = others.length === pins.length;
++      const { id, league, start } = game;
++      save(on ? [...others, { id, league, start }].slice(-MOST_PINS) : others);
++      return on;
++    },
++  };
++}
++
++/** The pinned games being played, read again as the scores move. */
++export function usePinnedGames(): SportsGame[] {
++  const { pins, save } = usePins();
++  const { follows } = useFollows();
++  const starts = pins.map((pin) => pin.start);
++  const [from, to] = pins.length
++    ? [Math.min(...starts) - HOUR, Math.max(...starts) + 24 * HOUR]
++    : [0, 0];
++  const { data } = useGames(
++    follows.hideScores ? [] : [...new Set(pins.map((pin) => pin.league))],
++    from,
++    to
++  );
++  const games = pins.flatMap(
++    (pin) => data?.games.find((game) => game.id === pin.id) ?? []
++  );
++  const latest = React.useRef({ pins, games, save });
++  latest.current = { pins, games, save };
++  const any = pins.length > 0;
++  React.useEffect(() => {
++    if (!any) return;
++    const tidy = () => {
++      const { pins, games, save } = latest.current;
++      const now = Date.now();
++      const next = keptPins(
++        pins.map((pin) => {
++          const game = games.find((g) => g.id === pin.id);
++          if (!game) return pin;
++          const over = game.state === 'post' || game.off;
++          if (over) return pin.over ? pin : { ...pin, over: now };
++          const { over: _over, ...playing } = pin;
++          return pin.over ? playing : pin;
++        }),
++        now
++      );
++      if (next.length !== pins.length || next.some((p, i) => p !== pins[i]))
++        save(next);
++    };
++    tidy();
++    const timer = setInterval(tidy, 15_000);
++    return () => clearInterval(timer);
++  }, [any, data]);
++  return follows.hideScores ? [] : games.filter((game) => game.state !== 'pre');
++}
+diff --git a/packages/web/src/features/sports/sports.ts b/packages/web/src/features/sports/sports.ts
+index ef3fabdf1..21b673973 100644
+--- a/packages/web/src/features/sports/sports.ts
++++ b/packages/web/src/features/sports/sports.ts
+@@ -200,6 +200,33 @@ export function useGameChannels(leagues: string[], from: number, to: number) {
+   });
+ }
+ 
++/** A game as it stands now and the channels it is on, best first; undefined where the server can't say. */
++export function useGameLookup() {
++  const { client } = useSession();
++  return React.useCallback(
++    async (
++      wanted: { id: string; league: string },
++      start: number
++    ): Promise<{ game: SportsGame; channels: GameChannel[] } | undefined> => {
++      const query = {
++        Leagues: wanted.league,
++        From: new Date(start - 2 * 3_600_000).toISOString(),
++        To: new Date(start + 22 * 3_600_000).toISOString(),
++      };
++      const [listed, found] = await Promise.all([
++        client.get<{ games: SportsGame[] }>('/AIOStreams/Sports/Games', query),
++        client.get<{ matches: Record<string, GameChannel[]> }>(
++          '/AIOStreams/Sports/Channels',
++          query
++        ),
++      ]);
++      const game = listed.games.find((g) => g.id === wanted.id);
++      return game && { game, channels: found.matches[wanted.id] ?? [] };
++    },
++    [client]
++  );
++}
++
+ export const gameTitle = (game: SportsGame) =>
+   game.home && game.away
+     ? `${game.home.name} v ${game.away.name}`
+-- 
+2.43.0
+

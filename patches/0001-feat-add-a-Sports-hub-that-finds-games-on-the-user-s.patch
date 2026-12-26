@@ -1,0 +1,2494 @@
+From e1f293fa05b81b9c0a3e8f0eec83427065e3b482 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:58:14 +0000
+Subject: [PATCH 01/10] feat: add a Sports hub that finds games on the user's
+ own channels
+
+---
+ packages/core/src/config/schema/jellyfin.ts   |  10 +
+ packages/core/src/jellyfin/index.ts           |   1 +
+ packages/core/src/jellyfin/sports/channels.ts | 120 ++++++
+ packages/core/src/jellyfin/sports/feed.ts     | 109 ++++++
+ packages/core/src/jellyfin/sports/index.ts    |   5 +
+ packages/core/src/jellyfin/sports/leagues.ts  |  71 ++++
+ packages/core/src/jellyfin/sports/match.ts    | 251 +++++++++++++
+ packages/core/src/jellyfin/sports/parse.ts    | 152 ++++++++
+ .../core/src/jellyfin/sports/sports.test.ts   | 186 ++++++++++
+ packages/core/src/jellyfin/sports/types.ts    |  44 +++
+ packages/server/src/routes/jellyfin/index.ts  |   2 +
+ packages/server/src/routes/jellyfin/sports.ts | 118 ++++++
+ packages/server/src/routes/jellyfin/system.ts |   6 +-
+ .../app/sports/_components/follow-sheet.tsx   | 177 +++++++++
+ .../src/app/sports/_components/game-card.tsx  | 195 ++++++++++
+ .../src/app/sports/_components/game-sheet.tsx | 215 +++++++++++
+ packages/web/src/app/sports/page.tsx          | 344 ++++++++++++++++++
+ packages/web/src/components/shell/layout.tsx  |  13 +
+ packages/web/src/features/sports/sports.ts    | 192 ++++++++++
+ packages/web/src/lib/jellyfin/server-info.ts  |   3 +-
+ packages/web/src/lib/paths.ts                 |   1 +
+ packages/web/src/router.tsx                   |  13 +
+ 22 files changed, 2226 insertions(+), 2 deletions(-)
+ create mode 100644 packages/core/src/jellyfin/sports/channels.ts
+ create mode 100644 packages/core/src/jellyfin/sports/feed.ts
+ create mode 100644 packages/core/src/jellyfin/sports/index.ts
+ create mode 100644 packages/core/src/jellyfin/sports/leagues.ts
+ create mode 100644 packages/core/src/jellyfin/sports/match.ts
+ create mode 100644 packages/core/src/jellyfin/sports/parse.ts
+ create mode 100644 packages/core/src/jellyfin/sports/sports.test.ts
+ create mode 100644 packages/core/src/jellyfin/sports/types.ts
+ create mode 100644 packages/server/src/routes/jellyfin/sports.ts
+ create mode 100644 packages/web/src/app/sports/_components/follow-sheet.tsx
+ create mode 100644 packages/web/src/app/sports/_components/game-card.tsx
+ create mode 100644 packages/web/src/app/sports/_components/game-sheet.tsx
+ create mode 100644 packages/web/src/app/sports/page.tsx
+ create mode 100644 packages/web/src/features/sports/sports.ts
+
+diff --git a/packages/core/src/config/schema/jellyfin.ts b/packages/core/src/config/schema/jellyfin.ts
+index 738d69323..94b8499f0 100644
+--- a/packages/core/src/config/schema/jellyfin.ts
++++ b/packages/core/src/config/schema/jellyfin.ts
+@@ -30,6 +30,16 @@ export const jellyfinSchema = {
+     requiresRestart: false,
+     secret: false,
+   },
++  sportsFeedUrl: {
++    schema: z.string(),
++    default: 'https://site.api.espn.com/apis/site/v2/sports',
++    label: 'Sports feed',
++    description:
++      "Where the app's Sports page reads fixtures and scores, in the format of ESPN's public scoreboards. Empty turns the page off.",
++    env: 'JELLYFIN_SPORTS_FEED_URL',
++    requiresRestart: false,
++    secret: false,
++  },
+   imageDelivery: {
+     schema: z.enum(['redirect', 'relay', 'never-relay']),
+     default: 'redirect',
+diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
+index e5fad3093..a993adfd4 100644
+--- a/packages/core/src/jellyfin/index.ts
++++ b/packages/core/src/jellyfin/index.ts
+@@ -18,3 +18,4 @@ export * from './season-ids.js';
+ export * from './tmdb-titles.js';
+ export * from './suggestions/index.js';
+ export * from './livetv.js';
++export * from './sports/index.js';
+diff --git a/packages/core/src/jellyfin/sports/channels.ts b/packages/core/src/jellyfin/sports/channels.ts
+new file mode 100644
+index 000000000..711b88ada
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/channels.ts
+@@ -0,0 +1,120 @@
++import type { AIOStreams } from '../../main/index.js';
++import { Cache } from '../../utils/cache.js';
++import {
++  listChannels,
++  liveCatalogs,
++  programmesFor,
++  type ListedChannel,
++  type Programme,
++} from '../livetv.js';
++import { genreOptions } from '../library.js';
++import type { GuideChannel } from './match.js';
++
++export interface SportsChannel extends GuideChannel {
++  listed: ListedChannel;
++  programmes: Programme[];
++}
++
++/** The groups and channels games are looked for on; reading every guide would take minutes. */
++const SPORTY =
++  /sport|football|soccer|futbol|premier|epl|efl|nfl|nba|nhl|mlb|mls|ufc|boxing|ppv|racing|f1|formula|\btnt\b|espn|dazn|bein|eurosport|setanta|viaplay|laliga|champions|event/i;
++/** UK and US channels that show sport among the rest. */
++const GENERAL =
++  /\b(bbc (one|two)|itv ?[14]?|channel 4|channel 5|5|s4c|stv|quest|amazon|prime video|paramount|peacock|abc|cbs|nbc|fox|fs1|fs2|tbs|usa network|golf|rte ?[12]?|virgin media)\b/i;
++/** Two sides in a name, as event channels have. */
++const VERSUS = /\b(vs?\.?|@)\s/i;
++
++const LISTED = 5_000;
++const MAX_CHANNELS = 800;
++const TTL = 5 * 60;
++const HOUR_MS = 3_600_000;
++
++const held = Cache.getInstance<string, SportsChannel[]>(
++  'jellyfin-sports-channels',
++  200,
++  'memory',
++  { clone: false }
++);
++const loading = new Map<string, Promise<SportsChannel[]>>();
++
++async function read(
++  engine: AIOStreams,
++  scope: string,
++  from: number,
++  to: number
++): Promise<SportsChannel[]> {
++  const found = new Map<string, ListedChannel>();
++  const add = (channels: ListedChannel[]) => {
++    for (const c of channels) {
++      const key = `${c.meta.type}|${c.meta.id}`;
++      if (!found.has(key)) found.set(key, c);
++    }
++  };
++  // The whole list first, as it gives channels their numbers.
++  const all = await listChannels(engine, scope, {
++    startIndex: 0,
++    limit: LISTED,
++  });
++  const groups = new Set(
++    liveCatalogs(engine)
++      .flatMap(genreOptions)
++      .filter((g) => SPORTY.test(g))
++  );
++  const named = (re: RegExp) =>
++    all.channels.filter((c) => re.test(c.meta.name ?? ''));
++  add(named(SPORTY));
++  for (const genre of groups) {
++    if (found.size >= MAX_CHANNELS) break;
++    add(
++      (
++        await listChannels(engine, scope, {
++          startIndex: 0,
++          limit: MAX_CHANNELS,
++          genre,
++        })
++      ).channels
++    );
++  }
++  add(named(VERSUS));
++  add(named(GENERAL));
++  // A short list is read whole.
++  if (all.channels.length <= MAX_CHANNELS) add(all.channels);
++  const listed = [...found.values()].slice(0, MAX_CHANNELS);
++  const guides = await programmesFor(
++    engine,
++    scope,
++    listed.map((c) => c.meta),
++    from,
++    to
++  );
++  return listed.map((c) => ({
++    listed: c,
++    name: c.meta.name ?? '',
++    programmes: guides.get(`${c.meta.type}|${c.meta.id}`)?.programmes ?? [],
++  }));
++}
++
++/** Channels games can be on, with their programmes in a window. */
++export async function sportsChannels(
++  engine: AIOStreams,
++  scope: string,
++  from: number,
++  to: number
++): Promise<SportsChannel[]> {
++  const start = Math.floor(from / HOUR_MS) * HOUR_MS;
++  const end = Math.ceil(to / HOUR_MS) * HOUR_MS;
++  const key = `${scope}|${start}|${end}`;
++  const cached = await held.get(key);
++  if (cached) return cached;
++  let load = loading.get(key);
++  if (!load) {
++    load = read(engine, scope, start, end)
++      .then(async (channels) => {
++        await held.set(key, channels, TTL);
++        return channels;
++      })
++      .finally(() => loading.delete(key));
++    loading.set(key, load);
++  }
++  return load;
++}
+diff --git a/packages/core/src/jellyfin/sports/feed.ts b/packages/core/src/jellyfin/sports/feed.ts
+new file mode 100644
+index 000000000..0a0cf20e8
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/feed.ts
+@@ -0,0 +1,109 @@
++import { config as appConfig } from '../../config/index.js';
++import { Cache } from '../../utils/cache.js';
++import { makeRequest } from '../../utils/http/index.js';
++import { feedDates, parseGames, sideOf, type FeedTeam } from './parse.js';
++import type { GameSide, SportsGame, SportsTeam } from './types.js';
++
++const TIMEOUT_MS = 10_000;
++/** Scores move, so a day with a game on is read again this often. */
++const LIVE_TTL = 20;
++const IDLE_TTL = 5 * 60;
++const TEAMS_TTL = 24 * 60 * 60;
++
++const games = Cache.getInstance<string, SportsGame[]>(
++  'jellyfin-sports-games',
++  1_000,
++  'memory'
++);
++const teams = Cache.getInstance<string, SportsTeam[]>(
++  'jellyfin-sports-teams',
++  100,
++  'memory'
++);
++/** One request for all who ask at once. */
++const pending = new Map<string, Promise<SportsGame[]>>();
++
++async function read(path: string): Promise<unknown> {
++  const base = appConfig.jellyfin.sportsFeedUrl.replace(/\/+$/, '');
++  const res = await makeRequest(`${base}/${path}`, {
++    timeout: TIMEOUT_MS,
++    headers: {
++      accept: 'application/json',
++      'user-agent': appConfig.http.defaultUserAgent,
++    },
++    // Many people can ask for one scoreboard, which isn't a loop.
++    ignoreRecursion: true,
++  });
++  if (!res.ok) throw new Error(`The sports feed answered ${res.status}`);
++  return res.json();
++}
++
++async function leagueGames(
++  league: string,
++  from: number,
++  to: number
++): Promise<SportsGame[]> {
++  const dates = feedDates(from, to);
++  const key = `${league}|${dates}`;
++  const cached = await games.get(key);
++  if (cached) return cached;
++  let load = pending.get(key);
++  if (!load) {
++    load = read(`${league}/scoreboard?dates=${dates}&limit=400`)
++      .then(async (body) => {
++        const list = parseGames(league, body);
++        const now = Date.now();
++        // One about to start turns live without its state having said so yet.
++        const live = list.some(
++          (g) =>
++            g.state === 'in' ||
++            (g.state === 'pre' && g.start - 5 * 60_000 < now)
++        );
++        await games.set(key, list, live ? LIVE_TTL : IDLE_TTL);
++        return list;
++      })
++      .finally(() => pending.delete(key));
++    pending.set(key, load);
++  }
++  return load;
++}
++
++/** Games starting in a window. A league that fails leaves out only its own. */
++export async function sportsGames(
++  leagues: string[],
++  from: number,
++  to: number
++): Promise<{ games: SportsGame[]; failed: string[] }> {
++  const failed: string[] = [];
++  const lists = await Promise.all(
++    leagues.map((league) =>
++      leagueGames(league, from, to).catch(() => {
++        failed.push(league);
++        return [];
++      })
++    )
++  );
++  return {
++    games: lists
++      .flat()
++      .filter((g) => g.start >= from && g.start < to)
++      .sort((a, b) => a.start - b.start || a.id.localeCompare(b.id)),
++    failed,
++  };
++}
++
++export async function sportsTeams(league: string): Promise<SportsTeam[]> {
++  const cached = await teams.get(league);
++  if (cached) return cached;
++  const body = (await read(`${league}/teams?limit=1000`)) as {
++    sports?: { leagues?: { teams?: { team?: FeedTeam }[] }[] }[];
++  };
++  const sport = league.split('/')[0];
++  const list = (body.sports?.[0]?.leagues?.[0]?.teams ?? [])
++    .map(({ team }) => sideOf(sport, { team }, false))
++    .filter((side): side is GameSide => !!side)
++    .map((side) => ({ ...side, league }))
++    .sort((a, b) => a.name.localeCompare(b.name));
++  await teams.set(league, list, TEAMS_TTL);
++  return list;
++}
+diff --git a/packages/core/src/jellyfin/sports/index.ts b/packages/core/src/jellyfin/sports/index.ts
+new file mode 100644
+index 000000000..b765f0776
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/index.ts
+@@ -0,0 +1,5 @@
++export * from './types.js';
++export { SPORTS_LEAGUES, sportsLeague } from './leagues.js';
++export { sportsGames, sportsTeams } from './feed.js';
++export { matchGame, type ChannelMatch, type MatchKind } from './match.js';
++export { sportsChannels, type SportsChannel } from './channels.js';
+diff --git a/packages/core/src/jellyfin/sports/leagues.ts b/packages/core/src/jellyfin/sports/leagues.ts
+new file mode 100644
+index 000000000..25b2f3c23
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/leagues.ts
+@@ -0,0 +1,71 @@
++import type { SportsLeague } from './types.js';
++
++/** A league's id is its place in the feed, `<sport>/<league>`. */
++const league = (
++  id: string,
++  name: string,
++  sport: string,
++  region?: string,
++  women?: boolean
++): SportsLeague => ({ id, name, sport, region, ...(women && { women }) });
++
++const football = (
++  slug: string,
++  name: string,
++  region: string,
++  women?: boolean
++) => league(`soccer/${slug}`, name, 'Football', region, women);
++
++export const SPORTS_LEAGUES: SportsLeague[] = [
++  football('eng.1', 'Premier League', 'england'),
++  football('eng.2', 'Championship', 'england'),
++  football('eng.3', 'League One', 'england'),
++  football('eng.4', 'League Two', 'england'),
++  football('eng.5', 'National League', 'england'),
++  football('eng.fa', 'FA Cup', 'england'),
++  football('eng.league_cup', 'Carabao Cup', 'england'),
++  football('sco.1', 'Scottish Premiership', 'scotland'),
++  football('sco.2', 'Scottish Championship', 'scotland'),
++  football('uefa.champions', 'Champions League', 'europe'),
++  football('uefa.europa', 'Europa League', 'europe'),
++  football('uefa.europa.conf', 'Conference League', 'europe'),
++  football('esp.1', 'LaLiga', 'spain'),
++  football('esp.copa_del_rey', 'Copa del Rey', 'spain'),
++  football('ger.1', 'Bundesliga', 'germany'),
++  football('ger.dfb_pokal', 'DFB-Pokal', 'germany'),
++  football('ita.1', 'Serie A', 'italy'),
++  football('ita.coppa_italia', 'Coppa Italia', 'italy'),
++  football('fra.1', 'Ligue 1', 'france'),
++  football('ned.1', 'Eredivisie', 'netherlands'),
++  football('por.1', 'Primeira Liga', 'portugal'),
++  football('usa.1', 'MLS', 'usa'),
++  football('eng.w.1', "Women's Super League", 'england-women', true),
++  football('fifa.world', 'World Cup', 'nations'),
++  football('uefa.nations', 'Nations League', 'nations'),
++  football('uefa.euro', 'Euros', 'nations'),
++  football('fifa.friendly', 'International friendlies', 'nations'),
++  league('football/nfl', 'NFL', 'American football'),
++  league('football/college-football', 'College football', 'American football'),
++  league('basketball/nba', 'NBA', 'Basketball'),
++  league('basketball/wnba', 'WNBA', 'Basketball'),
++  league('hockey/nhl', 'NHL', 'Ice hockey'),
++  league('baseball/mlb', 'MLB', 'Baseball'),
++  league('racing/f1', 'Formula 1', 'Motorsport'),
++  league('mma/ufc', 'UFC', 'Combat sports'),
++];
++
++const byId = new Map(SPORTS_LEAGUES.map((l) => [l.id, l]));
++
++export const sportsLeague = (id: string) => byId.get(id);
++
++/** Every spelling a guide gives a league, for programmes that name no teams. */
++export const LEAGUE_WORDS: Record<string, string[]> = {
++  'soccer/eng.1': ['premier league', 'epl'],
++  'soccer/eng.league_cup': ['carabao cup', 'efl cup', 'league cup'],
++  'soccer/uefa.champions': ['champions league', 'ucl'],
++  'soccer/uefa.europa': ['europa league'],
++  'soccer/uefa.europa.conf': ['conference league'],
++  'soccer/esp.1': ['laliga', 'la liga'],
++  'soccer/eng.w.1': ['womens super league', 'wsl'],
++  'racing/f1': ['formula 1', 'formula one', 'f1'],
++};
+diff --git a/packages/core/src/jellyfin/sports/match.ts b/packages/core/src/jellyfin/sports/match.ts
+new file mode 100644
+index 000000000..5c06d19c0
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/match.ts
+@@ -0,0 +1,251 @@
++import { LEAGUE_WORDS, sportsLeague } from './leagues.js';
++import type { GameSide, SportsGame } from './types.js';
++
++/** `showing` names the game; `maybe` only its league, or one of its sides. */
++export type MatchKind = 'showing' | 'maybe';
++
++export interface GuideEntry {
++  start: number;
++  end: number;
++  title: string;
++  overview?: string;
++}
++
++export interface GuideChannel {
++  name: string;
++  programmes: GuideEntry[];
++}
++
++export interface ChannelMatch<C extends GuideChannel> {
++  channel: C;
++  kind: MatchKind;
++  score: number;
++  programme?: C['programmes'][number];
++}
++
++/** Lower case words alone, so spellings that differ by accents or dots agree. */
++export function plain(text: string): string {
++  return ` ${text
++    .normalize('NFD')
++    .replace(/[\u0300-\u036f]/g, '')
++    .toLowerCase()
++    .replace(/['’`.]/g, '')
++    .replace(/&/g, ' and ')
++    .replace(/[^\p{L}\p{N}]+/gu, ' ')
++    .trim()} `;
++}
++
++/** What guides call a club, where it isn't in its name. */
++const NICKNAMES: Record<string, string[]> = {
++  'manchester united': ['man utd', 'man united', 'manchester utd'],
++  'manchester city': ['man city'],
++  'tottenham hotspur': ['tottenham', 'spurs'],
++  'wolverhampton wanderers': ['wolves', 'wolverhampton'],
++  'nottingham forest': ['nottm forest', 'notts forest', 'nott forest'],
++  'brighton and hove albion': ['brighton'],
++  'west ham united': ['west ham'],
++  'newcastle united': ['newcastle'],
++  'leeds united': ['leeds'],
++  'sheffield united': ['sheff utd', 'sheffield utd'],
++  'sheffield wednesday': ['sheff wed', 'sheff weds'],
++  'west bromwich albion': ['west brom', 'wba'],
++  'queens park rangers': ['qpr'],
++  'paris saint germain': ['psg', 'paris sg', 'paris st germain'],
++  'bayern munich': ['fc bayern', 'bayern munchen', 'bayern'],
++  'borussia dortmund': ['dortmund', 'bvb'],
++  'borussia monchengladbach': ['gladbach', 'monchengladbach'],
++  internazionale: ['inter milan', 'inter'],
++  'ac milan': ['milan'],
++  'atletico madrid': ['atletico', 'atl madrid'],
++  'athletic club': ['athletic bilbao'],
++  celtic: ['glasgow celtic'],
++  rangers: ['glasgow rangers'],
++};
++
++/** Words many clubs share, which name none alone. */
++const SHARED = new Set(
++  'united city town county rovers wanderers athletic albion rangers real sporting inter milan club state'.split(
++    ' '
++  )
++);
++const SUFFIX = /\b(a?fc|cf|sc|ac|ssc|rc|cd|ud)\b/g;
++
++export function namesOf(side: GameSide): string[] {
++  const full = plain(side.name).trim();
++  const bare = full.replace(SUFFIX, ' ').replace(/\s+/g, ' ').trim();
++  const names = new Set([full, bare, plain(side.shortName).trim()]);
++  const nicks = [full, bare].flatMap((name) => NICKNAMES[name] ?? []);
++  const alone = [...names].filter(
++    (name) => name.length > 2 && (name === full || !SHARED.has(name))
++  );
++  // Ours are known to be read as the club, a shared word or not.
++  return [...new Set([...alone, ...nicks])];
++}
++
++const has = (text: string, name: string) => text.includes(` ${name} `);
++
++function mentions(text: string, names: string[]): boolean {
++  return names.some((name) => has(text, name));
++}
++
++/** Other clubs whose names hold one of ours. */
++const DECOYS = [
++  'inter miami',
++  'inter milan',
++  'dundee united',
++  'real madrid castilla',
++  'ac milan futuro',
++  'rangers women',
++  'new york rangers',
++  'texas rangers',
++  'queens park rangers',
++];
++
++function withoutDecoys(text: string, ours: string[]): string {
++  let out = text;
++  for (const decoy of DECOYS)
++    if (!ours.some((name) => name.includes(decoy)))
++      out = out.replaceAll(` ${decoy} `, ' ');
++  return out;
++}
++
++const WOMEN = /\b(women|womens|ladies|wsl|frauen|femenino|feminin)\b/;
++const YOUTH =
++  /\b(u ?1[5-9]|u ?2[0-3]|under ?(1[5-9]|2[0-3])|youth|reserves?|academy|pl2)\b/;
++/** On air during the game, but not the game. */
++const NOT_LIVE =
++  /\b(highlights?|replay|repeat|classics?|preview|review|rewind|re run|full match|season review|build up|countdown|press conference|magazine|goals of|best of|years)\b/;
++const LIVE = /\b(live|kick ?off|ko)\b/;
++
++/** Late enough into the game, or near enough its start, to be showing it. */
++const LEAD_MS = 45 * 60_000;
++const INTO_MS = 20 * 60_000;
++
++function eventWords(game: SportsGame): string[] {
++  const [name, session] = (game.title ?? '').split(': ');
++  const words = plain(name)
++    .replace(
++      /\b(the|of|grand prix|gp|at|vs?|and|presented|by|19\d\d|20\d\d)\b/g,
++      ' '
++    )
++    .split(/\s+/)
++    .filter((w) => w.length > 2);
++  return [...words, ...plain(session ?? '').split(/\s+/)].filter(Boolean);
++}
++
++export interface GameNames {
++  game: SportsGame;
++  home: string[];
++  away: string[];
++  league: string[];
++  event: string[];
++  women: boolean;
++}
++
++export function gameNames(game: SportsGame): GameNames {
++  const league = sportsLeague(game.league);
++  return {
++    game,
++    home: game.home ? namesOf(game.home) : [],
++    away: game.away ? namesOf(game.away) : [],
++    league: (
++      LEAGUE_WORDS[game.league] ?? (league ? [plain(league.name).trim()] : [])
++    ).filter(Boolean),
++    event: game.home ? [] : eventWords(game),
++    women: !!league?.women || /wnba/.test(game.league),
++  };
++}
++
++/** How well a text names the game: 0 for not at all, 100 for both its sides. */
++export function scoreText(names: GameNames, title: string, overview = '') {
++  const ours = [...names.home, ...names.away];
++  const head = withoutDecoys(plain(title), ours);
++  if (NOT_LIVE.test(head)) return 0;
++  const all = withoutDecoys(plain(`${title} ${overview}`), ours);
++  if (YOUTH.test(head)) return 0;
++  if (!names.women && WOMEN.test(all)) return 0;
++  const live = LIVE.test(head) ? 5 : 0;
++  if (names.game.home) {
++    const inTitle =
++      Number(mentions(head, names.home)) + Number(mentions(head, names.away));
++    if (inTitle === 2) return 95 + live;
++    const inAll =
++      Number(mentions(all, names.home)) + Number(mentions(all, names.away));
++    if (inAll === 2) return 80 + live;
++    const league = mentions(all, names.league);
++    if (inTitle === 1) return (league ? 45 : 25) + live;
++    return league && mentions(head, names.league) ? 30 + live : 0;
++  }
++  if (names.event.length && names.event.every((w) => has(all, w)))
++    return 90 + live;
++  const league = mentions(head, names.league);
++  return league ? 35 + live : 0;
++}
++
++const SHOWING = 80;
++
++/** A programme of the game's: on as it starts, or as it goes on. */
++const covers = (game: SportsGame, p: GuideEntry) =>
++  p.start <= game.start + INTO_MS &&
++  p.start >= game.start - 4 * LEAD_MS &&
++  p.end > game.start + INTO_MS;
++
++/** An event channel names its game itself, and often has no guide. */
++const EVENT_CHANNEL = 85;
++
++export function matchGame<C extends GuideChannel>(
++  game: SportsGame,
++  channels: C[],
++  limit = 30
++): ChannelMatch<C>[] {
++  const names = gameNames(game);
++  const networks = new Set(game.networks.map((n) => plain(n).trim()));
++  const out: ChannelMatch<C>[] = [];
++  for (const channel of channels) {
++    let best: ChannelMatch<C> | undefined;
++    for (const programme of channel.programmes) {
++      if (!covers(game, programme)) continue;
++      const score = scoreText(names, programme.title, programme.overview);
++      if (score && score > (best?.score ?? 0))
++        best = { channel, programme, score, kind: 'maybe' };
++    }
++    const named = game.home ? scoreText(names, channel.name) : 0;
++    if (named >= SHOWING && EVENT_CHANNEL > (best?.score ?? 0))
++      best = {
++        channel,
++        score: EVENT_CHANNEL,
++        kind: 'maybe',
++        programme: best?.programme,
++      };
++    if (!best && networks.size && networks.has(networkName(channel.name)))
++      best = { channel, score: 20, kind: 'maybe' };
++    if (best)
++      out.push({ ...best, kind: best.score >= SHOWING ? 'showing' : 'maybe' });
++  }
++  out.sort((a, b) => b.score - a.score || quality(b) - quality(a));
++  // Once some name the game, those that only might be showing it are noise.
++  const sure = out.filter((m) => m.kind === 'showing');
++  return (
++    sure.length
++      ? [...sure, ...out.filter((m) => m.kind === 'maybe' && m.score >= 45)]
++      : out
++  ).slice(0, limit);
++}
++
++/** A channel's name without its country and quality. */
++export const networkName = (name: string) =>
++  plain(name.replace(/^\s*[\p{L}]{2,3}\s*[:|-]\s*/u, ''))
++    .replace(
++      /\b(uhd|4k|fhd|hd|sd|hevc|h265|raw|50fps|60fps|1080p|720p)\b/g,
++      ' '
++    )
++    .replace(/\s+/g, ' ')
++    .trim();
++
++function quality({ channel }: ChannelMatch<GuideChannel>): number {
++  const name = plain(channel.name);
++  if (/ (uhd|4k|2160p) /.test(name)) return 4;
++  if (/ (fhd|1080p) /.test(name)) return 3;
++  if (/ (hd|720p) /.test(name)) return 2;
++  return / sd /.test(name) ? 0 : 1;
++}
+diff --git a/packages/core/src/jellyfin/sports/parse.ts b/packages/core/src/jellyfin/sports/parse.ts
+new file mode 100644
+index 000000000..bc782f70a
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/parse.ts
+@@ -0,0 +1,152 @@
++import type { GameSide, SportsGame } from './types.js';
++
++const DAY_MS = 86_400_000;
++
++export interface FeedTeam {
++  id?: string;
++  displayName?: string;
++  shortDisplayName?: string;
++  abbreviation?: string;
++  color?: string;
++  logo?: string;
++  logos?: { href?: string }[];
++}
++
++interface FeedCompetitor {
++  homeAway?: string;
++  score?: string | number;
++  winner?: boolean;
++  team?: FeedTeam;
++  athlete?: { displayName?: string };
++}
++
++interface FeedStatus {
++  type?: {
++    name?: string;
++    state?: string;
++    shortDetail?: string;
++    description?: string;
++  };
++}
++
++interface FeedCompetition {
++  id?: string;
++  date?: string;
++  status?: FeedStatus;
++  type?: { text?: string; abbreviation?: string };
++  competitors?: FeedCompetitor[];
++  venue?: { fullName?: string };
++  broadcasts?: { names?: string[] }[];
++}
++
++interface FeedEvent {
++  id?: string;
++  date?: string;
++  name?: string;
++  status?: FeedStatus;
++  competitions?: FeedCompetition[];
++}
++
++const OFF = /POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSPENDED|FORFEIT/;
++/** Sessions of a race weekend, as the feed shortens them. */
++const SESSIONS: Record<string, string> = {
++  FP1: 'Practice 1',
++  FP2: 'Practice 2',
++  FP3: 'Practice 3',
++  Qual: 'Qualifying',
++  SS: 'Sprint Qualifying',
++  SR: 'Sprint',
++  Race: 'Race',
++};
++
++export function sideOf(
++  sport: string,
++  c: FeedCompetitor | undefined,
++  begun: boolean
++) {
++  const team = c?.team;
++  if (!team?.id || !team.displayName) return undefined;
++  const logo = team.logo ?? team.logos?.[0]?.href;
++  const side: GameSide = {
++    id: `${sport}:${team.id}`,
++    name: team.displayName,
++    shortName: team.shortDisplayName || team.displayName,
++    ...(team.abbreviation && { abbreviation: team.abbreviation }),
++    ...(logo && { logo }),
++    ...(/^[0-9a-f]{6}$/i.test(team.color ?? '') && {
++      color: `#${team.color}`,
++    }),
++    // Before kick-off the feed says 0, which reads as a score.
++    ...(begun && c?.score != null && { score: String(c.score) }),
++    ...(c?.winner && { winner: true }),
++  };
++  return side;
++}
++
++const stateOf = (status: FeedStatus | undefined) => {
++  const state = status?.type?.state;
++  return state === 'in' || state === 'post' ? state : 'pre';
++};
++
++export function parseGames(league: string, body: unknown): SportsGame[] {
++  const sport = league.split('/')[0];
++  const events = (body as { events?: FeedEvent[] } | null)?.events;
++  if (!Array.isArray(events)) return [];
++  const out: SportsGame[] = [];
++  for (const event of events) {
++    const parts = event.competitions?.length ? event.competitions : [{}];
++    // A race weekend lists its sessions; a fight card its bouts, which run as one.
++    const sessions = sport === 'racing' ? parts : parts.slice(0, 1);
++    for (const part of sessions) {
++      const status =
++        sport === 'mma' ? event.status : (part.status ?? event.status);
++      const start = Date.parse(
++        (sport === 'mma' ? event.date : part.date) ?? event.date ?? ''
++      );
++      if (!event.id || !Number.isFinite(start)) continue;
++      const off = OFF.test(status?.type?.name ?? '');
++      const state = off ? 'post' : stateOf(status);
++      const begun = !off && state !== 'pre';
++      const side = (which: string) =>
++        sideOf(
++          sport,
++          part.competitors?.find((c) => c.homeAway === which),
++          begun
++        );
++      const home = side('home');
++      const away = side('away');
++      const session = part.type?.abbreviation;
++      const title =
++        sport === 'racing' && session
++          ? `${event.name}: ${SESSIONS[session] ?? part.type?.text ?? session}`
++          : event.name;
++      const detail = off
++        ? status?.type?.description
++        : begun
++          ? status?.type?.shortDetail
++          : undefined;
++      out.push({
++        id: `${league}:${event.id}${sessions.length > 1 ? `:${part.id}` : ''}`,
++        league,
++        start,
++        state,
++        ...(detail && { detail }),
++        ...(off && { off }),
++        ...(home && away ? { home, away } : { title: title ?? '' }),
++        ...(part.venue?.fullName && { venue: part.venue.fullName }),
++        networks: [
++          ...new Set((part.broadcasts ?? []).flatMap((b) => b.names ?? [])),
++        ],
++      });
++    }
++  }
++  return out;
++}
++
++const feedDay = (at: number) =>
++  new Date(at).toISOString().slice(0, 10).replaceAll('-', '');
++
++/** The feed's days are US ones, so a window is read a day wider each side. */
++export function feedDates(from: number, to: number): string {
++  return `${feedDay(from - DAY_MS)}-${feedDay(to + DAY_MS)}`;
++}
+diff --git a/packages/core/src/jellyfin/sports/sports.test.ts b/packages/core/src/jellyfin/sports/sports.test.ts
+new file mode 100644
+index 000000000..15c9d06e2
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/sports.test.ts
+@@ -0,0 +1,186 @@
++import { describe, expect, it } from 'vitest';
++import { feedDates, parseGames } from './parse.js';
++import { matchGame, networkName } from './match.js';
++import type { SportsGame } from './types.js';
++
++const KO = Date.parse('2026-12-26T15:00:00Z');
++const H = 3_600_000;
++const team = (id: string, name: string, short = name) => ({
++  id: `soccer:${id}`,
++  name,
++  shortName: short,
++});
++const game = (over: Partial<SportsGame> = {}): SportsGame => ({
++  id: 'g',
++  league: 'soccer/eng.1',
++  start: KO,
++  state: 'pre',
++  home: team('360', 'Manchester United', 'Man United'),
++  away: team('361', 'Newcastle United', 'Newcastle'),
++  networks: [],
++  ...over,
++});
++const channel = (name: string, title?: string, overview?: string, at = KO) => ({
++  name,
++  programmes: title
++    ? [{ title, overview, start: at - H / 2, end: at + 2 * H }]
++    : [],
++});
++const kinds = (g: SportsGame, ...channels: ReturnType<typeof channel>[]) =>
++  matchGame(g, channels).map((m) => `${m.channel.name}:${m.kind}`);
++
++describe('matching games to channels', () => {
++  it('finds a game by its usual spellings', () => {
++    for (const title of [
++      'Live: Man Utd v Newcastle',
++      'Premier League: Manchester United vs Newcastle United',
++      'Man United - Newcastle Utd'.replace('Utd', ''),
++    ])
++      expect(kinds(game(), channel('Sky', title))).toEqual(['Sky:showing']);
++  });
++  it('reads sides from the description', () => {
++    expect(
++      kinds(
++        game(),
++        channel(
++          'TNT',
++          'Live Premier League',
++          'Manchester United host Newcastle.'
++        )
++      )
++    ).toEqual(['TNT:showing']);
++  });
++  it('is unsure of a league alone, and drops it once a channel names the game', () => {
++    const vague = channel('A', 'Live Premier League Football');
++    expect(kinds(game(), vague)).toEqual(['A:maybe']);
++    expect(kinds(game(), vague, channel('B', 'Man Utd v Newcastle'))).toEqual([
++      'B:showing',
++    ]);
++  });
++  it('leaves out highlights, women, youth and other times', () => {
++    expect(
++      kinds(
++        game(),
++        channel('A', 'Man Utd v Newcastle Highlights'),
++        channel('B', 'WSL: Man Utd Women v Newcastle Women'),
++        channel('C', 'U21: Man Utd v Newcastle'),
++        channel('D', 'Man Utd v Newcastle', undefined, KO + 6 * H),
++        channel('E', 'Man Utd v Newcastle', undefined, KO - 6 * H)
++      )
++    ).toEqual([]);
++  });
++  it('takes no shared word for a club', () => {
++    expect(
++      kinds(game(), channel('A', 'Leeds United v Sheffield United'))
++    ).toEqual([]);
++    const inter = game({
++      league: 'soccer/ita.1',
++      home: team('110', 'Internazionale'),
++      away: team('103', 'AC Milan', 'Milan'),
++    });
++    expect(kinds(inter, channel('A', 'MLS: Inter Miami v Atlanta'))).toEqual(
++      []
++    );
++    expect(kinds(inter, channel('A', 'Inter v Milan'))).toEqual(['A:showing']);
++    const milan = game({
++      league: 'soccer/ita.1',
++      home: team('103', 'AC Milan', 'Milan'),
++      away: team('104', 'AS Roma', 'Roma'),
++    });
++    expect(kinds(milan, channel('A', 'Inter Milan v Roma'))).not.toEqual([
++      'A:showing',
++    ]);
++  });
++  it('reads event channels by name, best quality first', () => {
++    expect(
++      kinds(
++        game(),
++        channel('EPL 03: Man Utd vs Newcastle SD'),
++        channel('EPL 03: Man Utd vs Newcastle 4K')
++      )
++    ).toEqual([
++      'EPL 03: Man Utd vs Newcastle 4K:showing',
++      'EPL 03: Man Utd vs Newcastle SD:showing',
++    ]);
++  });
++  it('tells a race from its other sessions', () => {
++    const race = game({
++      league: 'racing/f1',
++      home: undefined,
++      away: undefined,
++      title: 'British Grand Prix: Race',
++    });
++    expect(kinds(race, channel('F1', 'Live: British GP - Race'))).toEqual([
++      'F1:showing',
++    ]);
++    expect(kinds(race, channel('F1', 'Live F1: Qualifying'))).toEqual([
++      'F1:maybe',
++    ]);
++  });
++  it('strips country and quality from a channel name', () => {
++    expect(networkName('UK: TNT Sports 1 FHD')).toBe('tnt sports 1');
++  });
++});
++
++describe('the feed', () => {
++  const event = (state: string, name = 'STATUS') => ({
++    events: [
++      {
++        id: '1',
++        date: '2026-12-26T15:00Z',
++        name: 'Newcastle United at Manchester United',
++        competitions: [
++          {
++            status: {
++              type: {
++                state,
++                name,
++                shortDetail: "67'",
++                description: 'Postponed',
++              },
++            },
++            competitors: [
++              {
++                homeAway: 'home',
++                score: '2',
++                team: {
++                  id: '360',
++                  displayName: 'Manchester United',
++                  color: 'da020e',
++                },
++              },
++              {
++                homeAway: 'away',
++                score: '1',
++                team: { id: '361', displayName: 'Newcastle United' },
++              },
++            ],
++          },
++        ],
++      },
++    ],
++  });
++  it('gives scores only once begun', () => {
++    const [live] = parseGames('soccer/eng.1', event('in'));
++    expect(live).toMatchObject({
++      state: 'in',
++      detail: "67'",
++      start: KO,
++      home: { score: '2', color: '#da020e' },
++    });
++    const [later] = parseGames('soccer/eng.1', event('pre'));
++    expect(later.home?.score).toBeUndefined();
++  });
++  it('marks a postponed game off', () => {
++    const [off] = parseGames('soccer/eng.1', event('post', 'STATUS_POSTPONED'));
++    expect(off).toMatchObject({ off: true, detail: 'Postponed' });
++    expect(off.home?.score).toBeUndefined();
++  });
++  it('survives an answer it does not know', () => {
++    expect(parseGames('soccer/eng.1', null)).toEqual([]);
++    expect(parseGames('soccer/eng.1', { events: [{}] })).toEqual([]);
++  });
++  it('reads a day either side', () => {
++    expect(feedDates(KO, KO + 1)).toBe('20261225-20261227');
++  });
++});
+diff --git a/packages/core/src/jellyfin/sports/types.ts b/packages/core/src/jellyfin/sports/types.ts
+new file mode 100644
+index 000000000..98af8d14f
+--- /dev/null
++++ b/packages/core/src/jellyfin/sports/types.ts
+@@ -0,0 +1,44 @@
++export interface SportsLeague {
++  id: string;
++  name: string;
++  /** What the leagues are listed under. */
++  sport: string;
++  /** Where its clubs come from, so following one brings its cups. */
++  region?: string;
++  women?: boolean;
++}
++
++export type GameState = 'pre' | 'in' | 'post';
++
++export interface GameSide {
++  /** `<sport>:<id>`, the same for a team in every league of its sport. */
++  id: string;
++  name: string;
++  shortName: string;
++  abbreviation?: string;
++  logo?: string;
++  color?: string;
++  score?: string;
++  winner?: boolean;
++}
++
++export interface SportsGame {
++  id: string;
++  league: string;
++  start: number;
++  state: GameState;
++  /** The feed's own words, like `67'`, `Half Time` or `Final`. */
++  detail?: string;
++  /** Called off or put back, so it never shows as live. */
++  off?: boolean;
++  /** An event without two sides, such as a race. */
++  title?: string;
++  home?: GameSide;
++  away?: GameSide;
++  venue?: string;
++  networks: string[];
++}
++
++export type SportsTeam = Omit<GameSide, 'score' | 'winner'> & {
++  league: string;
++};
+diff --git a/packages/server/src/routes/jellyfin/index.ts b/packages/server/src/routes/jellyfin/index.ts
+index db27ef9b2..3e20fd1f4 100644
+--- a/packages/server/src/routes/jellyfin/index.ts
++++ b/packages/server/src/routes/jellyfin/index.ts
+@@ -20,6 +20,7 @@ import quickConnectRouter from './quickconnect.js';
+ import segmentsRouter from './segments.js';
+ import stubsRouter from './stubs.js';
+ import liveTvRouter from './livetv.js';
++import sportsRouter from './sports.js';
+ import syncPlayRouter from './syncplay.js';
+ import remoteRouter from './remote.js';
+ import libraryRouter from './library.js';
+@@ -220,6 +221,7 @@ export function createJellyfinRouter(): Router {
+   router.use(libraryRouter);
+   router.use(segmentsRouter);
+   router.use(liveTvRouter);
++  router.use(sportsRouter);
+   router.use(stubsRouter);
+   router.use((req, res) => {
+     res.status(404).json({
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+new file mode 100644
+index 000000000..8545cac49
+--- /dev/null
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -0,0 +1,118 @@
++import { Router, type Request } from 'express';
++import {
++  buildChannelItem,
++  buildProgramItem,
++  config as appConfig,
++  matchGame,
++  SPORTS_LEAGUES,
++  sportsChannels,
++  sportsGames,
++  sportsLeague,
++  sportsTeams,
++  stripInternal,
++} from '@aiostreams/core';
++import { jf, qlist, qs } from './context.js';
++
++/*
++ * The app's Sports page: fixtures and scores from the sports feed, and which
++ * of the user's own channels have each game on.
++ */
++const router: Router = Router({ mergeParams: true });
++
++const DAY_MS = 86_400_000;
++const MAX_WINDOW_MS = 8 * DAY_MS;
++/** Reading guides for longer than a day at once would be slow. */
++const MAX_CHANNEL_WINDOW_MS = 26 * 3_600_000;
++const MAX_LEAGUES = 40;
++/** A programme can begin well before its game, and run past the window. */
++const GUIDE_LEAD_MS = 3 * 3_600_000;
++const GUIDE_TAIL_MS = 3_600_000;
++
++const leaguesOf = (req: Request) =>
++  [...new Set(qlist(req, 'Leagues'))]
++    .filter((id) => !!sportsLeague(id))
++    .slice(0, MAX_LEAGUES);
++
++function windowOf(req: Request, longest: number): [number, number] {
++  const from = Date.parse(qs(req, 'From') ?? '');
++  const start = Number.isFinite(from) ? from : Date.now() - DAY_MS / 4;
++  const to = Date.parse(qs(req, 'To') ?? '');
++  const end = Number.isFinite(to) ? to : start + DAY_MS;
++  return [start, Math.min(Math.max(end, start), start + longest)];
++}
++
++router.use('/AIOStreams/Sports', (_req, res, next) => {
++  if (appConfig.jellyfin.sportsFeedUrl) next();
++  else res.status(404).json({ Message: 'Sports is turned off' });
++});
++
++router.get(
++  '/AIOStreams/Sports/Leagues',
++  jf((_req, res) => {
++    res.json({ leagues: SPORTS_LEAGUES });
++  })
++);
++
++router.get(
++  '/AIOStreams/Sports/Teams',
++  jf(async (req, res) => {
++    const league = leaguesOf(req)[0];
++    if (!league) {
++      res.status(400).json({ Message: 'Name a league' });
++      return;
++    }
++    res.json({ teams: await sportsTeams(league) });
++  })
++);
++
++router.get(
++  '/AIOStreams/Sports/Games',
++  jf(async (req, res) => {
++    const [from, to] = windowOf(req, MAX_WINDOW_MS);
++    res.json(await sportsGames(leaguesOf(req), from, to));
++  })
++);
++
++/** Apart from the games, which show without waiting for guides. */
++router.get(
++  '/AIOStreams/Sports/Channels',
++  jf(async (req, res, ctx) => {
++    const [from, to] = windowOf(req, MAX_CHANNEL_WINDOW_MS);
++    const { games } = await sportsGames(leaguesOf(req), from, to);
++    const channels = games.length
++      ? await sportsChannels(
++          await ctx.engine(),
++          ctx.scope(),
++          from - GUIDE_LEAD_MS,
++          to + GUIDE_TAIL_MS
++        )
++      : [];
++    const matches = Object.fromEntries(
++      games.flatMap((game) => {
++        const found = matchGame(game, channels);
++        if (!found.length) return [];
++        return [
++          [
++            game.id,
++            found.map(({ channel, kind, programme }) => {
++              const { meta, number } = channel.listed;
++              const item = buildChannelItem(ctx.build, meta, { number });
++              return {
++                kind,
++                channel: stripInternal(item),
++                ...(programme && {
++                  programme: stripInternal(
++                    buildProgramItem(ctx.build, meta, programme, item)
++                  ),
++                }),
++              };
++            }),
++          ],
++        ];
++      })
++    );
++    res.json({ matches, searched: channels.length });
++  })
++);
++
++export default router;
+diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
+index af61309fa..61ca07e67 100644
+--- a/packages/server/src/routes/jellyfin/system.ts
++++ b/packages/server/src/routes/jellyfin/system.ts
+@@ -73,7 +73,11 @@ export async function publicInfo(req: Request) {
+       pinSignIn: appConfig.jellyfin.pinSignIn && !!mountOf(req),
+       /** A user's own sign-in address, which signs in that user alone. */
+       personal: !!req.jfMount?.profile,
+-      features: FEATURES,
++      features: {
++        ...FEATURES,
++        /** `/AIOStreams/Sports/*`. */
++        ...(appConfig.jellyfin.sportsFeedUrl && { sports: 1 }),
++      },
+       // Not Branding's CustomCss, which stock clients apply too.
+       css: appConfig.branding.appCustomCss || null,
+       community: appConfig.community.url,
+diff --git a/packages/web/src/app/sports/_components/follow-sheet.tsx b/packages/web/src/app/sports/_components/follow-sheet.tsx
+new file mode 100644
+index 000000000..f077ea517
+--- /dev/null
++++ b/packages/web/src/app/sports/_components/follow-sheet.tsx
+@@ -0,0 +1,177 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { BiCheck, BiPlus } from 'react-icons/bi';
++import { Modal } from '@aiostreams/ui/modal';
++import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
++import { TextInput } from '@aiostreams/ui/text-input';
++import { cn } from '@aiostreams/ui/core/styling';
++import { FilterChip } from '@/components/filter-bar';
++import { PillTabs } from '@/components/pill-tabs';
++import {
++  useTeams,
++  type Follows,
++  type SportsLeague,
++  type SportsTeam,
++} from '@/features/sports/sports';
++import { Crest } from './game-card';
++
++function Choice({
++  chosen,
++  onPress,
++  children,
++}: {
++  chosen: boolean;
++  onPress(): void;
++  children: React.ReactNode;
++}) {
++  const Mark = chosen ? BiCheck : BiPlus;
++  return (
++    <button
++      type="button"
++      aria-pressed={chosen}
++      onClick={onPress}
++      className={cn(
++        'flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-start transition-colors hover:bg-white/10',
++        chosen ? 'bg-white/10' : 'bg-white/[0.03]'
++      )}
++    >
++      {children}
++      <Mark
++        className={cn(
++          'ms-auto size-5 flex-none',
++          chosen ? 'text-green-300' : 'text-[--muted]'
++        )}
++        aria-hidden
++      />
++    </button>
++  );
++}
++
++const GRID = 'grid gap-2 sm:grid-cols-2';
++
++export function bySport(leagues: SportsLeague[]): [string, SportsLeague[]][] {
++  const groups = new Map<string, SportsLeague[]>();
++  for (const league of leagues)
++    groups.set(league.sport, [...(groups.get(league.sport) ?? []), league]);
++  return [...groups];
++}
++
++export function FollowSheet({
++  open,
++  onClose,
++  leagues,
++  follows,
++  onToggleTeam,
++  onToggleLeague,
++}: {
++  open: boolean;
++  onClose(): void;
++  leagues: SportsLeague[];
++  follows: Follows;
++  onToggleTeam(team: SportsTeam): void;
++  onToggleLeague(id: string): void;
++}) {
++  const [tab, setTab] = React.useState<'teams' | 'leagues'>('teams');
++  const [picked, setPicked] = React.useState('soccer/eng.1');
++  const [term, setTerm] = React.useState('');
++  const teams = useTeams(open && tab === 'teams' ? picked : undefined);
++  const shown = (teams.data ?? []).filter((team) =>
++    team.name.toLowerCase().includes(term.trim().toLowerCase())
++  );
++  // Races and fight cards have no teams to follow.
++  const withTeams = leagues.filter((l) => !/^(racing|mma)\//.test(l.id));
++  const has = (team: SportsTeam) => follows.teams.some((f) => f.id === team.id);
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="follow"
++      open={open}
++      onOpenChange={(next) => !next && onClose()}
++      title={t`Teams and leagues`}
++      contentClass="max-w-3xl"
++    >
++      <div className="space-y-4">
++        <PillTabs
++          name="follow"
++          pick="press"
++          options={[
++            { value: 'teams' as const, label: t`Teams` },
++            { value: 'leagues' as const, label: t`Leagues` },
++          ]}
++          value={tab}
++          onChange={setTab}
++        />
++        {tab === 'leagues' ? (
++          <div className="max-h-[55dvh] space-y-5 overflow-y-auto p-1">
++            {bySport(leagues).map(([sport, list]) => (
++              <section key={sport} className="space-y-2">
++                <h3 className="font-semibold">{sport}</h3>
++                <div className={GRID}>
++                  {list.map((league) => (
++                    <Choice
++                      key={league.id}
++                      chosen={follows.leagues.includes(league.id)}
++                      onPress={() => onToggleLeague(league.id)}
++                    >
++                      <span className="truncate">{league.name}</span>
++                    </Choice>
++                  ))}
++                </div>
++              </section>
++            ))}
++          </div>
++        ) : (
++          <>
++            <div className="flex flex-wrap items-center gap-2">
++              <FilterChip
++                name="league"
++                label={t`League`}
++                bare
++                sections={bySport(withTeams).map(([title, list]) => ({
++                  title,
++                  options: list.map((l) => ({ value: l.id, label: l.name })),
++                }))}
++                value={picked}
++                onChange={setPicked}
++              />
++              <TextInput
++                value={term}
++                onValueChange={setTerm}
++                placeholder={t`Find a team`}
++                aria-label={t`Find a team`}
++                fieldClass="max-w-xs"
++              />
++            </div>
++            <div className="max-h-[50dvh] overflow-y-auto p-1">
++              {teams.isLoading ? (
++                <LoadingSpinner />
++              ) : teams.isError ? (
++                <p className="text-[--muted]">
++                  <Trans>Could not load this league's teams.</Trans>
++                </p>
++              ) : shown.length ? (
++                <div className={GRID}>
++                  {shown.map((team) => (
++                    <Choice
++                      key={team.id}
++                      chosen={has(team)}
++                      onPress={() => onToggleTeam(team)}
++                    >
++                      <Crest side={team} />
++                      <span className="truncate">{team.name}</span>
++                    </Choice>
++                  ))}
++                </div>
++              ) : (
++                <p className="text-[--muted]">
++                  <Trans>No teams found.</Trans>
++                </p>
++              )}
++            </div>
++          </>
++        )}
++      </div>
++    </Modal>
++  );
++}
+diff --git a/packages/web/src/app/sports/_components/game-card.tsx b/packages/web/src/app/sports/_components/game-card.tsx
+new file mode 100644
+index 000000000..89a1da915
+--- /dev/null
++++ b/packages/web/src/app/sports/_components/game-card.tsx
+@@ -0,0 +1,195 @@
++import { t } from '@lingui/core/macro';
++import { Plural, Trans } from '@lingui/react/macro';
++import { BiStar } from 'react-icons/bi';
++import { cn } from '@aiostreams/ui/core/styling';
++import { CachedImage } from '@/components/cached-image';
++import { clockTime } from '@/lib/format';
++import {
++  gameTitle,
++  type GameChannel,
++  type GameSide,
++  type SportsGame,
++} from '@/features/sports/sports';
++
++/** A team's colour washed in from its side; the feed's colours are any, so text never sits on one alone. */
++const wash = (game: SportsGame) => ({
++  backgroundImage: [
++    `linear-gradient(100deg, color-mix(in srgb, ${game.home?.color ?? 'transparent'} 45%, transparent), transparent 42%)`,
++    `linear-gradient(260deg, color-mix(in srgb, ${game.away?.color ?? 'transparent'} 45%, transparent), transparent 42%)`,
++  ].join(','),
++});
++
++export function Crest({
++  side,
++  className,
++}: {
++  side: Pick<GameSide, 'logo' | 'name' | 'abbreviation'>;
++  className?: string;
++}) {
++  return side.logo ? (
++    <CachedImage
++      src={side.logo}
++      alt=""
++      loading="lazy"
++      className={cn('size-9 flex-none object-contain', className)}
++    />
++  ) : (
++    <span
++      aria-hidden
++      className={cn(
++        'flex size-9 flex-none items-center justify-center rounded-full bg-white/10 text-xs font-bold',
++        className
++      )}
++    >
++      {side.abbreviation ?? side.name.slice(0, 3).toUpperCase()}
++    </span>
++  );
++}
++
++export function GameStatus({
++  game,
++  hideScores,
++}: {
++  game: SportsGame;
++  hideScores: boolean;
++}) {
++  if (game.state === 'in')
++    return (
++      <span className="flex items-center gap-1.5 font-semibold text-red-300">
++        <span className="size-2 rounded-full bg-red-500" aria-hidden />
++        <Trans>Live</Trans>
++        {/* The feed's detail can give the result away, as "Final/OT" does. */}
++        {!hideScores && game.detail && (
++          <span className="font-medium tabular-nums">{game.detail}</span>
++        )}
++      </span>
++    );
++  if (game.off) return <span>{game.detail || t`Called off`}</span>;
++  if (game.state === 'post')
++    return <span>{hideScores ? t`Finished` : game.detail || t`Finished`}</span>;
++  return (
++    <span className="font-medium tabular-nums text-gray-100">
++      {clockTime(game.start)}
++    </span>
++  );
++}
++
++function SideRow({
++  side,
++  followed,
++  hideScores,
++  lost,
++}: {
++  side: GameSide;
++  followed: boolean;
++  hideScores: boolean;
++  lost: boolean;
++}) {
++  return (
++    <div className="flex items-center gap-3">
++      <Crest side={side} />
++      <span
++        className={cn(
++          'flex min-w-0 flex-1 items-center gap-1.5 text-lg font-semibold',
++          lost && !hideScores && 'text-gray-300'
++        )}
++      >
++        <span className="truncate">{side.shortName}</span>
++        {followed && (
++          <BiStar
++            className="size-4 flex-none text-yellow-300"
++            aria-label={t`Following`}
++          />
++        )}
++      </span>
++      {side.score !== undefined && (
++        <span className="text-2xl font-bold tabular-nums">
++          {hideScores ? '–' : side.score}
++        </span>
++      )}
++    </div>
++  );
++}
++
++export function GameCard({
++  game,
++  league,
++  channels,
++  looking,
++  followsTeam,
++  hideScores,
++  onOpen,
++}: {
++  game: SportsGame;
++  league: string;
++  channels: GameChannel[] | undefined;
++  /** The guides are still being read. */
++  looking: boolean;
++  followsTeam(id: string | undefined): boolean;
++  hideScores: boolean;
++  onOpen(): void;
++}) {
++  const sure = channels?.filter((c) => c.kind === 'showing') ?? [];
++  const best = sure[0] ?? channels?.[0];
++  const more = sure.length - 1;
++  const decided = !!(game.home?.winner || game.away?.winner);
++  return (
++    <button
++      type="button"
++      data-ui="game-card"
++      data-state={game.state}
++      onClick={onOpen}
++      aria-label={gameTitle(game)}
++      className="flex min-h-[11.5rem] w-full flex-col gap-3 rounded-xl bg-gray-900 p-4 text-start transition-[filter] hover:brightness-125"
++      style={wash(game)}
++    >
++      <div className="flex w-full items-center justify-between gap-3 text-sm text-gray-300">
++        <span className="truncate">{league}</span>
++        <span className="flex-none">
++          <GameStatus game={game} hideScores={hideScores} />
++        </span>
++      </div>
++      <div className="flex w-full flex-1 flex-col justify-center gap-2">
++        {game.home && game.away ? (
++          [game.home, game.away].map((side) => (
++            <SideRow
++              key={side.id}
++              side={side}
++              followed={followsTeam(side.id)}
++              hideScores={hideScores}
++              lost={decided && !side.winner}
++            />
++          ))
++        ) : (
++          <span className="line-clamp-2 text-lg font-semibold">
++            {game.title}
++          </span>
++        )}
++      </div>
++      <div className="min-h-5 w-full truncate text-sm text-gray-300">
++        {game.state === 'post' ? null : best ? (
++          <>
++            {!sure.length && (
++              <span className="text-yellow-200">
++                <Trans>Maybe on</Trans>{' '}
++              </span>
++            )}
++            <span className="font-medium text-gray-100">
++              {best.channel.Name}
++            </span>
++            {more > 0 && (
++              <>
++                {' '}
++                <Plural value={more} one="and # more" other="and # more" />
++              </>
++            )}
++          </>
++        ) : looking ? (
++          <Trans>Looking through your channels</Trans>
++        ) : (
++          <Trans>Not found on your channels</Trans>
++        )}
++      </div>
++    </button>
++  );
++}
+diff --git a/packages/web/src/app/sports/_components/game-sheet.tsx b/packages/web/src/app/sports/_components/game-sheet.tsx
+new file mode 100644
+index 000000000..611bfd55c
+--- /dev/null
++++ b/packages/web/src/app/sports/_components/game-sheet.tsx
+@@ -0,0 +1,215 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import { BiBell, BiPlay, BiSolidBell, BiStar } from 'react-icons/bi';
++import { Badge } from '@aiostreams/ui/badge';
++import { Button } from '@aiostreams/ui/button';
++import { Modal } from '@aiostreams/ui/modal';
++import { CachedImage } from '@/components/cached-image';
++import { posterUrl } from '@/lib/artwork/urls';
++import { clockTime, dayLabel } from '@/lib/format';
++import { useSession } from '@/lib/jellyfin/session';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import {
++  gameTitle,
++  watchable,
++  type GameChannel,
++  type SportsGame,
++  type SportsTeam,
++} from '@/features/sports/sports';
++import { Crest, GameStatus } from './game-card';
++
++function ChannelRow({
++  found,
++  playable,
++  reminded,
++  onWatch,
++  onRemind,
++  first,
++}: {
++  found: GameChannel;
++  playable: boolean;
++  reminded: boolean;
++  onWatch(): void;
++  onRemind(): void;
++  first: boolean;
++}) {
++  const { client } = useSession();
++  const logo = posterUrl(client, found.channel, { maxWidth: 120 });
++  return (
++    <button
++      type="button"
++      data-ui="game-channel"
++      autoFocus={first}
++      onClick={playable ? onWatch : onRemind}
++      className="flex w-full items-center gap-3 rounded-xl p-2 text-start transition-colors hover:bg-white/10 focus-visible:bg-white/10"
++    >
++      <span className="flex h-10 w-16 flex-none items-center justify-center rounded-lg bg-gray-900 p-1">
++        {logo && (
++          <CachedImage
++            src={logo}
++            alt=""
++            className="max-h-full max-w-full object-contain"
++          />
++        )}
++      </span>
++      <span className="min-w-0 flex-1">
++        <span className="flex items-center gap-2">
++          <span className="truncate font-medium">{found.channel.Name}</span>
++          <Badge
++            size="sm"
++            intent={found.kind === 'showing' ? 'success' : 'warning'}
++            className="flex-none"
++          >
++            {found.kind === 'showing' ? t`Showing it` : t`Maybe`}
++          </Badge>
++        </span>
++        {found.programme?.Name && (
++          <span className="block truncate text-sm text-[--muted]">
++            {found.programme.Name}
++          </span>
++        )}
++      </span>
++      <span className="flex flex-none items-center gap-1.5 pe-2 text-sm font-medium">
++        {playable ? (
++          <>
++            <BiPlay className="size-5" aria-hidden />
++            <Trans>Watch</Trans>
++          </>
++        ) : reminded ? (
++          <>
++            <BiSolidBell className="size-5" aria-hidden />
++            <Trans>Reminder set</Trans>
++          </>
++        ) : (
++          <>
++            <BiBell className="size-5" aria-hidden />
++            <Trans>Remind me</Trans>
++          </>
++        )}
++      </span>
++    </button>
++  );
++}
++
++export function GameSheet({
++  game,
++  league,
++  channels,
++  looking,
++  now,
++  hideScores,
++  followsTeam,
++  onToggleTeam,
++  remindedOn,
++  onRemind,
++  onWatch,
++  onClose,
++}: {
++  game: SportsGame | undefined;
++  league: string;
++  channels: GameChannel[] | undefined;
++  looking: boolean;
++  now: number;
++  hideScores: boolean;
++  followsTeam(id: string | undefined): boolean;
++  onToggleTeam(team: SportsTeam): void;
++  /** The channel its reminder opens, if it has one. */
++  remindedOn: string | undefined;
++  onRemind(channel: BaseItemDto): void;
++  onWatch(channel: BaseItemDto): void;
++  onClose(): void;
++}) {
++  const sides = game?.home && game.away ? [game.home, game.away] : [];
++  const over = game?.state === 'post';
++  const start = game ? new Date(game.start).toISOString() : '';
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="game"
++      open={!!game}
++      onOpenChange={(open) => !open && onClose()}
++      title={game && gameTitle(game)}
++      description={
++        game
++          ? [league, dayLabel(start), clockTime(game.start), game.venue]
++              .filter(Boolean)
++              .join(' · ')
++          : undefined
++      }
++      contentClass="max-w-xl"
++    >
++      {game && (
++        <div className="space-y-5">
++          {sides.length === 2 && (
++            <div className="flex items-center justify-between gap-4">
++              {sides.map((side, i) => (
++                <div
++                  key={side.id}
++                  className="flex min-w-0 flex-1 flex-col items-center gap-2"
++                  style={{ order: i * 2 }}
++                >
++                  <Crest side={side} className="size-16" />
++                  <Button
++                    size="sm"
++                    intent={followsTeam(side.id) ? 'white' : 'gray-subtle'}
++                    className="max-w-full rounded-full"
++                    leftIcon={<BiStar />}
++                    aria-pressed={followsTeam(side.id)}
++                    onClick={() => {
++                      const { score: _s, winner: _w, ...team } = side;
++                      onToggleTeam({ ...team, league: game.league });
++                    }}
++                  >
++                    <span className="truncate">
++                      {followsTeam(side.id) ? t`Following` : t`Follow`}
++                    </span>
++                  </Button>
++                </div>
++              ))}
++              <div className="order-1 flex-none text-center text-sm text-[--muted]">
++                {sides[0].score !== undefined && !hideScores && (
++                  <p className="text-4xl font-bold tabular-nums text-white">
++                    {sides[0].score}–{sides[1].score}
++                  </p>
++                )}
++                <GameStatus game={game} hideScores={hideScores} />
++              </div>
++            </div>
++          )}
++          <div className="space-y-1">
++            <h3 className="font-semibold">
++              <Trans>On your channels</Trans>
++            </h3>
++            {channels?.length && !over ? (
++              <div className="-mx-2 max-h-[40dvh] overflow-y-auto">
++                {channels.map((found, i) => (
++                  <ChannelRow
++                    key={found.channel.Id}
++                    found={found}
++                    first={i === 0}
++                    playable={watchable(game, now)}
++                    reminded={remindedOn === found.channel.Id}
++                    onWatch={() => onWatch(found.channel)}
++                    onRemind={() => onRemind(found.channel)}
++                  />
++                ))}
++              </div>
++            ) : (
++              <p className="text-[--muted]">
++                {over ? (
++                  <Trans>This game is over.</Trans>
++                ) : looking ? (
++                  <Trans>Looking through your channels</Trans>
++                ) : (
++                  <Trans>
++                    No channel's guide or name mentions this game yet.
++                  </Trans>
++                )}
++              </p>
++            )}
++          </div>
++        </div>
++      )}
++    </Modal>
++  );
++}
+diff --git a/packages/web/src/app/sports/page.tsx b/packages/web/src/app/sports/page.tsx
+new file mode 100644
+index 000000000..a41b50d02
+--- /dev/null
++++ b/packages/web/src/app/sports/page.tsx
+@@ -0,0 +1,344 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { BiHide, BiShow, BiStar } from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { Skeleton } from '@aiostreams/ui/skeleton';
++import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
++import { BarButton, FilterChip } from '@/components/filter-bar';
++import { PillTabs } from '@/components/pill-tabs';
++import { PageBody, PageHeader, PageMessage } from '@/components/shell/page';
++import { useSession } from '@/lib/jellyfin/session';
++import { clockTime, dayLabel } from '@/lib/format';
++import { navigate, to } from '@/lib/paths';
++import { toast } from '@/lib/toast';
++import {
++  rememberChannel,
++  setReminders,
++  remindersOf,
++  useNow,
++  useReminders,
++} from '@/features/live-tv/live-tv';
++import { useVersionPicker } from '@/features/versions/version-picker';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import {
++  gameTitle,
++  leaguesOfTeam,
++  useFollows,
++  useGameChannels,
++  useGames,
++  useLeagues,
++  useSportsShown,
++  type SportsGame,
++} from '@/features/sports/sports';
++import { GameCard } from './_components/game-card';
++import { GameSheet } from './_components/game-sheet';
++import { bySport, FollowSheet } from './_components/follow-sheet';
++
++type View = 'mine' | 'all';
++const EVERY = 'all';
++const DAYS_BACK = 1;
++const DAYS_AHEAD = 6;
++const GRID =
++  'grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4';
++
++/** Midnight that many days from today, in the viewer's own time. */
++function dayAt(offset: number): number {
++  const day = new Date();
++  day.setHours(0, 0, 0, 0);
++  return day.setDate(day.getDate() + offset);
++}
++
++function dayName(offset: number): string {
++  if (offset === 0) return t`Today`;
++  if (offset === 1) return t`Tomorrow`;
++  if (offset === -1) return t`Yesterday`;
++  return dayLabel(new Date(dayAt(offset)).toISOString());
++}
++
++const reminderId = (game: SportsGame) => `game:${game.id}`;
++
++export function SportsPage({ view: requested }: { view?: string }) {
++  const shown = useSportsShown();
++  const { user } = useSession();
++  const { follows, followsTeam, toggleTeam, toggleLeague, setHideScores } =
++    useFollows();
++  const leaguesQuery = useLeagues();
++  const leagues = React.useMemo(
++    () => leaguesQuery.data ?? [],
++    [leaguesQuery.data]
++  );
++  const any = follows.teams.length > 0 || follows.leagues.length > 0;
++  // Settled on opening, so following a first team doesn't swap the page.
++  const [opensOn] = React.useState<View>(any ? 'mine' : 'all');
++  const view: View =
++    requested === 'mine' || requested === 'all' ? requested : opensOn;
++  const [day, setDay] = React.useState(0);
++  const [sport, setSport] = React.useState(EVERY);
++  const [following, setFollowing] = React.useState(false);
++  const [openId, setOpenId] = React.useState<string>();
++  const now = useNow();
++  const picker = useVersionPicker();
++  const reminders = useReminders();
++  const hideScores = !!follows.hideScores;
++
++  const asked = React.useMemo(() => {
++    if (view === 'all')
++      return leagues
++        .filter((l) => sport === EVERY || l.sport === sport)
++        .map((l) => l.id);
++    return [
++      ...new Set([
++        ...follows.leagues,
++        ...follows.teams.flatMap((team) => leaguesOfTeam(team, leagues)),
++      ]),
++    ];
++  }, [view, sport, leagues, follows.leagues, follows.teams]);
++
++  const from = dayAt(day);
++  const until = dayAt(day + 1);
++  const games = useGames(asked, from, until);
++  // Yesterday's games are over, so there is nothing to look for.
++  const found = useGameChannels(day < 0 ? [] : asked, from, until);
++  const matches = found.data?.matches;
++  const looking = day >= 0 && found.isLoading;
++  const names = new Map(leagues.map((l) => [l.id, l.name]));
++
++  const listed = (games.data?.games ?? []).filter(
++    (game) =>
++      view === 'all' ||
++      follows.leagues.includes(game.league) ||
++      followsTeam(game.home?.id) ||
++      followsTeam(game.away?.id)
++  );
++  const mine = (game: SportsGame) =>
++    followsTeam(game.home?.id) || followsTeam(game.away?.id);
++  const ordered = [
++    ...listed.filter(mine),
++    ...listed.filter((game) => !mine(game)),
++  ];
++  const sections = [
++    {
++      id: 'live',
++      title: t`On now`,
++      games: ordered.filter((g) => g.state === 'in'),
++    },
++    {
++      id: 'next',
++      title: t`Coming up`,
++      games: ordered.filter((g) => g.state === 'pre'),
++    },
++    {
++      id: 'done',
++      title: t`Finished`,
++      games: ordered.filter((g) => g.state === 'post'),
++    },
++  ].filter((section) => section.games.length);
++
++  const open = (games.data?.games ?? []).find((g) => g.id === openId);
++
++  const watch = (channel: BaseItemDto) => {
++    setOpenId(undefined);
++    rememberChannel(channel.Id);
++    picker.play(channel);
++  };
++  const remind = (game: SportsGame, channel: BaseItemDto) => {
++    const id = reminderId(game);
++    const current = remindersOf(user.Id!);
++    const kept = current.filter((r) => r.id !== id);
++    // The same channel again takes it off; another one moves it there.
++    if (current.some((r) => r.id === id && r.channelId === channel.Id)) {
++      setReminders(user.Id!, kept);
++      toast(t`Reminder removed`);
++      return;
++    }
++    setReminders(user.Id!, [
++      ...kept,
++      {
++        id,
++        title: gameTitle(game),
++        start: game.start,
++        channelId: channel.Id!,
++        channelName: channel.Name ?? '',
++      },
++    ]);
++    const time = clockTime(game.start);
++    toast.success(t`You'll be reminded at ${time}`);
++  };
++
++  if (!shown)
++    return (
++      <PageMessage>
++        <LuffyError title={t`No sports here`} className="mt-0">
++          <p className="text-sm text-[--muted]">
++            <Trans>
++              Games are found on your own channels, so add an M3U or Xtream
++              addon first.
++            </Trans>
++          </p>
++        </LuffyError>
++      </PageMessage>
++    );
++
++  const loading = leaguesQuery.isLoading || games.isLoading;
++  const failed =
++    leaguesQuery.isError ||
++    games.isError ||
++    (!!games.data && !listed.length && games.data.failed.length > 0);
++  return (
++    <PageBody>
++      <PageHeader
++        title={t`Sports`}
++        bar={
++          <>
++            <PillTabs
++              name="sports-view"
++              pick="press"
++              options={[
++                { value: 'mine' as View, label: t`My sports` },
++                { value: 'all' as View, label: t`All games` },
++              ]}
++              value={view}
++              onChange={(next) => navigate(to.sports(next), { replace: true })}
++            />
++            <FilterChip
++              name="day"
++              label={t`Day`}
++              bare
++              sections={[
++                {
++                  options: Array.from(
++                    { length: DAYS_BACK + DAYS_AHEAD + 1 },
++                    (_, i) => i - DAYS_BACK
++                  ).map((value) => ({ value, label: dayName(value) })),
++                },
++              ]}
++              value={day}
++              onChange={setDay}
++            />
++            {view === 'all' && (
++              <FilterChip
++                name="sport"
++                label={t`Sport`}
++                bare
++                sections={[
++                  {
++                    options: [
++                      { value: EVERY, label: t`Every sport` },
++                      ...bySport(leagues).map(([name]) => ({
++                        value: name,
++                        label: name,
++                      })),
++                    ],
++                  },
++                ]}
++                value={sport}
++                onChange={setSport}
++              />
++            )}
++            <BarButton icon={<BiStar />} onClick={() => setFollowing(true)}>
++              <Trans>Teams and leagues</Trans>
++            </BarButton>
++            <BarButton
++              icon={hideScores ? <BiShow /> : <BiHide />}
++              onClick={() => setHideScores(!hideScores)}
++            >
++              {hideScores ? t`Show scores` : t`Hide scores`}
++            </BarButton>
++          </>
++        }
++      />
++      {view === 'mine' && !any ? (
++        <div className="space-y-4">
++          <p className="text-[--muted]">
++            <Trans>Follow teams or leagues to see their games here.</Trans>
++          </p>
++          <Button
++            intent="white"
++            className="rounded-full"
++            onClick={() => setFollowing(true)}
++          >
++            <Trans>Pick teams</Trans>
++          </Button>
++        </div>
++      ) : loading ? (
++        <div className={GRID}>
++          {Array.from({ length: 8 }, (_, i) => (
++            <Skeleton key={i} className="h-[11.5rem] w-full rounded-xl" />
++          ))}
++        </div>
++      ) : failed ? (
++        <div className="space-y-4">
++          <p className="text-[--muted]">
++            <Trans>The scores service isn't answering.</Trans>
++          </p>
++          <Button
++            intent="gray-outline"
++            className="rounded-full"
++            onClick={() => {
++              void leaguesQuery.refetch();
++              void games.refetch();
++            }}
++          >
++            <Trans>Try again</Trans>
++          </Button>
++        </div>
++      ) : sections.length ? (
++        sections.map((section, i) => (
++          <section
++            key={section.id}
++            data-ui="game-section"
++            data-name={section.id}
++            data-nav-start={i === 0 || undefined}
++            className="space-y-3"
++          >
++            <h2 className="text-xl font-semibold">{section.title}</h2>
++            <div className={GRID}>
++              {section.games.map((game) => (
++                <GameCard
++                  key={game.id}
++                  game={game}
++                  league={names.get(game.league) ?? ''}
++                  channels={matches?.[game.id]}
++                  looking={looking}
++                  followsTeam={followsTeam}
++                  hideScores={hideScores}
++                  onOpen={() => setOpenId(game.id)}
++                />
++              ))}
++            </div>
++          </section>
++        ))
++      ) : (
++        <p className="text-[--muted]">
++          <Trans>No games on this day.</Trans>
++        </p>
++      )}
++      <GameSheet
++        game={open}
++        league={(open && names.get(open.league)) ?? ''}
++        channels={open && matches?.[open.id]}
++        looking={looking}
++        now={now}
++        hideScores={hideScores}
++        followsTeam={followsTeam}
++        onToggleTeam={toggleTeam}
++        remindedOn={
++          open &&
++          reminders.list.find((r) => r.id === reminderId(open))?.channelId
++        }
++        onRemind={(channel) => open && remind(open, channel)}
++        onWatch={watch}
++        onClose={() => setOpenId(undefined)}
++      />
++      <FollowSheet
++        open={following}
++        onClose={() => setFollowing(false)}
++        leagues={leagues}
++        follows={follows}
++        onToggleTeam={toggleTeam}
++        onToggleLeague={toggleLeague}
++      />
++    </PageBody>
++  );
++}
+diff --git a/packages/web/src/components/shell/layout.tsx b/packages/web/src/components/shell/layout.tsx
+index b9b3c3f21..48565a0b3 100644
+--- a/packages/web/src/components/shell/layout.tsx
++++ b/packages/web/src/components/shell/layout.tsx
+@@ -9,6 +9,7 @@ import {
+ import {
+   BiCalendar,
+   BiTv,
++  BiFootball,
+   BiGroup,
+   BiDownload,
+   BiCompass,
+@@ -31,6 +32,7 @@ import { cn } from '@aiostreams/ui/core/styling';
+ import { tvLayout, useTouchScreen } from '@/lib/device';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { useLiveTvShown } from '@/features/live-tv/live-tv';
++import { useSportsShown } from '@/features/sports/sports';
+ import { useCanSwitch } from '@/lib/profiles';
+ import { navigate, to } from '@/lib/paths';
+ import { currentHost } from '@/lib/hosts';
+@@ -202,6 +204,15 @@ export function WebLayout() {
+         onClick: go(to.live()),
+       }
+     : null;
++  const sports: SidebarItem | null = useSportsShown()
++    ? {
++        id: 'sports',
++        name: t`Sports`,
++        iconType: BiFootball,
++        isCurrent: pathname.startsWith('/sports'),
++        onClick: go(to.sports()),
++      }
++    : null;
+   const calendar: SidebarItem = {
+     id: 'calendar',
+     name: t`Calendar`,
+@@ -253,6 +264,7 @@ export function WebLayout() {
+       onClick: go(to.favourites()),
+     },
+     ...(live ? [live] : []),
++    ...(sports ? [sports] : []),
+     calendar,
+     activity,
+     playlists,
+@@ -422,6 +434,7 @@ export function WebLayout() {
+               items={items}
+               places={[
+                 ...(live ? [live] : []),
++                ...(sports ? [sports] : []),
+                 ...(downloads ? [downloads] : []),
+                 activity,
+                 calendar,
+diff --git a/packages/web/src/features/sports/sports.ts b/packages/web/src/features/sports/sports.ts
+new file mode 100644
+index 000000000..de926ed0a
+--- /dev/null
++++ b/packages/web/src/features/sports/sports.ts
+@@ -0,0 +1,192 @@
++import React from 'react';
++import { keepPreviousData, useQuery } from '@tanstack/react-query';
++import type {
++  SportsGame,
++  SportsLeague,
++  SportsTeam,
++  GameSide,
++} from '@aiostreams/core';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey, useLiveTvView } from '@/lib/jellyfin/queries';
++import { useFeature } from '@/lib/jellyfin/server-info';
++import { storedMap } from '@/lib/storage';
++import { createLive, useLive } from '@/lib/live-value';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++
++export type { SportsGame, SportsLeague, SportsTeam, GameSide };
++
++/** A channel of the user's that has a game on, or might. */
++export interface GameChannel {
++  kind: 'showing' | 'maybe';
++  channel: BaseItemDto;
++  programme?: BaseItemDto;
++}
++
++/** Games are found on the user's own channels, so without any there is nothing to watch. */
++export function useSportsShown(): boolean {
++  const offered = useFeature('sports');
++  return !!useLiveTvView().data && offered;
++}
++
++export interface Follows {
++  leagues: string[];
++  teams: SportsTeam[];
++  hideScores?: boolean;
++}
++
++const NONE: Follows = { leagues: [], teams: [] };
++/** What each user follows on this device. */
++const stored = storedMap<Follows>('aiostreams-web-sports', 20);
++const version = createLive(0);
++
++export function useFollows() {
++  const { user } = useSession();
++  const userId = user.Id!;
++  const changed = useLive(version);
++  // eslint-disable-next-line react-hooks/exhaustive-deps -- read again on each change
++  const follows = React.useMemo(
++    () => ({ ...NONE, ...stored.get(userId) }),
++    [userId, changed]
++  );
++  const change = (edit: (current: Follows) => Follows) => {
++    stored.set(userId, edit({ ...NONE, ...stored.get(userId) }));
++    version.set(version.get() + 1);
++  };
++  return {
++    follows,
++    followsTeam: (id: string | undefined) =>
++      !!id && follows.teams.some((team) => team.id === id),
++    toggleTeam: (team: SportsTeam) =>
++      change((now) => ({
++        ...now,
++        teams: now.teams.some((other) => other.id === team.id)
++          ? now.teams.filter((other) => other.id !== team.id)
++          : [...now.teams, team],
++      })),
++    toggleLeague: (id: string) =>
++      change((now) => ({
++        ...now,
++        leagues: now.leagues.includes(id)
++          ? now.leagues.filter((other) => other !== id)
++          : [...now.leagues, id],
++      })),
++    setHideScores: (hideScores: boolean) =>
++      change((now) => ({ ...now, hideScores })),
++  };
++}
++
++export function useLeagues() {
++  const { client } = useSession();
++  return useQuery({
++    queryKey: [...useKey(), 'sports-leagues'],
++    queryFn: async () =>
++      (
++        await client.get<{ leagues: SportsLeague[] }>(
++          '/AIOStreams/Sports/Leagues'
++        )
++      ).leagues,
++    staleTime: 60 * 60_000,
++  });
++}
++
++export function useTeams(league: string | undefined) {
++  const { client } = useSession();
++  return useQuery({
++    queryKey: [...useKey(), 'sports-teams', league],
++    queryFn: async () =>
++      (
++        await client.get<{ teams: SportsTeam[] }>('/AIOStreams/Sports/Teams', {
++          Leagues: league,
++        })
++      ).teams,
++    enabled: !!league,
++    staleTime: 60 * 60_000,
++  });
++}
++
++/** What a followed team can play in: its own country's leagues and cups, and Europe's. */
++export function leaguesOfTeam(
++  team: SportsTeam,
++  leagues: SportsLeague[]
++): string[] {
++  const own = leagues.find((league) => league.id === team.league);
++  if (!own) return [];
++  return leagues
++    .filter(
++      (league) =>
++        league.id === own.id ||
++        (!!own.region &&
++          league.sport === own.sport &&
++          !league.women === !own.women &&
++          (league.region === own.region ||
++            (league.region === 'europe' &&
++              own.region !== 'nations' &&
++              own.region !== 'usa')))
++    )
++    .map((league) => league.id);
++}
++
++const SCORES_MS = 30_000;
++const LATER_MS = 5 * 60_000;
++
++/** A game about to begin counts, so its first score isn't minutes late. */
++const moving = (games: SportsGame[] | undefined) =>
++  !!games?.some(
++    (game) =>
++      game.state === 'in' ||
++      (game.state === 'pre' && game.start < Date.now() + LATER_MS)
++  );
++
++export function useGames(leagues: string[], from: number, to: number) {
++  const { client } = useSession();
++  const names = [...leagues].sort().join();
++  return useQuery({
++    queryKey: [...useKey(), 'sports-games', names, from, to],
++    queryFn: ({ signal }) =>
++      client.get<{ games: SportsGame[]; failed: string[] }>(
++        '/AIOStreams/Sports/Games',
++        {
++          Leagues: names,
++          From: new Date(from).toISOString(),
++          To: new Date(to).toISOString(),
++        },
++        signal
++      ),
++    enabled: !!names,
++    staleTime: 20_000,
++    placeholderData: keepPreviousData,
++    refetchInterval: (query) =>
++      moving(query.state.data?.games) ? SCORES_MS : LATER_MS,
++  });
++}
++
++export function useGameChannels(leagues: string[], from: number, to: number) {
++  const { client } = useSession();
++  const names = [...leagues].sort().join();
++  return useQuery({
++    queryKey: [...useKey(), 'sports-channels', names, from, to],
++    queryFn: ({ signal }) =>
++      client.get<{ matches: Record<string, GameChannel[]>; searched: number }>(
++        '/AIOStreams/Sports/Channels',
++        {
++          Leagues: names,
++          From: new Date(from).toISOString(),
++          To: new Date(to).toISOString(),
++        },
++        signal
++      ),
++    enabled: !!names,
++    staleTime: 5 * 60_000,
++  });
++}
++
++export const gameTitle = (game: SportsGame) =>
++  game.home && game.away
++    ? `${game.home.name} v ${game.away.name}`
++    : (game.title ?? '');
++
++/** On now, or near enough to start for its channel to be worth opening. */
++export const watchable = (game: SportsGame, now: number) =>
++  !game.off &&
++  (game.state === 'in' ||
++    (game.state === 'pre' && game.start - 15 * 60_000 <= now));
+diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
+index 78f44aa78..677011040 100644
+--- a/packages/web/src/lib/jellyfin/server-info.ts
++++ b/packages/web/src/lib/jellyfin/server-info.ts
+@@ -19,7 +19,8 @@ export type Feature =
+   | 'fillers'
+   | 'parties'
+   | 'reports'
+-  | 'clientHints';
++  | 'clientHints'
++  | 'sports';
+ 
+ /** What a server's public info says about it. */
+ export interface ServerInfo extends Branding {
+diff --git a/packages/web/src/lib/paths.ts b/packages/web/src/lib/paths.ts
+index 90a5697fa..7f8fa7c04 100644
+--- a/packages/web/src/lib/paths.ts
++++ b/packages/web/src/lib/paths.ts
+@@ -15,6 +15,7 @@ export const to = {
+     month ? `/calendar?month=${month}` : '/calendar',
+   favourites: (kind?: string) =>
+     kind ? `/favourites?kind=${kind}` : '/favourites',
++  sports: (view?: string) => (view ? `/sports?view=${view}` : '/sports'),
+   live: (opts: { group?: string; view?: string } = {}) => {
+     const params = new URLSearchParams();
+     if (opts.group) params.set('group', opts.group);
+diff --git a/packages/web/src/router.tsx b/packages/web/src/router.tsx
+index af1de80da..8c7300d88 100644
+--- a/packages/web/src/router.tsx
++++ b/packages/web/src/router.tsx
+@@ -19,6 +19,7 @@ import { DiscoverIndex, DiscoverPage } from './app/discover/page';
+ import { FavouritesPage } from './app/favourites/page';
+ import { CalendarPage } from './app/calendar/page';
+ import { LiveTvPage } from './app/live-tv/page';
++import { SportsPage } from './app/sports/page';
+ import { SearchPage } from './app/search/page';
+ import { ItemPage } from './app/item/page';
+ import { PersonPage } from './app/person/page';
+@@ -89,6 +90,17 @@ const liveRoute = createRoute({
+   },
+ });
+ 
++const sportsRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/sports',
++  validateSearch: (search: Record<string, unknown>) => ({
++    view: search.view == null ? undefined : String(search.view),
++  }),
++  staticData: {
++    page: ({ search }) => <SportsPage view={search.view} />,
++  },
++});
++
+ const calendarRoute = createRoute({
+   getParentRoute: () => shellRoute,
+   path: '/calendar',
+@@ -265,6 +277,7 @@ const routeTree = rootRoute.addChildren([
+     downloadsRoute,
+     favouritesRoute,
+     liveRoute,
++    sportsRoute,
+     calendarRoute,
+     settingsRoute,
+     searchRoute,
+-- 
+2.43.0
+
