@@ -1,0 +1,407 @@
+From ccdf4f22fd40f5215091244c91b5f91572a1a897 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 23:52:48 +0000
+Subject: [PATCH 15/15] feat: prefer the viewer's country among equal channels,
+ and play HEVC channels in browsers
+
+---
+ packages/core/src/jellyfin/stations.test.ts   | 23 +++++++
+ packages/core/src/jellyfin/stations.ts        | 16 +++++
+ .../server/src/routes/jellyfin/resolve.ts     | 17 ++++--
+ packages/server/src/routes/jellyfin/sports.ts |  5 +-
+ .../app/sports/_components/settings-sheet.tsx |  6 +-
+ .../web/src/features/sports/league-logo.tsx   | 12 +++-
+ packages/web/src/features/sports/prefs.ts     |  5 +-
+ packages/web/src/features/sports/region.ts    | 21 +++++++
+ packages/web/src/features/sports/sports.ts    | 61 +++++--------------
+ packages/web/src/lib/playback/video.ts        |  7 ++-
+ 10 files changed, 112 insertions(+), 61 deletions(-)
+ create mode 100644 packages/web/src/features/sports/region.ts
+
+diff --git a/packages/core/src/jellyfin/stations.test.ts b/packages/core/src/jellyfin/stations.test.ts
+index 25b84e67e..6ec374b4d 100644
+--- a/packages/core/src/jellyfin/stations.test.ts
++++ b/packages/core/src/jellyfin/stations.test.ts
+@@ -189,6 +189,29 @@ describe('stations', () => {
+       [4, 2, 3, 1, 0].map((i) => `tv|${i}`)
+     );
+   });
++  it("puts the viewer's country first only among stations of one quality", () => {
++    const names = [
++      'NZ: Sky Sport 1 FHD 5.1',
++      'US: Fox 4K',
++      'UK: TNT Sports 1 HD',
++      'UK: Sky Sports Football FHD',
++      'PT: Sport TV1 FHD 50FPS',
++    ];
++    const listed = names.map((name, i) => ({
++      meta: { type: 'tv', id: `${i}`, name },
++      number: `${i}`,
++    })) as never;
++    const best = [
++      ...m.buildStations(listed, l.NO_LAYOUT, quality({}), NOW).values(),
++    ].map((s) => s.copies[0]);
++    const order = (region?: string) =>
++      [...new Set(best)]
++        .sort(m.betterFor(region))
++        .map((c) => c.key.slice(3))
++        .join('');
++    expect(order('UK')).toBe('13042');
++    expect(order()).toBe('10432');
++  });
+   it('leaves out copies hidden by themselves', () => {
+     expect(
+       order(edit({ op: 'hideChannels', channels: ['tv|3'], hidden: true }))
+diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
+index 59b96bb8a..e0c9fcde3 100644
+--- a/packages/core/src/jellyfin/stations.ts
++++ b/packages/core/src/jellyfin/stations.ts
+@@ -185,6 +185,22 @@ export function betterPicture(a: Copy, b: Copy): number {
+   );
+ }
+ 
++/** Different stations' copies: the larger picture, then the viewer's own country's, then as copies of one. */
++export const betterFor =
++  (region: string | undefined) =>
++  (a: Copy, b: Copy): number => {
++    const own = (c: Copy) => {
++      const code = c.read.station.split('|')[0].toUpperCase();
++      return Number(!!region && code === region);
++    };
++    return (
++      Number(a.down) - Number(b.down) ||
++      tierOf(a) - tierOf(b) ||
++      own(b) - own(a) ||
++      betterCopy(a, b)
++    );
++  };
++
+ /** Of one station's copies: the larger picture, then 5.1 sound, then the rest of it. */
+ export const betterCopy = (a: Copy, b: Copy): number =>
+   Number(a.down) - Number(b.down) ||
+diff --git a/packages/server/src/routes/jellyfin/resolve.ts b/packages/server/src/routes/jellyfin/resolve.ts
+index 5d5e2f278..e3a07e929 100644
+--- a/packages/server/src/routes/jellyfin/resolve.ts
++++ b/packages/server/src/routes/jellyfin/resolve.ts
+@@ -289,12 +289,20 @@ async function copiesStreams(
+   };
+ }
+ 
+-function copyLabel(copy: Copy): { name: string; description: string } {
++function copyLabel(
++  copy: Copy,
++  stream: ParsedStream
++): { name: string; description: string } {
+   // Its name already says what it claims to be.
+   const seen = copy.measured
+     ? `${copy.height}p${copy.fps ? ` ${copy.fps}fps` : ''}`
+     : '';
+-  return { name: copy.listed.meta.name ?? '', description: seen };
++  // Two of one copy differ only in how they are sent, as HLS or MPEG-TS.
++  const sent = stream.originalDescription ?? '';
++  return {
++    name: copy.listed.meta.name ?? '',
++    description: [seen, sent].filter(Boolean).join(' · '),
++  };
+ }
+ 
+ async function resolveUncached(
+@@ -345,8 +353,9 @@ async function resolveUncached(
+     ? createFormatter(streamContext.toFormatterContext(playable))
+     : null;
+   const format = async (stream: ParsedStream) => {
+-    const copy = copyOf.get(stream);
+-    if (copy) return copyLabel(copy);
++    // A channel is told by its name, as a formatter has only files' facts to show.
++    const copy = copyOf.get(stream) ?? (copies.length === 1 && copies[0]);
++    if (copy) return copyLabel(copy, stream);
+     const fallback = {
+       name: stream.originalName || stream.addon.name,
+       description: stream.originalDescription || '',
+diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
+index 299acac41..626dfb41e 100644
+--- a/packages/server/src/routes/jellyfin/sports.ts
++++ b/packages/server/src/routes/jellyfin/sports.ts
+@@ -1,6 +1,7 @@
+ import { gunzipSync } from 'node:zlib';
+ import express, { Router, type Request, type Response } from 'express';
+ import {
++  betterFor,
+   betterPicture,
+   buildChannelItem,
+   buildProgramItem,
+@@ -206,6 +207,8 @@ router.get(
+       guideEvents(req, ctx, from, to),
+       sportsPicks(ctx.watch),
+     ]);
++    const region = /^[A-Z]{2,3}$/.exec(qs(req, 'Region') ?? '')?.[0];
++    const better = betterFor(region);
+     const { layout, stations } = await ctx.live();
+     const channels = games.length ? await shownChannels(ctx, from, to) : [];
+     type Found = Pick<
+@@ -246,7 +249,7 @@ router.get(
+           );
+           return (
+             (a.kind === 'maybe' ? b.score - a.score : 0) ||
+-            (first && second ? betterPicture(first, second) : 0) ||
++            (first && second ? better(first, second) : 0) ||
+             b.score - a.score
+           );
+         })
+diff --git a/packages/web/src/app/sports/_components/settings-sheet.tsx b/packages/web/src/app/sports/_components/settings-sheet.tsx
+index 1dbfe119f..12781155d 100644
+--- a/packages/web/src/app/sports/_components/settings-sheet.tsx
++++ b/packages/web/src/app/sports/_components/settings-sheet.tsx
+@@ -115,14 +115,14 @@ export function SportsSettings({
+           t`Your teams' games always show.`
+         )}
+         <Select
+-          label={t`Channels to list first`}
+-          help={t`By the country their names begin with. Each country's are in order of picture.`}
++          label={t`Channels to prefer`}
++          help={t`The best picture always goes first. Of channels with the same quality, this country's do.`}
+           value={prefs.region || ANY}
+           onValueChange={(value) =>
+             setPrefs({ region: value === ANY ? '' : value })
+           }
+           options={[
+-            { value: ANY, label: t`Best picture, from anywhere` },
++            { value: ANY, label: t`No country` },
+             ...[...new Set([...COUNTRIES, ...countries])].map((value) => ({
+               value,
+               label: value,
+diff --git a/packages/web/src/features/sports/league-logo.tsx b/packages/web/src/features/sports/league-logo.tsx
+index d725ccf23..e852c6164 100644
+--- a/packages/web/src/features/sports/league-logo.tsx
++++ b/packages/web/src/features/sports/league-logo.tsx
+@@ -14,9 +14,15 @@ export function LeagueLogo({
+   fallback?: string;
+   className?: string;
+ }) {
+-  const [failed, setFailed] = React.useState<string>();
++  const [failed, setFailed] = React.useState<string[]>([]);
+   const look = league?.look;
+-  const src = [look?.url, fallback].find((url) => url && url !== failed);
++  // The scoreboard's is drawn for dark pages, so a white disc takes its other one.
++  const light = look?.disc
++    ? fallback?.replace('/500-dark/', '/500/')
++    : undefined;
++  const src = [look?.url, light, fallback].find(
++    (url) => url && !failed.includes(url)
++  );
+   return (
+     <span
+       aria-hidden
+@@ -38,7 +44,7 @@ export function LeagueLogo({
+           src={src}
+           alt=""
+           loading="lazy"
+-          onError={() => setFailed(src)}
++          onError={() => setFailed((was) => [...was, src])}
+           className={cn(
+             'size-[80%] object-contain',
+             look?.white && src === look.url && 'brightness-0 invert'
+diff --git a/packages/web/src/features/sports/prefs.ts b/packages/web/src/features/sports/prefs.ts
+index 994417ead..b06d3b349 100644
+--- a/packages/web/src/features/sports/prefs.ts
++++ b/packages/web/src/features/sports/prefs.ts
+@@ -1,5 +1,6 @@
+ import React from 'react';
+ import { useSession } from '@/lib/jellyfin/session';
++import { viewerRegion } from './region';
+ import { storedMap } from '@/lib/storage';
+ import { createLive, useLive } from '@/lib/live-value';
+ 
+@@ -18,7 +19,7 @@ export interface SportsPrefs {
+   autoplay: boolean;
+   /** Leaves out games no channel has, but for followed teams'. */
+   onlyOnMine: boolean;
+-  /** Channels whose names begin with this go first, as UK. */
++  /** Of channels with the same picture, those whose names begin with this go first, as UK. */
+   region: string;
+   /** How far ahead home's row looks, in hours; 0 for no row. */
+   homeHours: number;
+@@ -47,6 +48,8 @@ const version = createLive(0);
+ 
+ export const sportsPrefsOf = (userId: string): SportsPrefs => ({
+   ...DEFAULTS,
++  // By the viewer's clock until they pick one.
++  region: viewerRegion().replace('OTHER', ''),
+   ...stored.get(userId),
+ });
+ 
+diff --git a/packages/web/src/features/sports/region.ts b/packages/web/src/features/sports/region.ts
+new file mode 100644
+index 000000000..f531e6257
+--- /dev/null
++++ b/packages/web/src/features/sports/region.ts
+@@ -0,0 +1,21 @@
++/** Where the viewer is, as the leagues say where they are watched, by their clock. */
++export function viewerRegion(): string {
++  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
++  if (/^Europe\/(London|Belfast|Jersey|Guernsey|Isle_of_Man)$/.test(zone))
++    return 'UK';
++  if (zone === 'Europe/Dublin') return 'IE';
++  if (/^Australia\//.test(zone)) return 'AU';
++  if (
++    /^(Canada\/|America\/(Toronto|Vancouver|Edmonton|Winnipeg|Halifax|Regina|St_Johns|Montreal|Moncton)$)/.test(
++      zone
++    )
++  )
++    return 'CA';
++  if (
++    /^(US\/|Pacific\/Honolulu$|America\/(New_York|Chicago|Denver|Phoenix|Los_Angeles|Anchorage|Detroit|Boise|Indiana\/|Kentucky\/|North_Dakota\/))/.test(
++      zone
++    )
++  )
++    return 'US';
++  return 'OTHER';
++}
+diff --git a/packages/web/src/features/sports/sports.ts b/packages/web/src/features/sports/sports.ts
+index 8486631cf..fd40e7c21 100644
+--- a/packages/web/src/features/sports/sports.ts
++++ b/packages/web/src/features/sports/sports.ts
+@@ -14,6 +14,7 @@ import type {
+ } from '@aiostreams/core';
+ import { holdBack, type Held } from './hold-back';
+ import { useSportsPrefs } from './prefs';
++import { viewerRegion } from './region';
+ import { askSports } from './relay';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { useKey, useLiveTvView } from '@/lib/jellyfin/queries';
+@@ -163,27 +164,7 @@ export function leaguesOfTeam(
+     .map((league) => league.id);
+ }
+ 
+-/** Where the viewer is, as the leagues say where they are watched, by their clock. */
+-export function viewerRegion(): string {
+-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+-  if (/^Europe\/(London|Belfast|Jersey|Guernsey|Isle_of_Man)$/.test(zone))
+-    return 'UK';
+-  if (zone === 'Europe/Dublin') return 'IE';
+-  if (/^Australia\//.test(zone)) return 'AU';
+-  if (
+-    /^(Canada\/|America\/(Toronto|Vancouver|Edmonton|Winnipeg|Halifax|Regina|St_Johns|Montreal|Moncton)$)/.test(
+-      zone
+-    )
+-  )
+-    return 'CA';
+-  if (
+-    /^(US\/|Pacific\/Honolulu$|America\/(New_York|Chicago|Denver|Phoenix|Los_Angeles|Anchorage|Detroit|Boise|Indiana\/|Kentucky\/|North_Dakota\/))/.test(
+-      zone
+-    )
+-  )
+-    return 'US';
+-  return 'OTHER';
+-}
++export { viewerRegion };
+ 
+ const SCORES_MS = 30_000;
+ /** Games whose page was opened, which shows at once the first time. */
+@@ -335,7 +316,15 @@ export function useGameChannels(
+   const own = [...followed].sort().join();
+   const names = [...leagues].sort().join();
+   return useQuery({
+-    queryKey: [...useKey(), 'sports-channels', names, own, from, to],
++    queryKey: [
++      ...useKey(),
++      'sports-channels',
++      names,
++      own,
++      prefs.region,
++      from,
++      to,
++    ],
+     queryFn: ({ signal }) =>
+       askSports<{ matches: Record<string, GameChannel[]>; searched: number }>(
+         client,
+@@ -343,6 +332,7 @@ export function useGameChannels(
+         {
+           Leagues: names,
+           Names: own || undefined,
++          Region: prefs.region || undefined,
+           From: new Date(from).toISOString(),
+           To: new Date(to).toISOString(),
+         },
+@@ -350,11 +340,6 @@ export function useGameChannels(
+       ),
+     enabled: !!names || !!own,
+     staleTime: 5 * 60_000,
+-    select: React.useCallback(
+-      (found: { matches: Record<string, GameChannel[]>; searched: number }) =>
+-        inRegion(found, prefs.region),
+-      [prefs.region]
+-    ),
+   });
+ }
+ 
+@@ -362,25 +347,6 @@ export function useGameChannels(
+ export const countryOf = (channel: BaseItemDto) =>
+   /^\s*[[(|]?([A-Z]{2,3})[\])|]?\s*[:|-]/.exec(channel.Name ?? '')?.[1];
+ 
+-/** The user's region's channels first, each part in its order. */
+-function inRegion<T extends { matches: Record<string, GameChannel[]> }>(
+-  found: T,
+-  region: string
+-): T {
+-  if (!region) return found;
+-  const place = (c: GameChannel) =>
+-    c.picked ? 0 : countryOf(c.channel) === region ? 1 : 2;
+-  return {
+-    ...found,
+-    matches: Object.fromEntries(
+-      Object.entries(found.matches).map(([id, list]) => [
+-        id,
+-        [...list].sort((a, b) => place(a) - place(b)),
+-      ])
+-    ),
+-  };
+-}
+-
+ /** How a game's page is asked for. */
+ export function useGameDetailsOptions() {
+   const { client } = useSession();
+@@ -459,6 +425,7 @@ export function useGameLookup() {
+     ): Promise<{ game: SportsGame; channels: GameChannel[] } | undefined> => {
+       const query = {
+         Leagues: wanted.league,
++        Region: region || undefined,
+         From: new Date(start - 2 * 3_600_000).toISOString(),
+         To: new Date(start + 22 * 3_600_000).toISOString(),
+       };
+@@ -478,7 +445,7 @@ export function useGameLookup() {
+       return (
+         game && {
+           game,
+-          channels: inRegion(found, region).matches[wanted.id] ?? [],
++          channels: found.matches[wanted.id] ?? [],
+         }
+       );
+     },
+diff --git a/packages/web/src/lib/playback/video.ts b/packages/web/src/lib/playback/video.ts
+index 557186576..dc68f0c50 100644
+--- a/packages/web/src/lib/playback/video.ts
++++ b/packages/web/src/lib/playback/video.ts
+@@ -44,14 +44,17 @@ import {
+ /** A cue would show `{\an8}`-style tags as text. */
+ const cueText = (text: string) => text.replace(/\{\\[^}]*\}/g, '');
+ 
+-/** HLS through a script, for a browser with no player for it, until the next file. */
++/**
++ * HLS through a script, for a browser with no player for it, until the next file.
++ * The whole script, as its light one refuses HEVC, which most FHD and 4K channels are.
++ */
+ async function openHls(
+   el: HTMLVideoElement,
+   file: EngineFile,
+   current: () => boolean,
+   failed: (error: string) => void
+ ): Promise<{ destroy(): void } | null> {
+-  const { default: Hls } = await import('hls.js/light');
++  const { default: Hls } = await import('hls.js');
+   if (!current()) return null;
+   if (!Hls.isSupported()) {
+     failed(browserCannot());
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 From b95f5653130ef3ff0b3d585c9581b14c7f91bd05 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 23:06:10 +0000
-Subject: [PATCH 13/14] fix: filter guide games by sport, and let no browser
+Subject: [PATCH 13/15] fix: filter guide games by sport, and let no browser
  call a channel's copy down
 
 ---

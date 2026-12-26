@@ -1,7 +1,7 @@
 From 44654b47ffc5a3918432ef7cf7479aa12dac0e9e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 19:39:49 +0000
-Subject: [PATCH 08/14] feat: show leagues' and clubs' badges, and My sports as
+Subject: [PATCH 08/15] feat: show leagues' and clubs' badges, and My sports as
  a week of each
 
 ---

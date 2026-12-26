@@ -1,7 +1,7 @@
 From e9bcda03632c860529c1b23ed2981c84d47ad8e7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 21:34:24 +0000
-Subject: [PATCH 11/14] fix: ask the sports feed by the day, show plain http
+Subject: [PATCH 11/15] fix: ask the sports feed by the day, show plain http
  logos, and prefer 5.1 sound at the same resolution
 
 ---
