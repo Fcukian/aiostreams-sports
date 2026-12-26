@@ -1,7 +1,7 @@
 From e1f293fa05b81b9c0a3e8f0eec83427065e3b482 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 16:58:14 +0000
-Subject: [PATCH 01/10] feat: add a Sports hub that finds games on the user's
+Subject: [PATCH 01/11] feat: add a Sports hub that finds games on the user's
  own channels
 
 ---

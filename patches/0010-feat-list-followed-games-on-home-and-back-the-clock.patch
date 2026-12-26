@@ -1,7 +1,7 @@
 From 9d4d2938f5b84b6c0eaa65d1011f68806c7ff288 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 20:06:28 +0000
-Subject: [PATCH 10/10] feat: list followed games on home, and back the clock
+Subject: [PATCH 10/11] feat: list followed games on home, and back the clock
 
 ---
  packages/web/src/app/home/page.tsx            |   2 +

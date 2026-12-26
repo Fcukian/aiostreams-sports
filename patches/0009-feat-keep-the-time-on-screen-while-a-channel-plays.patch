@@ -1,7 +1,7 @@
 From fcac534861270c0770643f289ee41429f9834d19 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 19:52:16 +0000
-Subject: [PATCH 09/10] feat: keep the time on screen while a channel plays
+Subject: [PATCH 09/11] feat: keep the time on screen while a channel plays
 
 ---
  packages/web/src/app/settings/player.tsx      | 13 +++++
