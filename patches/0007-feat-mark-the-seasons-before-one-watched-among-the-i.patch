@@ -1,4 +1,4 @@
-From 1a2d961c0944a0662f54f9fce1cf629d7bc14150 Mon Sep 17 00:00:00 2001
+From d40cc89600b4b46c6b301b40589b40fad410f0f4 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 7/8] feat: mark the seasons before one watched, among the item

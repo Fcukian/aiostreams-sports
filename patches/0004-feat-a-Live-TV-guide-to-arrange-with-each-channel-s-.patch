@@ -1,4 +1,4 @@
-From fb855b1645606120215c7d3600f9e2b4e256caef Mon Sep 17 00:00:00 2001
+From bdb9f2dc19daf72be0fdee8319385e45581c6dc1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
@@ -6,38 +6,42 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
 
 ---
  .../core/src/jellyfin/channel-names.test.ts   |  93 +++
- packages/core/src/jellyfin/channel-names.ts   | 111 +++
- .../core/src/jellyfin/live-layout.test.ts     | 114 +++
- packages/core/src/jellyfin/live-layout.ts     | 424 +++++++++++
- packages/core/src/jellyfin/stations.test.ts   | 220 ++++++
- packages/core/src/jellyfin/stations.ts        | 661 ++++++++++++++++++
+ packages/core/src/jellyfin/channel-names.ts   | 111 ++++
+ .../core/src/jellyfin/live-layout.test.ts     | 114 ++++
+ packages/core/src/jellyfin/live-layout.ts     | 424 ++++++++++++
+ packages/core/src/jellyfin/live-probe.test.ts |  95 +++
+ packages/core/src/jellyfin/live-probe.ts      | 210 ++++++
+ packages/core/src/jellyfin/stations.test.ts   | 220 +++++++
+ packages/core/src/jellyfin/stations.ts        | 601 ++++++++++++++++++
  packages/core/src/jellyfin/user-doc.test.ts   |  44 ++
  packages/core/src/jellyfin/user-doc.ts        |  66 ++
- packages/server/src/routes/jellyfin/items.ts  |  76 +-
- packages/server/src/routes/jellyfin/livetv.ts | 261 ++++++-
+ packages/server/src/routes/jellyfin/items.ts  |  76 ++-
+ packages/server/src/routes/jellyfin/livetv.ts | 261 +++++++-
  .../server/src/routes/jellyfin/resolve.ts     |  70 +-
- .../_components/arrange-list.tsx              | 330 +++++++++
- .../web/src/app/arrange-channels/page.tsx     | 540 ++++++++++++++
- .../live-tv/_components/channel-details.tsx   |  77 +-
+ .../_components/arrange-list.tsx              | 385 +++++++++++
+ .../web/src/app/arrange-channels/page.tsx     | 553 ++++++++++++++++
+ .../live-tv/_components/channel-details.tsx   |  77 ++-
  .../web/src/app/live-tv/_components/guide.tsx | 117 +++-
  packages/web/src/app/live-tv/page.tsx         |  86 ++-
  .../web/src/features/live-tv/channel-list.tsx |  47 +-
  .../web/src/features/live-tv/channel-logo.tsx |  22 +
  .../src/features/live-tv/channel-marks.tsx    | 104 +++
- packages/web/src/features/live-tv/copies.tsx  | 193 +++++
- .../src/features/live-tv/find-and-stream.tsx  | 229 ++++++
+ packages/web/src/features/live-tv/copies.tsx  | 203 ++++++
+ .../src/features/live-tv/find-and-stream.tsx  | 229 +++++++
  .../src/features/live-tv/find-title.test.ts   | 137 ++++
- .../web/src/features/live-tv/find-title.ts    | 188 +++++
- .../web/src/features/live-tv/group-panel.tsx  | 143 ++++
- .../src/features/live-tv/layout-dialogs.tsx   | 271 +++++++
- packages/web/src/features/live-tv/layout.ts   |  90 +++
+ .../web/src/features/live-tv/find-title.ts    | 188 ++++++
+ .../web/src/features/live-tv/group-panel.tsx  | 143 +++++
+ .../src/features/live-tv/layout-dialogs.tsx   | 271 ++++++++
+ packages/web/src/features/live-tv/layout.ts   |  92 +++
  packages/web/src/features/live-tv/live-tv.ts  | 159 ++++-
  packages/web/src/lib/playback/live-copies.ts  |  86 +++
- 28 files changed, 4793 insertions(+), 166 deletions(-)
+ 30 files changed, 5118 insertions(+), 166 deletions(-)
  create mode 100644 packages/core/src/jellyfin/channel-names.test.ts
  create mode 100644 packages/core/src/jellyfin/channel-names.ts
  create mode 100644 packages/core/src/jellyfin/live-layout.test.ts
  create mode 100644 packages/core/src/jellyfin/live-layout.ts
+ create mode 100644 packages/core/src/jellyfin/live-probe.test.ts
+ create mode 100644 packages/core/src/jellyfin/live-probe.ts
  create mode 100644 packages/core/src/jellyfin/stations.test.ts
  create mode 100644 packages/core/src/jellyfin/stations.ts
  create mode 100644 packages/core/src/jellyfin/user-doc.test.ts
@@ -821,6 +825,323 @@ index 000000000..862b28310
 +    });
 +    return { ...next, rev: randomUUID() };
 +  });
+diff --git a/packages/core/src/jellyfin/live-probe.test.ts b/packages/core/src/jellyfin/live-probe.test.ts
+new file mode 100644
+index 000000000..2964799a6
+--- /dev/null
++++ b/packages/core/src/jellyfin/live-probe.test.ts
+@@ -0,0 +1,95 @@
++import { execFileSync } from 'node:child_process';
++import { createServer, type Server } from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
++import { NoPicture, probeLive, readPlaylist } from './live-probe.js';
++
++vi.mock('../utils/index.js', () => ({
++  appConfig: { mediaInfo: { ffprobePath: 'ffprobe' } },
++  makeRequest: (url: string, init: RequestInit) => fetch(url, init),
++}));
++
++const BASE = 'https://tv.example/live/a/index.m3u8?token=1';
++
++describe('reading a playlist', () => {
++  it('takes the largest variant', () => {
++    const text = `#EXTM3U
++#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="avc1.4d,mp4a.40"
++low.m3u8
++#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=8000000,RESOLUTION=1920x1080
++/hd/high.m3u8`;
++    expect(readPlaylist(text, BASE)).toEqual({
++      variant: 'https://tv.example/hd/high.m3u8',
++    });
++  });
++  it('takes the latest segment, and what it starts from', () => {
++    const text = `#EXTM3U
++#EXT-X-MAP:URI="init.mp4"
++#EXTINF:6,
++1.m4s
++#EXTINF:6,
++2.m4s
++`;
++    expect(readPlaylist(text, BASE)).toEqual({
++      parts: [
++        'https://tv.example/live/a/init.mp4',
++        'https://tv.example/live/a/2.m4s',
++      ],
++      locked: false,
++    });
++    expect(readPlaylist('#EXTM3U\n#EXT-X-VERSION:3', BASE)).toBeUndefined();
++  });
++});
++
++const tool = (name: string) => {
++  try {
++    execFileSync(name, ['-version']);
++    return true;
++  } catch {
++    return false;
++  }
++};
++
++describe.runIf(tool('ffmpeg') && tool('ffprobe'))('reading a channel', () => {
++  let server: Server;
++  let at = '';
++  const agents: (string | undefined)[] = [];
++  beforeAll(async () => {
++    const ts = execFileSync(
++      'ffmpeg',
++      '-v error -f lavfi -i testsrc=s=1920x1080:r=50 -f lavfi -i sine -t 2 -c:v mpeg2video -g 25 -c:a mp2 -f mpegts -'.split(
++        ' '
++      ),
++      { maxBuffer: 50_000_000 }
++    );
++    server = createServer((req, res) => {
++      agents.push(req.headers['user-agent']);
++      if (req.url === '/moved')
++        res.writeHead(302, { location: '/x/a.m3u8' }).end();
++      else if (req.url === '/x/a.m3u8') res.end('#EXTM3U\n#EXTINF:2,\nb.ts\n');
++      else if (req.url === '/x/b.ts') res.end(ts);
++      // As it airs: what there is, and then no more for now.
++      else if (req.url === '/live.ts') res.write(ts);
++      else res.writeHead(403).end();
++    });
++    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
++    at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
++  });
++  afterAll(() => {
++    server.closeAllConnections();
++    server.close();
++  });
++  const seen = { height: 1080, fps: 50, surround: false };
++  it('through a playlist it was sent on to', async () => {
++    expect(await probeLive(`${at}/moved`)).toEqual(seen);
++    expect(new Set(agents)).toEqual(new Set(['libmpv']));
++  });
++  it('from a stream that never ends', async () => {
++    expect(await probeLive(`${at}/live.ts`)).toEqual(seen);
++  }, 20_000);
++  it('says what the provider answered', async () => {
++    const error = await probeLive(`${at}/no`).catch((e: unknown) => e);
++    expect(error).toBeInstanceOf(NoPicture);
++    expect(error).toMatchObject({ message: 'it answered 403', refused: true });
++  });
++});
+diff --git a/packages/core/src/jellyfin/live-probe.ts b/packages/core/src/jellyfin/live-probe.ts
+new file mode 100644
+index 000000000..0eb244808
+--- /dev/null
++++ b/packages/core/src/jellyfin/live-probe.ts
+@@ -0,0 +1,210 @@
++import { execFile } from 'node:child_process';
++import { Readable } from 'node:stream';
++import { withLoopbackUrl } from '../media-info/loopback.js';
++import { appConfig, makeRequest } from '../utils/index.js';
++import type { Seen } from './stations.js';
++
++/*
++ * What a live channel's picture is, from its first moments. They are fetched
++ * here and handed to ffprobe, as the server's own opens neither https nor HLS.
++ */
++
++/** As the apps' own player calls itself, as some providers let only players in. */
++const PLAYER = 'libmpv';
++const READ_MS = 12_000;
++const PROBE_MS = 10_000;
++/** Enough for a picture's size at the bitrates channels are sent at. */
++const START_BYTES = 4_000_000;
++const PLAYLIST_BYTES = 1_000_000;
++
++/** Why there was no picture, in words for whoever asked. */
++export class NoPicture extends Error {
++  /** The provider turned it down, as one with no connection to spare does. */
++  constructor(
++    message: string,
++    readonly refused = false
++  ) {
++    super(message);
++  }
++}
++
++interface Start {
++  url: string;
++  bytes: Buffer;
++}
++
++async function startOf(
++  url: string,
++  headers: Record<string, string>,
++  most: number
++): Promise<Start> {
++  if (!/^https?:\/\//i.test(url)) throw new NoPicture('no web address');
++  const stop = new AbortController();
++  const timer = setTimeout(() => stop.abort(), READ_MS);
++  const chunks: Uint8Array[] = [];
++  let size = 0;
++  try {
++    const res = await makeRequest(url, {
++      timeout: READ_MS,
++      signal: stop.signal,
++      headers: { 'user-agent': PLAYER, ...headers },
++      // Every channel is on the one server, which isn't a loop.
++      ignoreRecursion: true,
++    });
++    if (!res.ok) {
++      await res.body?.cancel();
++      throw new NoPicture(`it answered ${res.status}`, true);
++    }
++    try {
++      for await (const chunk of res.body ?? []) {
++        chunks.push(chunk);
++        size += chunk.length;
++        if (size >= most) break;
++      }
++    } catch (error) {
++      // Sent as it airs, so what came in time is all there is.
++      if (!size) throw error;
++    }
++    return { url: res.url || url, bytes: Buffer.concat(chunks) };
++  } catch (error) {
++    if (error instanceof NoPicture) throw error;
++    throw new NoPicture(
++      stop.signal.aborted
++        ? 'it sent nothing in time'
++        : 'it could not be reached'
++    );
++  } finally {
++    clearTimeout(timer);
++    // Lets go of the provider's connection at once.
++    stop.abort();
++  }
++}
++
++const attribute = (line: string, name: string) =>
++  new RegExp(`[:,]${name}=(?:"([^"]*)"|([^,]*))`).exec(line);
++
++/** A playlist's largest variant, or what its latest segment needs to be read. */
++export function readPlaylist(
++  text: string,
++  base: string
++): { variant: string } | { parts: string[]; locked: boolean } | undefined {
++  const lines = text.split(/\r?\n/).map((line) => line.trim());
++  const at = (path: string) => new URL(path, base).toString();
++  let best: { uri: string; bandwidth: number } | undefined;
++  let init: string | undefined;
++  let last: string | undefined;
++  let locked = false;
++  lines.forEach((line, i) => {
++    if (line.startsWith('#EXT-X-STREAM-INF')) {
++      const uri = lines.slice(i + 1).find((l) => l && !l.startsWith('#'));
++      const bandwidth = Number(attribute(line, 'BANDWIDTH')?.[2] ?? 0);
++      if (uri && bandwidth >= (best?.bandwidth ?? 0)) best = { uri, bandwidth };
++    } else if (line.startsWith('#EXT-X-KEY'))
++      locked = attribute(line, 'METHOD')?.[2] !== 'NONE';
++    else if (line.startsWith('#EXT-X-MAP'))
++      init = attribute(line, 'URI')?.[1] ?? init;
++    else if (line && !line.startsWith('#')) last = line;
++  });
++  if (best) return { variant: at(best.uri) };
++  if (!last) return undefined;
++  return { parts: [...(init ? [init] : []), last].map(at), locked };
++}
++
++/** The first moments of a stream, by way of its playlists where it has them. */
++async function moments(
++  url: string,
++  headers: Record<string, string>
++): Promise<Buffer> {
++  let from = await startOf(url, headers, START_BYTES);
++  // A playlist of playlists, then one of segments.
++  for (let deep = 0; deep < 3; deep++) {
++    const text = from.bytes.subarray(0, PLAYLIST_BYTES).toString('utf8');
++    if (!text.trimStart().startsWith('#EXTM3U')) return from.bytes;
++    const list = readPlaylist(text, from.url);
++    if (!list) throw new NoPicture('it sent an empty playlist');
++    if ('variant' in list) {
++      from = await startOf(list.variant, headers, PLAYLIST_BYTES);
++      continue;
++    }
++    if (list.locked) throw new NoPicture('its picture is encrypted');
++    const parts: Buffer[] = [];
++    for (const part of list.parts)
++      parts.push((await startOf(part, headers, START_BYTES)).bytes);
++    return Buffer.concat(parts);
++  }
++  throw new NoPicture('it sent no picture');
++}
++
++interface Stream {
++  codec_type?: string;
++  channels?: number;
++  height?: number;
++  avg_frame_rate?: string;
++  r_frame_rate?: string;
++}
++
++const probe = (url: string) =>
++  new Promise<Stream[]>((resolve, reject) => {
++    execFile(
++      appConfig.mediaInfo.ffprobePath,
++      [
++        '-v',
++        'error',
++        '-protocol_whitelist',
++        'http,tcp',
++        '-analyzeduration',
++        '10000000',
++        '-probesize',
++        String(START_BYTES),
++        '-show_entries',
++        'stream=codec_type,channels,height,avg_frame_rate,r_frame_rate',
++        '-of',
++        'json',
++        url,
++      ],
++      { timeout: PROBE_MS, maxBuffer: 1_000_000 },
++      (error, stdout) => {
++        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT')
++          return reject(new NoPicture('the server has no ffprobe'));
++        try {
++          resolve((JSON.parse(stdout) as { streams?: Stream[] }).streams ?? []);
++        } catch {
++          resolve([]);
++        }
++      }
++    );
++  });
++
++const rate = (text?: string) => {
++  const [n, d] = (text ?? '').split('/').map(Number);
++  const fps = d ? n / d : 0;
++  return fps > 0 && fps <= 120 ? Math.round(fps) : 0;
++};
++
++/** The picture of a live stream; throws `NoPicture` where it shows none. */
++export async function probeLive(
++  url: string,
++  headers: Record<string, string> = {}
++): Promise<Seen> {
++  const bytes = await moments(url, headers);
++  const streams = await withLoopbackUrl(
++    {
++      size: bytes.length,
++      open: async (start, end) => Readable.from([bytes.subarray(start, end)]),
++    },
++    probe
++  );
++  const video = streams.find((s) => s.codec_type === 'video');
++  if (!video?.height) throw new NoPicture('it sent no picture');
++  // Sound not worked out in the first moments says nothing about it.
++  const channels = Math.max(
++    0,
++    ...streams.map((s) => (s.codec_type === 'audio' ? (s.channels ?? 0) : 0))
++  );
++  const fps = rate(video.avg_frame_rate) || rate(video.r_frame_rate);
++  return {
++    height: video.height,
++    ...(fps && { fps }),
++    ...(channels && { surround: channels > 5 }),
++  };
++}
 diff --git a/packages/core/src/jellyfin/stations.test.ts b/packages/core/src/jellyfin/stations.test.ts
 new file mode 100644
 index 000000000..168df30eb
@@ -1049,17 +1370,16 @@ index 000000000..168df30eb
 +});
 diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
 new file mode 100644
-index 000000000..68cb14dff
+index 000000000..5636d0ff6
 --- /dev/null
 +++ b/packages/core/src/jellyfin/stations.ts
-@@ -0,0 +1,661 @@
-+import { execFile } from 'node:child_process';
+@@ -0,0 +1,601 @@
 +import { randomUUID } from 'node:crypto';
 +import { z } from 'zod';
 +import type { MetaPreview } from '../db/schemas.js';
 +import type { AIOStreams } from '../main/index.js';
 +import { Cache } from '../utils/cache.js';
-+import { appConfig, createLogger } from '../utils/index.js';
++import { createLogger } from '../utils/index.js';
 +import type { WatchScope } from '../watch-state/types.js';
 +import {
 +  qualityLabel,
@@ -1085,6 +1405,7 @@ index 000000000..68cb14dff
 +  type ListedChannel,
 +} from './livetv.js';
 +import type { ContentDescriptor, ProgramDescriptor } from './types.js';
++import { NoPicture, probeLive } from './live-probe.js';
 +import { userDoc, userKey } from './user-doc.js';
 +
 +/*
@@ -1515,7 +1836,6 @@ index 000000000..68cb14dff
 +
 +/* Checking what copies really are. */
 +
-+const PROBE_MS = 15_000;
 +const BETWEEN_MS = 1_500;
 +/** Someone watching keeps the provider's connection to themselves this long after the player last spoke. */
 +const WATCHING_MS = 45_000;
@@ -1532,8 +1852,8 @@ index 000000000..68cb14dff
 +  /** Waiting for someone to finish watching. */
 +  waiting: boolean;
 +  down: number;
-+  /** Stopped as the provider answered nothing. */
-+  refused?: boolean;
++  /** Stopped as nothing answered, and what the last of them did. */
++  refused?: string;
 +}
 +
 +interface Job extends QualityCheck {
@@ -1546,80 +1866,6 @@ index 000000000..68cb14dff
 +export function noteWatching(uuid: string, on = true): void {
 +  if (on) watching.set(uuid, Date.now());
 +  else watching.delete(uuid);
-+}
-+
-+const HTTP_ONLY = 'http,https,tcp,tls,crypto,hls';
-+
-+/** The picture of a live stream, from its first moments. */
-+function probeLive(
-+  url: string,
-+  headers: Record<string, string> = {}
-+): Promise<Seen> {
-+  if (!/^https?:\/\//i.test(url)) return Promise.resolve({ down: true });
-+  const lines = Object.entries(headers)
-+    .filter(([name, value]) => !/[\r\n]/.test(`${name}${value}`))
-+    .map(([name, value]) => `${name}: ${value}\r\n`)
-+    .join('');
-+  return new Promise((resolve) => {
-+    execFile(
-+      appConfig.mediaInfo.ffprobePath,
-+      [
-+        '-v',
-+        'error',
-+        '-protocol_whitelist',
-+        HTTP_ONLY,
-+        ...(lines ? ['-headers', lines] : []),
-+        '-analyzeduration',
-+        '4000000',
-+        '-probesize',
-+        '4000000',
-+        '-show_entries',
-+        'stream=codec_type,channels,height,avg_frame_rate,r_frame_rate',
-+        '-of',
-+        'json',
-+        url,
-+      ],
-+      { timeout: PROBE_MS, maxBuffer: 1_000_000 },
-+      (_error, stdout) => {
-+        try {
-+          const streams =
-+            (
-+              JSON.parse(stdout) as {
-+                streams?: {
-+                  codec_type?: string;
-+                  channels?: number;
-+                  height?: number;
-+                  avg_frame_rate?: string;
-+                  r_frame_rate?: string;
-+                }[];
-+              }
-+            ).streams ?? [];
-+          const stream = streams.find((s) => s.codec_type === 'video');
-+          if (!stream?.height) return resolve({ down: true });
-+          // Sound not worked out in the first moments says nothing about it.
-+          const channels = Math.max(
-+            0,
-+            ...streams.map((s) =>
-+              s.codec_type === 'audio' ? (s.channels ?? 0) : 0
-+            )
-+          );
-+          const rate = (text?: string) => {
-+            const [n, d] = (text ?? '').split('/').map(Number);
-+            const fps = d ? n / d : 0;
-+            return fps > 0 && fps <= 120 ? Math.round(fps) : 0;
-+          };
-+          const fps = rate(stream.avg_frame_rate) || rate(stream.r_frame_rate);
-+          resolve({
-+            height: stream.height,
-+            ...(fps && { fps }),
-+            ...(channels && { surround: channels > 5 }),
-+          });
-+        } catch {
-+          resolve({ down: true });
-+        }
-+      }
-+    );
-+  });
 +}
 +
 +export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
@@ -1680,14 +1926,29 @@ index 000000000..68cb14dff
 +      }
 +      job.waiting = false;
 +      if (job.stopped) break;
-+      const stream = await streamOf(copy.listed.meta).catch(() => undefined);
-+      const seen = stream
-+        ? await probeLive(stream.url, stream.headers)
-+        : { down: true };
-+      if (seen.down) {
++      let why = '';
++      const look = async () => {
++        try {
++          const stream = await streamOf(copy.listed.meta);
++          if (!stream) throw new NoPicture('it has no stream');
++          return await probeLive(stream.url, stream.headers);
++        } catch (err) {
++          why = err instanceof NoPicture ? err.message : 'something went wrong';
++          if (!(err instanceof NoPicture) || err.refused) {
++            // The connection just let go of can count for a while yet.
++            await sleep(PAUSE_MS);
++            return null;
++          }
++          return undefined;
++        }
++      };
++      let seen = await look();
++      if (seen === null && !job.stopped) seen = await look();
++      if (!seen) {
++        logger.info({ channel: copy.listed.meta.name, why }, 'live TV check');
 +        silent.push(copy.key);
 +        if (silent.length >= REFUSED) {
-+          job.refused = true;
++          job.refused = why;
 +          break;
 +        }
 +      } else {
@@ -2426,10 +2687,10 @@ index 29c8d7957..e3a07e929 100644
     * when it is given no choice. */
 diff --git a/packages/web/src/app/arrange-channels/_components/arrange-list.tsx b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
 new file mode 100644
-index 000000000..abeb985c9
+index 000000000..a27df6839
 --- /dev/null
 +++ b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,385 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -2441,6 +2702,9 @@ index 000000000..abeb985c9
 +const ROW = 52;
 +const OVERSCAN = 6;
 +const EDGE_ROWS = 2;
++/** How near the edge, and how often a step past it. */
++const EDGE = 20;
++const EDGE_MS = 80;
 +
 +export interface ArrangeRow {
 +  id: string;
@@ -2528,12 +2792,14 @@ index 000000000..abeb985c9
 +    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each row picked up
 +  }, [carry, rows]);
 +
-+  const drop = async () => {
-+    if (!moving || moving.dropped) return;
-+    const row = rows.find((r) => r.id === moving.id);
-+    if (!row || rows[moving.to] === row) return setMoving(null);
-+    setMoving({ ...moving, dropped: true });
-+    await onMove(row, moving.to);
++  /** By the pointer, which scrolls the list itself. */
++  const dragging = React.useRef(false);
++  const drop = async (id: string, to: number) => {
++    const row = rows.find((r) => r.id === id);
++    if (!row || rows[to] === row) return setMoving(null);
++    setActive(to);
++    setMoving({ id, to, dropped: true });
++    await onMove(row, to);
 +    setMoving(null);
 +  };
 +
@@ -2557,7 +2823,7 @@ index 000000000..abeb985c9
 +  }, []);
 +  React.useLayoutEffect(() => {
 +    const el = scroller.current;
-+    if (!el || !el.clientHeight) return;
++    if (!el || !el.clientHeight || dragging.current) return;
 +    const top = at * ROW;
 +    const margin = EDGE_ROWS * ROW;
 +    if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
@@ -2583,7 +2849,7 @@ index 000000000..abeb985c9
 +    else if (shown[next]) onActive?.(shown[next]);
 +  };
 +  const press = (row: ArrangeRow | undefined) => {
-+    if (held) void drop();
++    if (held) void drop(moving.id, row ? shown.indexOf(row) : moving.to);
 +    else if (row && canHide) onToggle(row);
 +  };
 +  const onKeyDown = (e: React.KeyboardEvent) => {
@@ -2630,6 +2896,59 @@ index 000000000..abeb985c9
 +    return Math.max(0, Math.min(shown.length - 1, Math.floor(y / ROW)));
 +  };
 +
++  const latest = React.useRef({ indexAt, drop });
++  latest.current = { indexAt, drop };
++  /** Follows the pointer wherever it goes until it lets go, as rows change under it. */
++  const drag = (id: string, index: number, pointerId: number) => {
++    let y = NaN;
++    let to = index;
++    dragging.current = true;
++    setActive(index);
++    setMoving({ id, to });
++    const follow = () => {
++      if (Number.isNaN(y)) return;
++      const next = latest.current.indexAt(y);
++      if (next === to) return;
++      to = next;
++      setMoving({ id, to });
++      setActive(to);
++    };
++    // Held at an edge, the list goes on past it.
++    const timer = setInterval(() => {
++      const el = scroller.current;
++      if (!el || Number.isNaN(y)) return;
++      const box = el.getBoundingClientRect();
++      const by = y < box.top + EDGE ? -1 : y > box.bottom - EDGE ? 1 : 0;
++      if (!by) return;
++      el.scrollTop += by * ROW;
++      follow();
++    }, EDGE_MS);
++    const onMoved = (e: PointerEvent) => {
++      if (e.pointerId !== pointerId) return;
++      y = e.clientY;
++      follow();
++    };
++    const end = (e: PointerEvent) => {
++      if (e.pointerId !== pointerId) return;
++      dragging.current = false;
++      clearInterval(timer);
++      window.removeEventListener('pointermove', onMoved);
++      window.removeEventListener('pointerup', end);
++      window.removeEventListener('pointercancel', end);
++      // Letting go off the handle is a click on the row, which would hide it.
++      const swallow = (click: MouseEvent) => click.stopPropagation();
++      window.addEventListener('click', swallow, { capture: true, once: true });
++      setTimeout(() => window.removeEventListener('click', swallow, true));
++      if (e.type === 'pointerup') void latest.current.drop(id, to);
++      else setMoving(null);
++    };
++    window.addEventListener('pointermove', onMoved);
++    window.addEventListener('pointerup', end);
++    window.addEventListener('pointercancel', end);
++  };
++  /** Where the mouse last was, as a list that scrolls under it moves it too. */
++  const mouse = React.useRef(NaN);
++
 +  return (
 +    <div
 +      ref={scroller}
@@ -2641,6 +2960,14 @@ index 000000000..abeb985c9
 +      aria-label={label}
 +      aria-activedescendant={shown[at] && `arrange-${shown[at].id}`}
 +      onKeyDown={onKeyDown}
++      onPointerMove={(e) => {
++        const { clientY, buttons, pointerType } = e;
++        const still = clientY === mouse.current;
++        mouse.current = clientY;
++        // Picked up from its options, it follows the mouse until a click.
++        if (held && !still && !buttons && pointerType === 'mouse')
++          go(indexAt(clientY));
++      }}
 +      onContextMenu={(e) => {
 +        e.preventDefault();
 +        if (held) return;
@@ -2676,7 +3003,7 @@ index 000000000..abeb985c9
 +                data-focus-frame={index === at || undefined}
 +                onClick={() => {
 +                  setActive(index);
-+                  onActive?.(row);
++                  if (!held) onActive?.(row);
 +                  press(row);
 +                }}
 +                className={cn(
@@ -2733,21 +3060,10 @@ index 000000000..abeb985c9
 +                    className="-me-2 flex h-full w-9 flex-none cursor-grab touch-none items-center justify-center"
 +                    onClick={(e) => e.stopPropagation()}
 +                    onPointerDown={(e) => {
-+                      if (moving) return;
++                      if (moving || e.button) return;
 +                      e.preventDefault();
-+                      e.currentTarget.setPointerCapture(e.pointerId);
-+                      setActive(index);
-+                      setMoving({ id: row.id, to: index });
++                      drag(row.id, index, e.pointerId);
 +                    }}
-+                    onPointerMove={(e) => {
-+                      if (!held || !carried) return;
-+                      const to = indexAt(e.clientY);
-+                      if (to === moving.to) return;
-+                      setMoving({ id: row.id, to });
-+                      setActive(to);
-+                    }}
-+                    onPointerUp={() => carried && void drop()}
-+                    onPointerCancel={() => setMoving(null)}
 +                  >
 +                    <BiMenu className="size-5" aria-hidden />
 +                  </span>
@@ -2762,10 +3078,10 @@ index 000000000..abeb985c9
 +}
 diff --git a/packages/web/src/app/arrange-channels/page.tsx b/packages/web/src/app/arrange-channels/page.tsx
 new file mode 100644
-index 000000000..127392233
+index 000000000..f88298a12
 --- /dev/null
 +++ b/packages/web/src/app/arrange-channels/page.tsx
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,553 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -3209,6 +3525,19 @@ index 000000000..127392233
 +              onPress={act(() => setCarryGroup(options.row.id))}
 +            >
 +              <Trans>Move</Trans>
++            </Option>
++            <Option
++              icon={<BiVerticalTop />}
++              onPress={act(
++                () =>
++                  void change({
++                    op: 'moveGroup',
++                    group: options.row.id,
++                    to: 0,
++                  })
++              )}
++            >
++              <Trans>Move to the top</Trans>
 +            </Option>
 +            <Option
 +              icon={<BiEditAlt />}
@@ -4139,10 +4468,10 @@ index 000000000..776c0b786
 +}
 diff --git a/packages/web/src/features/live-tv/copies.tsx b/packages/web/src/features/live-tv/copies.tsx
 new file mode 100644
-index 000000000..d0b0574a1
+index 000000000..88ac61d9d
 --- /dev/null
 +++ b/packages/web/src/features/live-tv/copies.tsx
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,203 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -4288,6 +4617,7 @@ index 000000000..d0b0574a1
 +}
 +
 +const POLL_MS = 3_000;
++const SHOWN_EACH = 10;
 +
 +/** Checks what a group's copies really are, on the server. */
 +export function useQualityCheck() {
@@ -4305,13 +4635,22 @@ index 000000000..d0b0574a1
 +    refetchInterval: (query) => (query.state.data?.running ? POLL_MS : false),
 +  });
 +  const check = status.data;
++  // The badges come as it goes, a few channels at a time.
++  const part = Math.floor((check?.done ?? 0) / SHOWN_EACH);
++  const { running } = check ?? {};
++  React.useEffect(() => {
++    if (running && part)
++      void queries.invalidateQueries({ queryKey: [...key, 'live-channels'] });
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each part
++  }, [part, running]);
 +  const was = React.useRef(false);
 +  React.useEffect(() => {
 +    if (was.current && !check?.running) {
 +      void queries.invalidateQueries({ queryKey: [...key, 'live-channels'] });
-+      if (check?.refused)
++      const why = check?.refused;
++      if (why)
 +        toast.error(
-+          t`Your provider stopped answering, so the check ended. Try again later.`
++          t`The check ended, as several channels in a row didn't open. The last one: ${why}.`
 +        );
 +      else if (check) toast.success(t`Channel quality checked`);
 +    }
@@ -5336,10 +5675,10 @@ index 000000000..6d89dbfe8
 +}
 diff --git a/packages/web/src/features/live-tv/layout.ts b/packages/web/src/features/live-tv/layout.ts
 new file mode 100644
-index 000000000..b1a941423
+index 000000000..6894c53bd
 --- /dev/null
 +++ b/packages/web/src/features/live-tv/layout.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +import { t } from '@lingui/core/macro';
 +import React from 'react';
 +import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5412,6 +5751,8 @@ index 000000000..b1a941423
 +          change
 +        );
 +        queries.setQueryData([...key, 'live-groups'], layout);
++        // The groups' order is theirs alone, so no list waits on it.
++        if (change.op === 'moveGroup') return true;
 +        void queries.invalidateQueries({
 +          queryKey: [...key, 'sports-channels'],
 +        });
