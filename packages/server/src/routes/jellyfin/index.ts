@@ -6,6 +6,7 @@ import {
   config as appConfig,
   constants,
   isEncrypted,
+  noteWatching,
 } from '@aiostreams/core';
 import {
   jellyfinApiRateLimiter,
@@ -20,6 +21,8 @@ import quickConnectRouter from './quickconnect.js';
 import segmentsRouter from './segments.js';
 import stubsRouter from './stubs.js';
 import liveTvRouter from './livetv.js';
+import sportsRouter from './sports.js';
+import youtubeRouter from './youtube.js';
 import syncPlayRouter from './syncplay.js';
 import remoteRouter from './remote.js';
 import libraryRouter from './library.js';
@@ -206,6 +209,16 @@ export function createJellyfinRouter(): Router {
   );
 
   router.use(jellyfinContext);
+  // Quality checks stay off the provider's connections while someone watches.
+  router.use((req, _res, next) => {
+    if (req.jf && req.method === 'POST') {
+      if (/^\/sessions\/playing(\/progress)?$/i.test(req.path))
+        noteWatching(req.jf.uuid);
+      else if (/^\/sessions\/playing\/stopped$/i.test(req.path))
+        noteWatching(req.jf.uuid, false);
+    }
+    next();
+  });
   router.use(webRouter);
   router.use(systemRouter);
   router.use(syncPlayRouter);
@@ -220,6 +233,8 @@ export function createJellyfinRouter(): Router {
   router.use(libraryRouter);
   router.use(segmentsRouter);
   router.use(liveTvRouter);
+  router.use(sportsRouter);
+  router.use(youtubeRouter);
   router.use(stubsRouter);
   router.use((req, res) => {
     res.status(404).json({

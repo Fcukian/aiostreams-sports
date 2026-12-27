@@ -29,8 +29,9 @@ import {
   knownCatalogKinds,
   latestSpellings,
   listResult,
-  listChannels,
-  searchChannels,
+  addonGroup,
+  listStations,
+  searchStations,
   liveCatalogs,
   listViews,
   requiresGenre,
@@ -61,7 +62,7 @@ import {
 import {
   attachUserData,
   boxSetChildren,
-  channelListItems,
+  stationItems,
   caughtUpOn,
   decodeForRequest,
   decodeItemForRequest,
@@ -534,12 +535,17 @@ async function handleItems(
   const pd = parent?.kind === 'descriptor' ? parent.descriptor : null;
 
   if (pd?.k === 'livetv') {
-    const { channels, total } = await listChannels(engine, ctx.scope(), {
-      startIndex,
-      limit,
-      genre,
-    });
-    send(req, res, await channelListItems(ctx, channels), total, startIndex);
+    const listed = await listStations(
+      await ctx.live(),
+      genre && addonGroup(genre)
+    );
+    send(
+      req,
+      res,
+      await stationItems(ctx, listed.slice(startIndex, startIndex + limit)),
+      listed.length,
+      startIndex
+    );
     return;
   }
 
@@ -828,13 +834,13 @@ async function handleItems(
         ? personResults(ctx, searchTerm, startIndex + limit)
         : [],
       types?.has('tvchannel')
-        ? searchChannels(engine, ctx.scope(), searchTerm, startIndex + limit)
+        ? searchStations(await ctx.live(), searchTerm, startIndex + limit)
         : [],
     ]);
     const items = [
       ...filterByType(await itemsFromPreviews(ctx, previews), types),
       ...people,
-      ...(await channelListItems(ctx, channels)),
+      ...(await stationItems(ctx, channels)),
     ];
     send(
       req,

@@ -30,6 +30,16 @@ export const jellyfinSchema = {
     requiresRestart: false,
     secret: false,
   },
+  sportsFeedUrl: {
+    schema: z.string(),
+    default: 'https://site.api.espn.com/apis/site/v2/sports',
+    label: 'Sports feed',
+    description:
+      "Where the app's Sports page reads fixtures and scores, in the format of ESPN's public scoreboards. Empty turns the page off.",
+    env: 'JELLYFIN_SPORTS_FEED_URL',
+    requiresRestart: false,
+    secret: false,
+  },
   imageDelivery: {
     schema: z.enum(['redirect', 'relay', 'never-relay']),
     default: 'redirect',

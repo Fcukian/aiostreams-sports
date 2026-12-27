@@ -35,6 +35,10 @@ export interface AppFacts {
   gamepadButtons?: boolean;
   /** The system's 12- or 24-hour clock, where the app can tell. */
   hours24?: boolean;
+  /** The tallest video the device's own decoders take, where the app can tell. */
+  maxVideoHeight?: number;
+  /** The app takes `youtube-ask`. */
+  youTube?: boolean;
   /** The device's name. */
   device: string;
   /** The app's own id for this device, where it keeps one. */

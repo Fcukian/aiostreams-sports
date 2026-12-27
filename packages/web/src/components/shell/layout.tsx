@@ -9,6 +9,9 @@ import {
 import {
   BiCalendar,
   BiTv,
+  BiFootball,
+  BiLogoYoutube,
+  BiMusic,
   BiGroup,
   BiDownload,
   BiCompass,
@@ -31,6 +34,8 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { tvLayout, useTouchScreen } from '@/lib/device';
 import { useSession } from '@/lib/jellyfin/session';
 import { useLiveTvShown } from '@/features/live-tv/live-tv';
+import { useSportsShown } from '@/features/sports/sports';
+import { useMusicShown, useYouTubeShown } from '@/features/youtube/account';
 import { useCanSwitch } from '@/lib/profiles';
 import { navigate, to } from '@/lib/paths';
 import { currentHost } from '@/lib/hosts';
@@ -41,6 +46,7 @@ import { usePendingStops } from '@/lib/playback/reporter';
 import {
   closePlayback,
   leftPlayback,
+  isMusic,
   playbackKey,
   playbackNow,
   usePlayback,
@@ -53,11 +59,16 @@ import { VersionPickerProvider } from '@/features/versions/version-picker';
 import { RemoteTarget } from '@/features/remote/remote-target';
 import { RemoteSheet } from '@/features/remote/remote-sheet';
 import { WatchNextSync } from './watch-next';
+import { FindTitleDialog } from '@/features/live-tv/find-and-stream';
+import { LayoutDialogs } from '@/features/live-tv/layout-dialogs';
+import { SportsHost } from '@/features/sports/sports-host';
 import { ReminderHost } from '@/features/live-tv/live-reminders';
 import { RandomPick } from '@/components/media/random-pick';
 import { ItemMenuHost } from '@/components/media/item-menu';
 import { PlayerPage } from '@/app/player/page';
 import { LinkPage } from '@/app/link/page';
+import { MusicBar } from '@/features/music/bar';
+import { MusicHost } from '@/features/music/player';
 import { GlideLayers } from './glide-layers';
 import { NewAppNotice, packagedTv } from './new-app-notice';
 import { UpdatePrompt } from './update-prompt';
@@ -202,6 +213,34 @@ export function WebLayout() {
         onClick: go(to.live()),
       }
     : null;
+  const sports: SidebarItem | null = useSportsShown()
+    ? {
+        id: 'sports',
+        name: t`Sports`,
+        iconType: BiFootball,
+        isCurrent: pathname.startsWith('/sports'),
+        onClick: go(to.sports()),
+      }
+    : null;
+  const youTube: SidebarItem | null = useYouTubeShown()
+    ? {
+        id: 'youtube',
+        // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
+        name: 'YouTube',
+        iconType: BiLogoYoutube,
+        isCurrent: pathname.startsWith('/youtube'),
+        onClick: go(to.youTube()),
+      }
+    : null;
+  const music: SidebarItem | null = useMusicShown()
+    ? {
+        id: 'music',
+        name: t`Music`,
+        iconType: BiMusic,
+        isCurrent: pathname.startsWith('/music'),
+        onClick: go(to.music()),
+      }
+    : null;
   const calendar: SidebarItem = {
     id: 'calendar',
     name: t`Calendar`,
@@ -253,6 +292,9 @@ export function WebLayout() {
       onClick: go(to.favourites()),
     },
     ...(live ? [live] : []),
+    ...(sports ? [sports] : []),
+    ...(youTube ? [youTube] : []),
+    ...(music ? [music] : []),
     calendar,
     activity,
     playlists,
@@ -405,6 +447,9 @@ export function WebLayout() {
                 <VersionPickerProvider>
                   <RemoteTarget />
                   <ReminderHost />
+                  <SportsHost />
+                  <LayoutDialogs />
+                  <FindTitleDialog />
                   <RandomPick />
                   <PlaylistsHost />
                   {currentHost().watchNext && <WatchNextSync />}
@@ -413,6 +458,7 @@ export function WebLayout() {
                       <PageStack className={page} covered={playing} />
                     </GlideLayers>
                   </ItemMenuHost>
+                  {!tvLayout() && !playing && <MusicBar />}
                 </VersionPickerProvider>
               </AppLayoutContent>
             </AppLayout>
@@ -422,6 +468,9 @@ export function WebLayout() {
               items={items}
               places={[
                 ...(live ? [live] : []),
+                ...(sports ? [sports] : []),
+                ...(youTube ? [youTube] : []),
+                ...(music ? [music] : []),
                 ...(downloads ? [downloads] : []),
                 activity,
                 calendar,
@@ -438,7 +487,9 @@ export function WebLayout() {
         </AppSidebarProvider>
       </div>
       {playing && <Outlet />}
+      <MusicHost />
       {playback &&
+        !isMusic(playback) &&
         ('link' in playback ? (
           <LinkPage
             key={playbackKey(playback)}

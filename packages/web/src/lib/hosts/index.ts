@@ -164,6 +164,18 @@ export type FetchPastCors = (
   init: { method?: string; headers: Record<string, string>; body?: string }
 ) => Promise<Response>;
 
+/** Asked of youtube.com by the app, as it answers no other site's pages. */
+export interface YouTubeQuestion {
+  path: string;
+  /** JSON to post; without it the path is read. */
+  body?: string;
+  token?: string;
+  /** Asked of YouTube Music's catalogue, which takes no sign-in. */
+  music?: boolean;
+  /** Answers with only the text from each place this is in. */
+  find?: string;
+}
+
 /**
  * The app the page runs in, from the bridge it injects. Anything left out
  * falls back to what a browser does.
@@ -223,6 +235,8 @@ export interface Host {
   };
   /** The system's 12- or 24-hour clock, where the app can tell. */
   clock24?: boolean;
+  /** The tallest video the device plays, where the app can tell. */
+  maxVideoHeight?: number;
   /** Controllers' buttons as the app reads them, so the page leaves the gamepad API alone. */
   gamepad?: {
     listen(press: (input: string, down: boolean) => void): () => void;
@@ -263,6 +277,9 @@ export interface Host {
   fetchFile?: FetchPastCors;
   /** A YouTube video's stream, which only plays from the address that asked. */
   resolveYouTube?(id: string): Promise<YouTubeStream | null>;
+  askYouTube?(
+    question: YouTubeQuestion
+  ): Promise<{ status: number; body: string }>;
   /** Torrents streamed by the app's own engine. */
   streams?: EngineStreams;
   /** Shows these above the on-screen keyboard's keys, for the field it types into. */
