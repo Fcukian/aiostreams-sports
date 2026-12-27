@@ -5,6 +5,13 @@ import { createPortal } from 'react-dom';
 import { toast } from '@/lib/toast';
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  hasOtherCopies,
+  nextLive,
+  noteLiveFailed,
+  reportCopy,
+  useCopyReport,
+} from '@/lib/playback/live-copies';
+import {
   BiArrowBack,
   BiChevronDown,
   BiChevronUp,
@@ -26,6 +33,7 @@ import {
 } from '@/lib/jellyfin/playback-info';
 import { useRefreshAll } from '@/lib/jellyfin/watch-state';
 import {
+  everySource,
   findVersion,
   lastVersionOf,
   lastVersions,
@@ -262,7 +270,11 @@ export function PlayerPage({
   );
   const [covered, setCovered] = React.useState(true);
   const sources = local ? [local.source!] : playableSources(info.data);
-  const source = named ? sources.find((s) => s.Id === named) : sources[0];
+  // One picked elsewhere, as from a phone, plays even when this device lists none so tall.
+  const source = named
+    ? (sources.find((s) => s.Id === named) ??
+      everySource(info.data).find((s) => s.Id === named))
+    : sources[0];
   const channel = item.data?.Type === 'TvChannel';
   const gone =
     !playing &&
@@ -340,7 +352,7 @@ export function PlayerPage({
       prefs: withRememberedPick(playback.prefs, picks.data, item.data),
       launched: player.kind === 'launched' ? player : undefined,
       local,
-      youTube: youTube.data ?? undefined,
+      youTube: youTube.data?.url,
       engine: opened ? { url: opened.url, stream: opened.stream } : undefined,
     });
   }
@@ -471,17 +483,35 @@ function useNextLiveVersion(
   source: SourceInfo,
   playlist?: string
 ) {
+  const { client } = useSession();
   const queryClient = useQueryClient();
   const infoOptions = usePlaybackInfoOptions();
-  return async (): Promise<boolean> => {
+  return async ({
+    unsupported,
+  }: {
+    unsupported: boolean;
+  }): Promise<boolean> => {
+    noteLiveFailed(item.Id!, source.Id!);
+    // What this player can't read may be fine on the TV, so it isn't down. A
+    // browser can't tell the two apart, so only an app's own player says.
+    if (source.aiostreams?.copy && !unsupported && currentHost().player)
+      reportCopy(client, item.Id!, source.Id!, { Failed: true });
     const info = await queryClient
       .fetchQuery(infoOptions(item.Id!))
       .catch(() => undefined);
-    const versions = playableSources(info);
-    const index = versions.findIndex((v) => v.Id === source.Id) + 1;
-    const next = versions[index];
+    const playing = titleOf(playbackNow());
+    if (
+      playing &&
+      // The guide starts a channel without naming a version.
+      (playing.itemId !== item.Id ||
+        (!!playing.sourceId && playing.sourceId !== source.Id))
+    )
+      return true;
+    const next = nextLive(item.Id!, playableSources(info), source.Id!);
     if (!next) return false;
-    appLog('info', `live: trying version ${index + 1} of ${versions.length}`);
+    appLog('info', `live: ${source.Id} gave up, trying ${next.Id}`);
+    const { Name: name } = next;
+    if (next.aiostreams?.copy && name) toast(t`Switched to ${name}`);
     playOn({ itemId: item.Id!, sourceId: next.Id!, startMs: 0, playlist });
     return true;
   };
@@ -554,8 +584,13 @@ function useReporting(
   const lasting = useFeature('versions') || !source.aiostreams;
 
   React.useEffect(() => {
-    if (started && lasting) lastVersions.set(item.Id!, lastVersionOf(source));
-  }, [started, lasting, item.Id, source]);
+    if (!started) return;
+    // A station goes back to its best copy next time.
+    if (item.Type === 'TvChannel' && source.aiostreams?.copy)
+      lastVersions.set(item.Id!, undefined);
+    else if (lasting) lastVersions.set(item.Id!, lastVersionOf(source));
+  }, [started, lasting, item.Id, item.Type, source]);
+  useCopyReport(started, item, source);
   React.useEffect(() => {
     if (started && item.Type === 'TvChannel')
       noteChannelPlayed(user.Id!, item.Id!);
@@ -1014,6 +1049,7 @@ function Player({
     },
     // A party plays one version for everyone.
     onLiveFailed: playlistItemId ? undefined : nextLiveVersion,
+    liveAlternatives: !playlistItemId && hasOtherCopies(item),
     onFailover: playlistItemId ? undefined : nextVersion,
     stream: engine?.stream,
     thumbnails: engine ? false : undefined,

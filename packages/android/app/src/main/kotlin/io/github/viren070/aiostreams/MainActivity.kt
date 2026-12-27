@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
             hours24 = DateFormat.is24HourFormat(this),
             torrents = true,
             usenet = true,
+            maxVideoHeight = maxVideoHeight(),
         )
         Engines.send = { json -> runOnUiThread { page.send(json) } }
         Engines.start(this)
@@ -336,6 +337,16 @@ class MainActivity : ComponentActivity() {
             "youtube-resolve" -> youtube.resolve(
                 message["request"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 message["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "youtube-ask" -> youtube.ask(
+                message["request"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                YouTube.Ask(
+                    path = message["path"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    body = message["body"]?.jsonPrimitive?.contentOrNull,
+                    token = message["token"]?.jsonPrimitive?.contentOrNull,
+                    find = message["find"]?.jsonPrimitive?.contentOrNull,
+                    music = message["music"]?.jsonPrimitive?.booleanOrNull == true,
+                ),
             )
             "keyboard-completions" -> page.showCompletions(
                 (message["items"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),

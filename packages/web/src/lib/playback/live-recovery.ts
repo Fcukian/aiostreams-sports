@@ -10,6 +10,12 @@ const OUTAGE_LIMIT_MS = 20_000;
 /** Playback this long without a hitch ends the outage. */
 const HEALTHY_MS = 15_000;
 const START_LIMIT_MS = 20_000;
+/** With another copy to move on to, waiting on a dead one costs more than leaving it. */
+const START_LIMIT_OTHERS_MS = 8_000;
+const PLAYED_TRIES_OTHERS = 2;
+/** Long enough for a provider to let go of the channel left before. */
+const RETRY_OTHERS_MS = 1_000;
+const REOPEN_LIMIT_OTHERS_MS = 4_000;
 /** Some players wait on a dead stream without ever failing. */
 const REOPEN_LIMIT_MS = 10_000;
 const STALL_LIMIT_MS = 10_000;
@@ -25,6 +31,8 @@ interface Actions {
   failed(error: string | null, retry?: () => void): Promise<void>;
   showNotice(shown: boolean): void;
   positionMs(): number;
+  /** Whether another copy can take over from this one. */
+  alternatives(): boolean;
 }
 
 export interface LiveRecovery {
@@ -58,10 +66,14 @@ export function useLiveRecovery(
     }
     const stuck = setTimeout(
       () => outage.dropped(started ? 'stalled' : 'never-started'),
-      started ? STALL_LIMIT_MS : START_LIMIT_MS
+      started
+        ? STALL_LIMIT_MS
+        : latest.current.alternatives()
+          ? START_LIMIT_OTHERS_MS
+          : START_LIMIT_MS
     );
     return () => clearTimeout(stuck);
-  }, [outage, live, started, waiting, paused, error]);
+  }, [outage, latest, live, started, waiting, paused, error]);
 
   return live ? outage : null;
 }
@@ -86,20 +98,32 @@ class Outage implements LiveRecovery {
     if (now - this.reopenedAt < STALE_EVENT_MS) return;
     this.stopTimers();
     if (!this.tries) this.since = now;
-    const tries = this.played ? DELAYS_MS.length : UNPLAYED_TRIES;
+    const tries = this.triesFor(why);
     if (this.tries >= tries || now - this.since > OUTAGE_LIMIT_MS) {
       appLog('warn', `live: ${why}; giving up after ${this.tries} reopens`);
       this.end();
       void this.actions.current.failed(null, () => this.reopen());
       return;
     }
-    const delay = DELAYS_MS[this.tries++];
+    const first = !this.played && this.actions.current.alternatives();
+    const delay = Math.max(
+      DELAYS_MS[this.tries++],
+      first ? RETRY_OTHERS_MS : 0
+    );
     appLog('info', `live: ${why}; reopen ${this.tries} in ${delay} ms`);
     this.notice ??= setTimeout(
       () => this.actions.current.showNotice(true),
       NOTICE_MS
     );
     this.timer = setTimeout(() => this.reopen(), delay);
+  }
+
+  private triesFor(why: string): number {
+    if (!this.actions.current.alternatives())
+      return this.played ? DELAYS_MS.length : UNPLAYED_TRIES;
+    if (this.played) return PLAYED_TRIES_OTHERS;
+    // One that was waited on already has had its chance.
+    return why === 'never-started' ? 0 : 1;
   }
 
   unsupported(error: string): void {
@@ -131,7 +155,9 @@ class Outage implements LiveRecovery {
     this.reopenedAt = Date.now();
     this.timer = setTimeout(
       () => this.dropped('reopen-timed-out'),
-      REOPEN_LIMIT_MS
+      this.actions.current.alternatives()
+        ? REOPEN_LIMIT_OTHERS_MS
+        : REOPEN_LIMIT_MS
     );
     this.actions.current.reopen();
     let last = this.actions.current.positionMs();

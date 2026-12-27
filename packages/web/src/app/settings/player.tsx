@@ -49,7 +49,9 @@ import {
   type CacheSize,
   type PlayerBack,
   type PlayerEngine,
+  type ResolutionLimit,
   type PipWindow,
+  type ClockSpot,
 } from '@/lib/settings';
 import { useSession } from '@/lib/jellyfin/session';
 import { mayConvert, qualityOptions } from '@/lib/playback/quality';
@@ -75,6 +77,37 @@ const builtIn = (player: string) =>
   !LAUNCHED_PLAYERS.some((p) => p.id === player) &&
   !linkPreset(player) &&
   player !== CUSTOM_LINK;
+
+/** Which versions of films and episodes this device lists. */
+function ResolutionLimitSelect() {
+  const [limit, setLimit] = useSetting(settings.playback.resolutionLimit);
+  const height = currentHost().maxVideoHeight;
+  const most = `${height}p`;
+  return (
+    <Select
+      label={t`Highest resolution`}
+      help={
+        limit !== 'auto'
+          ? t`Hides taller versions of films and episodes on this device, unless there is nothing else.`
+          : height === 2160
+            ? t`This device plays 4K, so every version is listed.`
+            : height
+              ? t`This device plays up to ${most}, so taller versions of films and episodes are hidden unless there is nothing else.`
+              : t`This device doesn't say what it can play, so every version is listed. Pick a limit to hide taller ones.`
+      }
+      options={[
+        { value: 'auto', label: t`Automatic` },
+        { value: 'any', label: t`No limit` },
+        // eslint-disable-next-line lingui/no-unlocalized-strings -- a resolution
+        { value: '1080', label: '1080p' },
+        // eslint-disable-next-line lingui/no-unlocalized-strings -- a resolution
+        { value: '720', label: '720p' },
+      ]}
+      value={limit}
+      onValueChange={(v) => setLimit(v as ResolutionLimit)}
+    />
+  );
+}
 
 export function PlayerSection() {
   const host = currentHost();
@@ -304,6 +337,7 @@ function PlayerCard() {
           onValueChange={(v) => setQuality(Number(v))}
         />
       )}
+      <ResolutionLimitSelect />
       {options.includes('cache-size') && own && (
         <Select
           label={t`Cache size`}
@@ -375,6 +409,7 @@ function ControlsCard() {
   const [holdRate, setHoldRate] = useSetting(settings.controls.holdRate);
   const [thumbnails, setThumbnails] = useSetting(settings.controls.thumbnails);
   const [clock, setClock] = useSetting(settings.controls.clock);
+  const [clockStays, setClockStays] = useSetting(settings.controls.clockStays);
   return (
     <SettingsCard name="controls" title={t`Controls`} holds="device">
       <Select
@@ -416,6 +451,17 @@ function ControlsCard() {
         help={t`Shows the time of day at the top of the player with the controls.`}
         value={clock}
         onValueChange={setClock}
+      />
+      <Select
+        label={t`Keep the time on screen`}
+        help={t`A small clock in the corner that stays when the controls hide.`}
+        options={[
+          { value: 'live', label: t`On live channels` },
+          { value: 'all', label: t`On everything` },
+          { value: 'off', label: t`Off` },
+        ]}
+        value={clockStays}
+        onValueChange={(v) => setClockStays(v as ClockSpot)}
       />
       <Switch
         side="right"
