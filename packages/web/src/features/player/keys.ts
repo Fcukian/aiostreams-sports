@@ -193,13 +193,16 @@ export function usePlayerKeys(keys: PlayerKeys): void {
       if (!k().visible() && k().zap?.step) return zapStep(-sign);
       focusControls();
     };
-    /** The skip button while it shows, else the control used last, else play. */
-    const focusControls = () => {
+    /** Play, where asked for it, else the skip button while it shows, else the control used last. */
+    const focusControls = (onPlay = false) => {
       const root = k().root.current;
       const last = lastControl.current;
       const target =
-        root?.querySelector<HTMLElement>('[data-ui=skip-segment] button') ??
-        (last && root?.contains(last) && shownControl(last) ? last : null) ??
+        (!onPlay &&
+          (root?.querySelector<HTMLElement>('[data-ui=skip-segment] button') ??
+            (last && root?.contains(last) && shownControl(last)
+              ? last
+              : null))) ||
         [
           ...(root?.querySelectorAll<HTMLElement>('[data-name=play]') ?? []),
         ].find(shownControl);
@@ -221,8 +224,10 @@ export function usePlayerKeys(keys: PlayerKeys): void {
     const actions: Partial<
       Record<ActionId, (input: string, repeat: boolean) => Outcome>
     > = {
-      'player.controls': () => {
+      'player.controls': (_, repeat) => {
         if (keyboardFocus()) return false;
+        // The press that opened the player, still held.
+        if (repeat) return 'quiet';
         if (k().endScrub(true)) return;
         const { skipSegment } = k();
         if (
@@ -235,6 +240,11 @@ export function usePlayerKeys(keys: PlayerKeys): void {
         // Play then takes the next press.
         if (k().visible() || (k().live && !player().state.paused))
           return focusControls();
+        // A remote's Select brings up what else there is to do, on play to go on with.
+        if (tvLayout()) {
+          k().togglePlay();
+          return focusControls(true);
+        }
         return quietly(() => k().togglePlay());
       },
       'player.playPause': () =>
