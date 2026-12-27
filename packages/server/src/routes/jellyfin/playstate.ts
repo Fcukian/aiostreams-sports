@@ -513,11 +513,14 @@ async function setPlayed(
   await reportPlayback(ctx, kind, ref, { row, item });
 }
 
-/** An episode and every aired one before it, specials aside, as one bulk mark. */
+/**
+ * An episode and every aired one before it, or the seasons before a season,
+ * specials aside, as one bulk mark. How many it marked.
+ */
 async function setPlayedUpTo(
   ctx: JellyfinRequestContext,
-  d: Extract<ContentDescriptor, { k: 'episode' }>
-) {
+  d: Extract<ContentDescriptor, { k: 'episode' | 'season' }>
+): Promise<number> {
   const provider = getWatchStateProvider();
   const r = await episodesForSeries(ctx, d);
   const now = Date.now();
@@ -527,7 +530,9 @@ async function setPlayedUpTo(
     if (!epd || epd.k !== 'episode') continue;
     if ((ep.UserData as { Played?: boolean } | undefined)?.Played) continue;
     const before =
-      epd.s === d.s ? epd.e <= d.e : d.s > 0 && epd.s > 0 && epd.s < d.s;
+      epd.s === d.s
+        ? d.k === 'episode' && epd.e <= d.e
+        : d.s > 0 && epd.s > 0 && epd.s < d.s;
     if (!before) continue;
     if (Date.parse(String(ep.PremiereDate ?? '')) > now) continue;
     const epRef = contentRefOf(epd);
@@ -545,6 +550,7 @@ async function setPlayedUpTo(
     marked,
     r?.seriesItem
   );
+  return marked.length;
 }
 
 router.post(
@@ -557,6 +563,18 @@ router.post(
     }
     await setPlayedUpTo(ctx, d);
     res.status(204).end();
+  })
+);
+
+router.post(
+  '/AIOStreams/PlayedBefore/:itemId',
+  jf(async (req, res, ctx) => {
+    const d = await descriptorFor(ctx, param(req, 'itemId'), { season: true });
+    if (d?.k !== 'season') {
+      res.status(404).json({ Message: 'Season not found' });
+      return;
+    }
+    res.json({ marked: await setPlayedUpTo(ctx, d) });
   })
 );
 
