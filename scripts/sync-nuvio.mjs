@@ -219,7 +219,14 @@ const clips = part(
       ].map((m) => [m[1], m[2]]);
       if (!pairs.length) continue;
       for (const { id, name } of leagues)
-        if (!out[id] && (re.test(id) || re.test(name))) out[id] = pairs;
+        // Whole ids and names, as "Premier League" is also in India's and Russia's.
+        if (
+          !out[id] &&
+          (pattern.startsWith('^')
+            ? re.test(id)
+            : [id, id.split('/')[1], name].some((text) => re.exec(text)?.[0] === text))
+        )
+          out[id] = pairs;
     }
     return out;
   },

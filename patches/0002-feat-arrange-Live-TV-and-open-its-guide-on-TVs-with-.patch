@@ -1,7 +1,7 @@
 From d590297bea133bf03871e253611e7a437591b5c1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 17:30:20 +0000
-Subject: [PATCH 02/15] feat: arrange Live TV, and open its guide on TVs with
+Subject: [PATCH 02/16] feat: arrange Live TV, and open its guide on TVs with
  groups beside it
 
 ---

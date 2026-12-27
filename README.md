@@ -45,6 +45,12 @@ the server, label this container `com.centurylinklabs.watchtower.enable=false`, 
 Each build also has a dated tag, such as `:2026.12.25.2149-nightly`. Put that in the compose file, restore the backup
 made before the update, and start it again. Restore both: a newer version may have changed the database.
 
+## The Windows app
+
+Uninstall the official AIOStreams app, then run `aiostreams-desktop-win-x64-nightly.exe` from the repository's
+**Windows app** release, or unpack the zip beside it. It isn't signed, so Windows asks first: **More info**, then
+**Run anyway**. It updates from this repository. The download buttons on the server's configuration page point here too.
+
 ## The TV app
 
 Uninstall the official AIOStreams app, then install the APK from the **android-nightly** release here. It then finds

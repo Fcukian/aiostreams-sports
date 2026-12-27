@@ -1,14 +1,15 @@
 name: Nightly
 
 # Each day, takes the newest AIOStreams nightly, puts the changes in patches/ on
-# top, tests it, and publishes the server image and the Android TV app. When a
+# top, tests it, and publishes the server image, the Android TV app and the
+# Windows app. When a
 # step fails nothing is published, so the last good build stays in use.
 on:
   schedule:
-    - cron: '23 4 * * *'
+    - cron: "23 4 * * *"
   push:
     branches: [main]
-    paths: ['patches/**']
+    paths: ["patches/**"]
   workflow_dispatch:
     inputs:
       force:
@@ -63,6 +64,9 @@ jobs:
       - name: Follow Nuvio's sports lists
         if: steps.find.outputs.changed == 'true'
         run: scripts/follow-nuvio.sh
+      - name: Point downloads and updates here
+        if: steps.find.outputs.changed == 'true'
+        run: scripts/own-links.sh
       - uses: pnpm/action-setup@v6
         if: steps.find.outputs.changed == 'true'
         with:
@@ -238,8 +242,128 @@ jobs:
           gh release upload android-nightly update.json --clobber
           gh release edit android-nightly --notes "$notes"
 
+  # What the Windows app shows, built where upstream builds it.
+  page:
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+      - run: tar -xzf source.tar.gz && rm source.tar.gz
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile --filter "@aiostreams/web..."
+      - run: pnpm -F @aiostreams/web build:standalone
+        env:
+          LEAVE_OUT: webgpu-player,wasm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: page
+          path: packages/web/dist-standalone
+          retention-days: 1
+
+  windows:
+    needs: [prepare, page]
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ github.token }}
+      VPK_VERSION: 1.2.161
+      CHANNEL: win-x64-nightly
+      TARGET: x86_64-pc-windows-msvc
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+      - run: tar -xzf source.tar.gz && Remove-Item source.tar.gz
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+          path: packages/web/dist-standalone
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Fetch libmpv
+        run: ./packages/desktop/scripts/fetch-libs.ps1 -Arch x86_64
+      - name: Build
+        working-directory: packages/desktop
+        run: |
+          # As upstream numbers its nightlies: past the last release, then by time.
+          $major, $minor, $patch = (Get-Content ../../.release-please-manifest.json -Raw | ConvertFrom-Json).'packages/desktop' -split '\.'
+          $version = "$major.$minor.$([int]$patch + 1)-nightly.$((Get-Date).ToUniversalTime().ToString('yyyyMMddHHmm'))"
+          "VERSION=$version" | Add-Content $env:GITHUB_ENV
+          $toml = Get-Content Cargo.toml -Raw
+          $toml = ([regex]'(?m)^version = "[^"]*"').Replace($toml, "version = `"$version`"", 1)
+          if ($toml -notmatch [regex]::Escape("version = `"$version`"")) { throw 'could not set the version' }
+          Set-Content Cargo.toml $toml -NoNewline
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
+          cargo about generate --config about.toml --target $env:TARGET about.hbs -o third-party-licenses.html
+          if ($LASTEXITCODE -ne 0) { throw 'could not list the licences' }
+          cargo about generate --config about.toml --target $env:TARGET --format json -o third-party-licenses.json
+          if ($LASTEXITCODE -ne 0) { throw 'could not list the licences' }
+      - name: Pack
+        run: |
+          $stage = New-Item -ItemType Directory -Force stage
+          $desktop = 'packages/desktop'
+          Copy-Item $desktop/target/release/aiostreams-desktop.exe $stage
+          Copy-Item $desktop/vendor/x86_64/*.dll $stage
+          Copy-Item $desktop/vendor/x86_64/licenses "$stage/licenses" -Recurse
+          Copy-Item $desktop/vendor/x86_64/vulkan "$stage/vulkan" -Recurse
+          Copy-Item $desktop/THIRD-PARTY.md, $desktop/third-party-licenses.html, $desktop/third-party-licenses.json $stage
+          Copy-Item packages/web/dist-standalone "$stage/web" -Recurse
+          dotnet tool install -g vpk --version $env:VPK_VERSION
+          vpk pack --packId aiostreams-desktop --packVersion $env:VERSION `
+            --packDir stage --mainExe aiostreams-desktop.exe --packTitle AIOStreams `
+            --packAuthors AIOStreams --icon $desktop/app/icons/aiostreams.ico `
+            --channel $env:CHANNEL --runtime win-x64 --delta None --outputDir releases
+          if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
+          $name = "aiostreams-desktop-$env:CHANNEL"
+          Move-Item "releases/$name-Setup.exe" "releases/$name.exe" -Force
+          Move-Item "releases/$name-Portable.zip" "releases/$name.zip" -Force
+      - name: Publish where installed copies look
+        run: |
+          $notes = "Built on AIOStreams $env:TAG. Windows 10 or 11, 64-bit: aiostreams-desktop-$env:CHANNEL.exe installs it, and the zip runs without installing."
+          gh release view desktop-nightly *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create desktop-nightly --prerelease --title 'Windows app' --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw 'could not make the release' }
+          }
+          # The packages first, so the feed never names one that isn't there yet.
+          $files = Get-ChildItem releases -File
+          $feed = $files | Where-Object { $_.Name -like 'releases.*' -or $_.Name -like 'RELEASES*' }
+          $rest = $files | Where-Object { $_.Name -notin $feed.Name }
+          gh release upload desktop-nightly $rest.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'could not upload the app' }
+          gh release upload desktop-nightly $feed.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'could not upload the feed' }
+          gh release edit desktop-nightly --notes $notes
+          # Only the newest package stays.
+          gh release view desktop-nightly --json assets --jq '.assets[].name' |
+            Where-Object { $_ -like '*.nupkg' -and $_ -notin $files.Name } |
+            ForEach-Object { gh release delete-asset desktop-nightly $_ --yes }
+
   finish:
-    needs: [prepare, image, publish, android]
+    needs: [prepare, image, publish, android, page, windows]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     permissions:
@@ -253,7 +377,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Note what was built
         # A commit a day also keeps GitHub from pausing the schedule on an idle repository.
-        if: needs.publish.result == 'success' && needs.android.result != 'failure'
+        if: needs.publish.result == 'success' && needs.android.result != 'failure' && needs.page.result != 'failure' && needs.windows.result != 'failure'
         env:
           KEY: ${{ needs.prepare.outputs.key }}
         run: |

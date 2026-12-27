@@ -1,7 +1,7 @@
 From 93181cb988c8f3a220471c0ea691788c3113d9a4 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 23:24:03 +0000
-Subject: [PATCH 14/15] feat: save an Xtream provider's whole guide, and keep a
+Subject: [PATCH 14/16] feat: save an Xtream provider's whole guide, and keep a
  channel's badges on one line
 
 ---
