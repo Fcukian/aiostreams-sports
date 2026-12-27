@@ -677,3 +677,19 @@ html[data-blur-spoilers]:not([data-tv])
     opacity: 0;
   }
 }
+
+/* A panel is gone the moment Back is pressed: a TV can be slow to tell that it
+   has slid away, and until then nothing under it takes the remote. */
+[data-tv] .UI-Drawer__content[data-state='closed'],
+[data-tv] .UI-Drawer__overlay[data-state='closed'] {
+  animation: none !important;
+  transition: none !important;
+}
+/* Over a video nothing fades on a TV, which can leave a fade unfinished: the
+   controls would stay on the screen, and what covers the wait on the video. */
+html.playing[data-tv] [data-page='player'],
+html.playing[data-tv] [data-page='player'] *,
+html.playing[data-tv] [data-ui='player-cover'],
+html.playing[data-tv] [data-ui='player-cover'] * {
+  transition: none !important;
+}

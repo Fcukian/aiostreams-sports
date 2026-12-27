@@ -1,4 +1,3 @@
-import { Badge } from '@aiostreams/ui/badge';
 import { useSession } from '@/lib/jellyfin/session';
 import { posterUrl } from '@/lib/artwork/urls';
 import { airedShare, airingAt } from './live-tv';
@@ -49,13 +48,6 @@ export function ChannelCard({
         title={channel.Name ?? ''}
         subtitle={programme?.Name ?? undefined}
         progress={programme ? airedShare(programme, now) * 100 : null}
-        badge={
-          channel.ChannelNumber ? (
-            <Badge size="sm" intent="gray-solid">
-              {channel.ChannelNumber}
-            </Badge>
-          ) : undefined
-        }
       />
     </ItemMenu>
   );

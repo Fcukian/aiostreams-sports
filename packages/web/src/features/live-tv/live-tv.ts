@@ -13,6 +13,10 @@ import type { BaseItemDto, BaseItemDtoQueryResult } from '@/lib/jellyfin/types';
 import { createLive, useLive } from '@/lib/live-value';
 import { settings, useSetting } from '@/lib/settings';
 import { lacksDetails } from '@/lib/format';
+import { deviceId } from '@/lib/jellyfin/client';
+import { kept, keptHere, union, useKept } from '@/lib/kept';
+import { sportsPrefsOf } from '@/features/sports/prefs';
+import { isLayoutGroup, useLayoutGroups } from './layout';
 
 /** Groups of the app's own, before the server's. */
 export const FAVOURITES = 'favourites';
@@ -60,44 +64,107 @@ export interface Reminder {
   id: string;
   title: string;
   start: number;
+  /** Empty for a game that takes the best channel there is by then. */
   channelId: string;
   channelName: string;
+  /** A game, whose time and channels are looked up again as it nears. */
+  game?: { id: string; league: string };
+  /** Goes to its channel by itself as it starts, on the device this was set on. */
+  switches?: boolean;
+  /** That device; one set for a team's game goes by each device's own setting. */
+  device?: string;
+  /** Told of already here, and kept only to switch. */
+  told?: boolean;
 }
 
-/** Reminders on this device, by user. */
-const reminders = storedMap<Reminder[]>('aiostreams-web-live-reminders', 20);
-const remindersVersion = createLive(0);
+const byId = (r: Reminder) => r.id;
+const reminders = kept<Reminder[]>(
+  'reminders',
+  'aiostreams-web-live-reminders',
+  (here, there) =>
+    union(
+      there,
+      here.map((r) =>
+        r.switches === undefined ? r : { device: deviceId(), ...r }
+      ),
+      byId
+    )
+);
+/** What this device has told of, by the start it was told of for. */
+type Told = Record<string, { start: number; done?: boolean }>;
+const toldHere = keptHere<Told>('aiostreams-web-live-reminded');
 
-export const remindersOf = (userId: string): Reminder[] =>
-  reminders.get(userId) ?? [];
+/** Those this device still has to tell of. */
+export function remindersOf(userId: string): Reminder[] {
+  const told = toldHere.get(userId) ?? {};
+  return (reminders.get(userId) ?? []).flatMap((r) => {
+    const here = told[r.id]?.start === r.start ? told[r.id] : undefined;
+    if (here?.done) return [];
+    const switches = r.device
+      ? r.device === deviceId() && !!r.switches
+      : !!r.game && sportsPrefsOf(userId).autoSwitch;
+    return [{ ...r, switches, told: !!here }];
+  });
+}
 
-export function setReminders(userId: string, list: Reminder[]): void {
-  reminders.set(userId, list.length ? list : undefined);
-  remindersVersion.set(remindersVersion.get() + 1);
+const withoutThem = (list: Reminder[] = [], ids: string[]) =>
+  list.filter((r) => !ids.includes(r.id));
+const orNone = (list: Reminder[]) => (list.length ? list : undefined);
+
+/** Sets reminders, in place of any of the same ids. */
+export const putReminders = (
+  userId: string,
+  added: Omit<Reminder, 'told'>[]
+): void => {
+  const ids = added.map((r) => r.id);
+  // Set again after it was told of, it is told of again.
+  const told = Object.entries(toldHere.get(userId) ?? {}).filter(
+    ([id, { done }]) => !done || !ids.includes(id)
+  );
+  toldHere.set(userId, Object.fromEntries(told));
+  reminders.change(userId, (now) =>
+    orNone([...withoutThem(now, ids), ...added])
+  );
+};
+
+export const dropReminders = (userId: string, ids: string[]): void =>
+  reminders.change(userId, (now) => orNone(withoutThem(now, ids)));
+
+/** Its game was put back, for every device. */
+export const moveReminder = (userId: string, id: string, start: number): void =>
+  reminders.change(userId, (now) =>
+    now?.map((r) => (r.id === id ? { ...r, start } : r))
+  );
+
+/** Told of here, and `done` unless it is still to switch; other devices tell of it themselves. */
+export function noteTold(userId: string, r: Reminder, done: boolean): void {
+  const day = Date.now() - 24 * 3_600_000;
+  toldHere.set(
+    userId,
+    Object.fromEntries([
+      ...Object.entries(toldHere.get(userId) ?? {}).filter(
+        ([id, { start }]) => id !== r.id && start > day
+      ),
+      [r.id, { start: r.start, done }],
+    ])
+  );
 }
 
 export function useReminders() {
   const { user } = useSession();
   const userId = user.Id!;
-  const version = useLive(remindersVersion);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- read again on each change
-  const list = React.useMemo(() => remindersOf(userId), [userId, version]);
+  const list = useKept(reminders, userId, remindersOf, toldHere);
   return {
     list,
     has: (programmeId: string | undefined) =>
       !!programmeId && list.some((r) => r.id === programmeId),
     /** True when it now has one. */
     toggle(programme: BaseItemDto): boolean {
-      const current = remindersOf(userId);
-      if (current.some((r) => r.id === programme.Id)) {
-        setReminders(
-          userId,
-          current.filter((r) => r.id !== programme.Id)
-        );
+      if (remindersOf(userId).some((r) => r.id === programme.Id)) {
+        dropReminders(userId, [programme.Id!]);
         return false;
       }
-      setReminders(userId, [
-        ...current,
+      putReminders(userId, [
         {
           id: programme.Id!,
           title: programme.Name ?? '',
@@ -146,7 +213,10 @@ export function useChannelGroups(): {
   const grouped =
     (view.data as { aiostreams?: { groups?: boolean } } | null | undefined)
       ?.aiostreams?.groups === true;
-  const genres = useGenres(grouped ? (view.data?.Id ?? '') : '');
+  const layout = useLayoutGroups();
+  const genres = useGenres(
+    grouped && !layout.data && !layout.isLoading ? (view.data?.Id ?? '') : ''
+  );
   const favourites = useChannelPages(FAVOURITES, { pageSize: 1 });
   const hasFavourites = !!favourites.data?.pages[0]?.TotalRecordCount;
   const recent = useChannelPages(RECENT);
@@ -156,28 +226,49 @@ export function useChannelGroups(): {
       ...(hasFavourites ? [{ id: FAVOURITES, name: t`Favourites` }] : []),
       ...(hasRecents ? [{ id: RECENT, name: t`Recent` }] : []),
       { id: ALL, name: t`All channels` },
-      ...((grouped && genres.data?.Items) || []).map((g) => ({
-        id: g.Id!,
-        name: g.Name ?? '',
-      })),
+      ...(layout.data
+        ? layout.data
+            .filter((g) => !g.hidden)
+            .map(({ id, name }) => ({ id, name }))
+        : ((grouped && genres.data?.Items) || []).map((g) => ({
+            id: g.Id!,
+            name: g.Name ?? '',
+          }))),
     ],
-    [hasFavourites, hasRecents, genres.data]
+    [hasFavourites, hasRecents, genres.data, layout.data, grouped]
   );
   return {
     groups,
-    isLoading: view.isLoading || genres.isLoading || recent.isLoading,
+    isLoading:
+      view.isLoading ||
+      layout.isLoading ||
+      genres.isLoading ||
+      recent.isLoading,
   };
 }
 
 export function useChannelPages(
   group: string,
-  opts: { pageSize?: number; enabled?: boolean } = {}
+  opts: {
+    pageSize?: number;
+    enabled?: boolean;
+    /** Lists the hidden too, without what is on. */
+    arranging?: boolean;
+  } = {}
 ) {
   const { client, user } = useSession();
+  const arranging = !!opts.arranging;
   const pageSize = opts.pageSize ?? CHANNEL_PAGE;
   const recent = group === RECENT ? recentChannels(user.Id!) : null;
   return useInfiniteQuery({
-    queryKey: [...useKey(), 'live-channels', group, pageSize, recent?.join()],
+    queryKey: [
+      ...useKey(),
+      'live-channels',
+      group,
+      pageSize,
+      recent?.join(),
+      arranging,
+    ],
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
       if (recent) {
@@ -203,8 +294,13 @@ export function useChannelPages(
           StartIndex: pageParam,
           Limit: pageSize,
           IsFavorite: group === FAVOURITES || undefined,
-          GenreIds: group === FAVOURITES || group === ALL ? undefined : group,
-          AddCurrentProgram: true,
+          Group: isLayoutGroup(group) ? group : undefined,
+          GenreIds:
+            group === FAVOURITES || group === ALL || isLayoutGroup(group)
+              ? undefined
+              : group,
+          WithHidden: arranging || undefined,
+          AddCurrentProgram: !arranging,
           EnableTotalRecordCount: true,
         },
         signal
@@ -306,6 +402,9 @@ export function useSchedules(
       enabled: (opts.enabled ?? true) && ids.length > 0,
       placeholderData: keepPreviousData,
       staleTime: 10 * 60_000,
+      // A guide being downloaded for the first time fills in as it arrives.
+      refetchInterval: (query: { state: { data?: BaseItemDtoQueryResult } }) =>
+        query.state.data && !query.state.data.Items?.length ? 30_000 : false,
     })),
     combine: mergeSchedules,
   });

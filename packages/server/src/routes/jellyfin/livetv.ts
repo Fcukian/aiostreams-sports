@@ -4,21 +4,40 @@ import {
   buildProgramItem,
   descriptorForWatchRow,
   getWatchStateProvider,
+  editLiveLayout,
   guideDaysBack,
-  listChannels,
+  channelHidden,
+  LayoutEditSchema,
+  layoutGroups,
+  addonGroup,
+  liveChannelKey,
+  liveLayout,
   liveCatalogs,
-  programmesFor,
+  encodeItemId,
+  everyChannel,
+  listStations,
+  liveView,
+  marksOf,
+  noteQuality,
+  possibleTwins,
+  qualityCheck,
+  qualityLabel,
+  readChannelName,
+  refreshTwins,
+  resolveByItem,
+  startQualityCheck,
+  stationGuides,
+  stationName,
+  stopQualityCheck,
   stripInternal,
   type JellyfinItem,
+  type LiveLayout,
   type MetaPreview,
+  type Station,
 } from '@aiostreams/core';
 import { jf, param, qb, qi, qlist, qs } from './context.js';
 import type { JellyfinRequestContext } from './context.js';
-import {
-  channelListItems,
-  decodeForRequest,
-  itemFromDescriptor,
-} from './items.js';
+import { stationItems, decodeForRequest, itemFromDescriptor } from './items.js';
 import { send } from './library.js';
 
 /*
@@ -33,8 +52,10 @@ const MAX_LIMIT = 500;
 /** Channels read for a request that names none, such as what is on now. */
 const UNNAMED_CHANNELS = 100;
 const MAX_FAVOURITES = 200;
+/** Stations one quality check looks at, which takes a few seconds each. */
+const MOST_CHECKED = 300;
 
-const keyOf = (c: { type: string; id: string }) => `${c.type}|${c.id}`;
+const keyOf = liveChannelKey;
 
 /** A query field, or the same field of a POST body as Jellyfin's clients send it. */
 function field(req: Request, name: string): string | undefined {
@@ -74,9 +95,29 @@ async function groupOf(
     : undefined;
 }
 
+/** The user's or an addon's group, by its own id or as Jellyfin's clients name one. */
+async function layoutGroupOf(req: Request, ctx: JellyfinRequestContext) {
+  const id = qs(req, 'Group');
+  if (id) return id;
+  const genre = await groupOf(req, ctx);
+  return genre && addonGroup(genre);
+}
+
+/** A built channel that the user hid. */
+function hiddenItem(layout: LiveLayout, item: JellyfinItem): boolean {
+  const d = (item._aio as { descriptor?: { t?: string; i?: string } })
+    ?.descriptor;
+  return (
+    !!d?.t &&
+    !!d.i &&
+    channelHidden(layout, { type: d.t, id: d.i } as MetaPreview)
+  );
+}
+
 async function favouriteChannels(
   ctx: JellyfinRequestContext
 ): Promise<JellyfinItem[]> {
+  const layout = await liveLayout(ctx.watch);
   const rows = await getWatchStateProvider().listFavorites(ctx.watch, [
     'movie',
   ]);
@@ -90,6 +131,7 @@ async function favouriteChannels(
   return built.filter(
     (item): item is JellyfinItem =>
       item?.Type === 'TvChannel' &&
+      !hiddenItem(layout, item) &&
       !(item.aiostreams as { noMeta?: boolean } | undefined)?.noMeta
   );
 }
@@ -151,21 +193,27 @@ router.get(
       );
       return;
     }
-    const { channels, total } = await listChannels(
-      await ctx.engine(),
-      ctx.scope(),
-      { startIndex, limit, genre: await groupOf(req, ctx) }
-    );
-    const items = await channelListItems(
+    const view = await ctx.live();
+    const { layout } = view;
+    const group = await layoutGroupOf(req, ctx);
+    const withHidden = qb(req, 'WithHidden') === true;
+    const all = await listStations(view, group, withHidden);
+    const listed = all.slice(startIndex, startIndex + limit);
+    const items = await stationItems(
       ctx,
-      channels,
+      listed,
       qb(req, 'AddCurrentProgram') !== false
     );
+    if (withHidden)
+      items.forEach((item, i) => {
+        if (channelHidden(layout, listed[i].listed.meta))
+          item.aiostreams = { ...(item.aiostreams as object), hidden: true };
+      });
     send(
       req,
       res,
       qb(req, 'EnableFavoriteSorting') ? favouritesFirst(items) : items,
-      total,
+      all.length,
       startIndex
     );
   })
@@ -206,7 +254,8 @@ async function programmeItems(
   const from = airing ? now : (minEnd ?? minStart ?? now);
   const to = airing ? now + 1 : (maxStart ?? maxEnd ?? from + DAY_MS);
 
-  const engine = await ctx.engine();
+  const view = await ctx.live();
+  const { engine, layout, stations } = view;
   const named = list(req, 'ChannelIds');
   const channels: { meta: MetaPreview; number?: string }[] = [];
   if (named.length) {
@@ -218,16 +267,13 @@ async function programmeItems(
         });
     }
   } else {
-    const listed = await listChannels(engine, ctx.scope(), {
-      startIndex: 0,
-      limit: UNNAMED_CHANNELS,
-      genre: await groupOf(req, ctx),
-    });
-    channels.push(...listed.channels);
+    const listed = await listStations(view, await layoutGroupOf(req, ctx));
+    channels.push(...listed.slice(0, UNNAMED_CHANNELS).map((s) => s.listed));
   }
-  const guide = await programmesFor(
+  const guide = await stationGuides(
     engine,
     ctx.scope(),
+    stations,
     channels.map((c) => c.meta),
     from,
     to
@@ -237,7 +283,12 @@ async function programmeItems(
   let items: JellyfinItem[] = [];
   for (const { meta, number } of channels) {
     const found = guide.get(keyOf(meta));
-    const channelMeta = { ...meta, ...found?.meta };
+    const station = stations.get(keyOf(meta));
+    const channelMeta = {
+      ...meta,
+      ...found?.meta,
+      ...(station && { name: stationName(layout, station) }),
+    };
     const channel = buildChannelItem(ctx.build, channelMeta, { number });
     for (const p of found?.programmes ?? []) {
       if (minStart !== undefined && p.start < minStart) continue;
@@ -308,6 +359,211 @@ router.get(
       return;
     }
     res.json(stripInternal(item));
+  })
+);
+
+/** Every group, the hidden among them, in the user's order. */
+router.get(
+  '/AIOStreams/LiveTv/Groups',
+  jf(async (_req, res, ctx) => {
+    const layout = await liveLayout(ctx.watch);
+    res.json({
+      groups: layoutGroups(await ctx.engine(), layout),
+      apart: !!layout.apart,
+    });
+  })
+);
+
+/** One change to how the user's Live TV is arranged; it names channels by item id. */
+router.post(
+  '/AIOStreams/LiveTv/Layout',
+  jf(async (req, res, ctx) => {
+    const body = { ...(req.body as Record<string, unknown>) };
+    const keyOfItem = async (id: unknown) => {
+      const d = await decodeForRequest(ctx, String(id));
+      return d?.kind === 'descriptor' && d.descriptor.k === 'movie'
+        ? liveChannelKey({ type: d.descriptor.t, id: d.descriptor.i })
+        : undefined;
+    };
+    if (body.channel != null) body.channel = await keyOfItem(body.channel);
+    if (body.to != null && body.op === 'alike')
+      body.to = await keyOfItem(body.to);
+    if (Array.isArray(body.channels))
+      body.channels = await Promise.all(body.channels.map(keyOfItem));
+    if (body.op === 'playFirst') {
+      const of = await keyOfItem(body.of ?? req.body?.channel);
+      const { stations } = await ctx.live();
+      body.copies = stations.get(of ?? '')?.copies.map((c) => c.key);
+      body.channel ??= null;
+    }
+    const edit = LayoutEditSchema.safeParse(body);
+    if (!edit.success) {
+      res.status(400).json({ Message: 'Not a change this server knows' });
+      return;
+    }
+    const engine = await ctx.engine();
+    const view = await ctx.live();
+    const layout = await editLiveLayout(
+      engine,
+      ctx.watch,
+      edit.data,
+      async (layout, group) =>
+        (await listStations({ ...view, layout }, group, true)).map((s) => s.key)
+    );
+    res.json({ groups: layoutGroups(engine, layout), apart: !!layout.apart });
+  })
+);
+
+/** A station's copies, best first, and those the user keeps apart from it. */
+router.get(
+  '/AIOStreams/LiveTv/Copies',
+  jf(async (req, res, ctx) => {
+    const d = await decodeForRequest(ctx, qs(req, 'ItemId') ?? '');
+    const { layout, stations } = await ctx.live();
+    const station =
+      d?.kind === 'descriptor' && d.descriptor.k === 'movie'
+        ? stations.get(keyOf({ type: d.descriptor.t, id: d.descriptor.i }))
+        : undefined;
+    if (!station) {
+      res.status(404).json({ Message: 'Channel not found' });
+      return;
+    }
+    const { station: name, like } = readChannelName(
+      station.listed.meta.name ?? ''
+    );
+    const own = new Set(station.copies.map((c) => c.key));
+    const others = [...new Set(stations.values())]
+      .flatMap((s) => s.copies)
+      .filter((c) => {
+        if (own.has(c.key) || !name) return false;
+        if (c.read.station === name) return true;
+        // One that was joined to it, and then set apart.
+        const { apart, with: joined } = layout.channels[c.key] ?? {};
+        return !!apart && (own.has(joined ?? '') || c.read.like === like);
+      });
+    res.json({
+      copies: [...station.copies, ...others].map((c) => ({
+        id: encodeItemId({
+          k: 'movie',
+          t: c.listed.meta.type,
+          i: c.listed.meta.id,
+        }),
+        name: c.listed.meta.name ?? '',
+        quality: qualityLabel(c.height),
+        fps: c.fps || undefined,
+        measured: c.measured,
+        surround: c.surround || undefined,
+        down: c.down,
+        first: !!layout.channels[c.key]?.first,
+        apart: !own.has(c.key),
+        /** The one it is listed as, which can't leave it. */
+        listed: c.key === station.key,
+      })),
+    });
+  })
+);
+
+/** Channels that may be one station, once the guides have been compared. */
+router.get(
+  '/AIOStreams/LiveTv/Alike',
+  jf(async (_req, res, ctx) => {
+    const { engine, scope, layout } = await ctx.live();
+    // Those the guides are sure of join by themselves first.
+    await refreshTwins(
+      engine,
+      scope,
+      ctx.watch,
+      layout,
+      () => everyChannel(engine, scope),
+      { all: true }
+    );
+    const view = await liveView(engine, scope, ctx.watch);
+    const shownAs = (station: Station) => ({
+      id: encodeItemId({
+        k: 'movie',
+        t: station.listed.meta.type,
+        i: station.listed.meta.id,
+      }),
+      name: stationName(view.layout, station),
+      number: station.listed.number,
+      quality: marksOf(station).quality,
+    });
+    res.json({
+      pairs: (await possibleTwins(view)).map(({ station, other, guide }) => ({
+        channel: shownAs(station),
+        other: shownAs(other),
+        guide,
+      })),
+    });
+  })
+);
+
+/** What the app saw of a channel's copy as it played, or that it didn't. */
+router.post(
+  '/AIOStreams/LiveTv/Played',
+  jf(async (req, res, ctx) => {
+    const itemId = String(field(req, 'ItemId') ?? '')
+      .replace(/-/g, '')
+      .toLowerCase();
+    const memo = await resolveByItem(ctx.uuid, ctx.scope(), itemId);
+    const source = memo?.sources.find(
+      (s) => s.msid === field(req, 'MediaSourceId')
+    );
+    const copy = source?.extension.copy;
+    const within = (value: unknown, most: number) => {
+      const n = Math.round(Number(value));
+      return n > 0 && n <= most ? n : undefined;
+    };
+    const height = within(field(req, 'Height'), 5_000);
+    const down = flag(req, 'Failed') === true;
+    if (copy && (height || down))
+      await noteQuality(
+        ctx.watch,
+        copy,
+        down ? { down } : { height, fps: within(field(req, 'FrameRate'), 120) }
+      );
+    res.status(204).end();
+  })
+);
+
+router.get(
+  '/AIOStreams/LiveTv/Check',
+  jf((_req, res, ctx) => {
+    res.json({ check: qualityCheck(ctx.watch) ?? null });
+  })
+);
+
+/** Looks at the real picture of a group's copies, or `Stop`s doing so. */
+router.post(
+  '/AIOStreams/LiveTv/Check',
+  jf(async (req, res, ctx) => {
+    if (flag(req, 'Stop')) {
+      stopQualityCheck(ctx.watch);
+      res.json({ check: qualityCheck(ctx.watch) ?? null });
+      return;
+    }
+    const view = await ctx.live();
+    const { engine, quality } = view;
+    const listed = await listStations(view, field(req, 'Group'));
+    try {
+      const check = startQualityCheck(
+        ctx.watch,
+        listed.slice(0, MOST_CHECKED),
+        async (meta) => {
+          const answer = await engine.getStreams(meta.id, meta.type);
+          const stream = answer.data?.streams.find((s) => !!s.url);
+          return stream?.url
+            ? { url: stream.url, headers: stream.requestHeaders }
+            : undefined;
+        },
+        quality
+      );
+      res.json({ check: { ...check, stopped: undefined } });
+    } catch (err) {
+      res
+        .status(409)
+        .json({ Message: err instanceof Error ? err.message : 'Not now' });
+    }
   })
 );
 
