@@ -1,4 +1,4 @@
-From d83651c6e3381ae8989ed112a524e5202f5296fa Mon Sep 17 00:00:00 2001
+From 0516e0590fa659ec8dd02a064556c7ec4e53eb60 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
@@ -6,20 +6,20 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
 
 ---
  .../core/src/jellyfin/channel-names.test.ts   |  93 +++
- packages/core/src/jellyfin/channel-names.ts   | 111 ++++
- .../core/src/jellyfin/live-layout.test.ts     | 114 ++++
+ packages/core/src/jellyfin/channel-names.ts   | 111 +++
+ .../core/src/jellyfin/live-layout.test.ts     | 114 +++
  packages/core/src/jellyfin/live-layout.ts     | 424 ++++++++++++
  packages/core/src/jellyfin/live-probe.test.ts |  95 +++
  packages/core/src/jellyfin/live-probe.ts      | 210 ++++++
- packages/core/src/jellyfin/stations.test.ts   | 220 +++++++
- packages/core/src/jellyfin/stations.ts        | 601 ++++++++++++++++++
+ packages/core/src/jellyfin/stations.test.ts   | 278 ++++++++
+ packages/core/src/jellyfin/stations.ts        | 654 ++++++++++++++++++
  packages/core/src/jellyfin/user-doc.test.ts   |  44 ++
  packages/core/src/jellyfin/user-doc.ts        |  66 ++
- packages/server/src/routes/jellyfin/items.ts  |  76 ++-
- packages/server/src/routes/jellyfin/livetv.ts | 261 +++++++-
+ packages/server/src/routes/jellyfin/items.ts  |  76 +-
+ packages/server/src/routes/jellyfin/livetv.ts | 261 ++++++-
  .../server/src/routes/jellyfin/resolve.ts     |  70 +-
  .../_components/arrange-list.tsx              | 385 +++++++++++
- .../web/src/app/arrange-channels/page.tsx     | 553 ++++++++++++++++
+ .../web/src/app/arrange-channels/page.tsx     | 553 +++++++++++++++
  .../live-tv/_components/channel-details.tsx   |  77 ++-
  .../web/src/app/live-tv/_components/guide.tsx | 117 +++-
  packages/web/src/app/live-tv/page.tsx         |  86 ++-
@@ -27,15 +27,15 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
  .../web/src/features/live-tv/channel-logo.tsx |  22 +
  .../src/features/live-tv/channel-marks.tsx    | 104 +++
  packages/web/src/features/live-tv/copies.tsx  | 203 ++++++
- .../src/features/live-tv/find-and-stream.tsx  | 229 +++++++
+ .../src/features/live-tv/find-and-stream.tsx  | 229 ++++++
  .../src/features/live-tv/find-title.test.ts   | 137 ++++
- .../web/src/features/live-tv/find-title.ts    | 188 ++++++
- .../web/src/features/live-tv/group-panel.tsx  | 143 +++++
+ .../web/src/features/live-tv/find-title.ts    | 188 +++++
+ .../web/src/features/live-tv/group-panel.tsx  | 143 ++++
  .../src/features/live-tv/layout-dialogs.tsx   | 271 ++++++++
  packages/web/src/features/live-tv/layout.ts   |  92 +++
  packages/web/src/features/live-tv/live-tv.ts  | 159 ++++-
  packages/web/src/lib/playback/live-copies.ts  |  86 +++
- 30 files changed, 5118 insertions(+), 166 deletions(-)
+ 30 files changed, 5229 insertions(+), 166 deletions(-)
  create mode 100644 packages/core/src/jellyfin/channel-names.test.ts
  create mode 100644 packages/core/src/jellyfin/channel-names.ts
  create mode 100644 packages/core/src/jellyfin/live-layout.test.ts
@@ -1144,16 +1144,29 @@ index 000000000..0eb244808
 +}
 diff --git a/packages/core/src/jellyfin/stations.test.ts b/packages/core/src/jellyfin/stations.test.ts
 new file mode 100644
-index 000000000..168df30eb
+index 000000000..51a2cdbdb
 --- /dev/null
 +++ b/packages/core/src/jellyfin/stations.test.ts
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,278 @@
 +import { beforeAll, describe, expect, it, vi } from 'vitest';
 +import type { LayoutEdit, LiveLayout } from './live-layout.js';
 +import type { LiveQuality } from './stations.js';
 +
-+vi.mock('../db/repositories/jellyfin.js', () => ({ JellyfinRepository: {} }));
-+vi.mock('../utils/cache.js', () => ({ Cache: { getInstance: () => ({}) } }));
++const saved = new Map<string, unknown>();
++type Whose = { uuid: string; profile: string };
++vi.mock('../db/repositories/jellyfin.js', () => ({
++  JellyfinRepository: {
++    getDisplayPrefs: async (s: Whose) =>
++      saved.get(`${s.uuid}|${s.profile}`) ?? null,
++    setDisplayPrefs: async (s: Whose, _id: string, _app: string, doc: object) =>
++      void saved.set(`${s.uuid}|${s.profile}`, doc),
++  },
++}));
++vi.mock('../utils/cache.js', () => ({
++  Cache: {
++    getInstance: () => ({ get: async () => undefined, set: async () => {} }),
++  },
++}));
 +vi.mock('../utils/index.js', () => ({
 +  createLogger: () => ({ warn() {} }),
 +  appConfig: { mediaInfo: { ffprobePath: 'ffprobe' } },
@@ -1368,19 +1381,64 @@ index 000000000..168df30eb
 +    ).toEqual(['FHD RAW', 'HD 50FPS', 'SD']);
 +  });
 +});
++
++it('checks what playing a copy left unknown, and nothing it has all of', () => {
++  const all = { height: 1080, fps: 50, surround: false };
++  const check = m.toCheck(
++    quality({
++      checked: { ...all, seen: NOW - 1000 },
++      played: { height: 1080, seen: NOW - 1000 },
++      silent: { height: 1080, fps: 50, seen: NOW - 1000 },
++      old: { ...all, seen: NOW - 8 * 86_400_000 },
++      gone: { down: NOW },
++    }),
++    NOW
++  );
++  expect(
++    ['checked', 'played', 'silent', 'old', 'gone', 'new'].filter((key) =>
++      check({ key })
++    )
++  ).toEqual(['played', 'silent', 'old', 'gone', 'new']);
++});
++
++it('shares what is known of a channel among profiles, and keeps what each had', async () => {
++  const all = { height: 1080, fps: 50, surround: true };
++  saved.set(
++    'u|kid',
++    quality({
++      a: { ...all, seen: 20 },
++      b: { height: 720, fps: 25, surround: false, seen: 5 },
++    })
++  );
++  await m.noteQuality({ uuid: 'u', profile: '' }, 'a', { height: 720 });
++  await m.noteQuality({ uuid: 'u', profile: 'other' }, 'c', all);
++  const seen = async (profile: string) =>
++    (await m.liveQuality({ uuid: 'u', profile })).channels;
++  const kid = await seen('kid');
++  expect(kid.a).toMatchObject({ height: 720, fps: 50, surround: true });
++  expect(kid.b).toMatchObject({ height: 720, fps: 25 });
++  expect(kid.c).toMatchObject(all);
++  expect(await seen('')).toEqual(kid);
++  expect(await seen('other')).toEqual(kid);
++  // A second look folds nothing in again.
++  expect(saved.get('u|kid')).toMatchObject({ channels: {} });
++  expect(await m.liveQuality({ uuid: 'v', profile: '' })).toMatchObject({
++    channels: {},
++  });
++});
 diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
 new file mode 100644
-index 000000000..5636d0ff6
+index 000000000..5ebd7e140
 --- /dev/null
 +++ b/packages/core/src/jellyfin/stations.ts
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,654 @@
 +import { randomUUID } from 'node:crypto';
 +import { z } from 'zod';
 +import type { MetaPreview } from '../db/schemas.js';
 +import type { AIOStreams } from '../main/index.js';
 +import { Cache } from '../utils/cache.js';
 +import { createLogger } from '../utils/index.js';
-+import type { WatchScope } from '../watch-state/types.js';
++import { ownerScope, type WatchScope } from '../watch-state/types.js';
 +import {
 +  qualityLabel,
 +  readChannelName,
@@ -1445,7 +1503,47 @@ index 000000000..5636d0ff6
 +  'aiostreams:live-quality',
 +  (stored) => QualitySchema.safeParse(stored).data ?? NO_QUALITY
 +);
-+export const liveQuality = qualities.get;
++/** What a channel's picture is doesn't turn on who watches, so all profiles share it. */
++const everyone = ({ uuid }: WatchScope) => ownerScope(uuid);
++
++type Known = LiveQuality['channels'];
++const lastSeen = (known?: Known[string]) =>
++  Math.max(known?.seen ?? 0, known?.down ?? 0);
++
++/** Of a copy both have, whichever saw it last, with what only the other knew. */
++export function mergeKnown(a: Known, b: Known): Known {
++  const all = { ...a };
++  for (const [key, theirs] of Object.entries(b)) {
++    const ours = a[key];
++    const [last, first] =
++      lastSeen(theirs) > lastSeen(ours) ? [theirs, ours] : [ours, theirs];
++    const { height, fps, surround } = first ?? {};
++    all[key] = {
++      ...last,
++      height: last?.height ?? height,
++      fps: last?.fps ?? fps,
++      surround: last?.surround ?? surround,
++    };
++  }
++  return Object.fromEntries(Object.entries(all).slice(-MOST_SEEN));
++}
++
++export async function liveQuality(scope: WatchScope): Promise<LiveQuality> {
++  const shared = everyone(scope);
++  if (scope.profile !== shared.profile) {
++    // Each profile once had its own, which joins the rest.
++    const { channels } = await qualities.get(scope);
++    if (Object.keys(channels).length) {
++      await qualities.edit(shared, (quality) => ({
++        rev: randomUUID(),
++        at: Date.now(),
++        channels: mergeKnown(quality.channels, channels),
++      }));
++      await qualities.edit(scope, () => NO_QUALITY);
++    }
++  }
++  return qualities.get(shared);
++}
 +
 +export interface Seen {
 +  height?: number;
@@ -1460,7 +1558,7 @@ index 000000000..5636d0ff6
 +  channel: string,
 +  seen: Seen
 +): Promise<void> {
-+  await qualities.edit(scope, (quality) => {
++  await qualities.edit(everyone(scope), (quality) => {
 +    const now = Date.now();
 +    const { [channel]: was, ...rest } = quality.channels;
 +    const next = seen.down
@@ -1869,18 +1967,34 @@ index 000000000..5636d0ff6
 +}
 +
 +export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
-+  const job = jobs.get(userKey(user));
++  const job = jobs.get(userKey(everyone(user)));
 +  if (!job) return undefined;
 +  const { stopped: _, ...shown } = job;
 +  return shown;
 +};
 +
 +export function stopQualityCheck(user: WatchScope): void {
-+  const job = jobs.get(userKey(user));
++  const job = jobs.get(userKey(everyone(user)));
 +  if (job) job.stopped = true;
 +}
 +
 +const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
++/**
++ * Whether a check has anything to learn of a copy. One that was only played
++ * told its size, but not its sound, and not always how smooth it is.
++ */
++export const toCheck =
++  (quality: LiveQuality, now = Date.now()) =>
++  ({ key }: Pick<Copy, 'key'>): boolean => {
++    const known = quality.channels[key];
++    return (
++      !known?.seen ||
++      known.seen < now - RECENT_MS ||
++      known.fps === undefined ||
++      known.surround === undefined
++    );
++  };
 +
 +/**
 + * Looks at each copy's picture, one at a time and never while someone watches,
@@ -1894,16 +2008,13 @@ index 000000000..5636d0ff6
 +  ) => Promise<{ url: string; headers?: Record<string, string> } | undefined>,
 +  quality: LiveQuality
 +): QualityCheck {
-+  const key = userKey(user);
++  const key = userKey(everyone(user));
 +  const running = [...jobs.values()].filter((j) => j.running).length;
 +  const now = jobs.get(key);
 +  if (now?.running) return now;
 +  if (running >= AT_ONCE)
 +    throw new Error('Other checks are running, so try again later');
-+  const recent = Date.now() - RECENT_MS;
-+  const copies = stations
-+    .flatMap((s) => s.copies)
-+    .filter((c) => (quality.channels[c.key]?.seen ?? 0) < recent);
++  const copies = stations.flatMap((s) => s.copies).filter(toCheck(quality));
 +  const job: Job = {
 +    done: 0,
 +    total: copies.length,
