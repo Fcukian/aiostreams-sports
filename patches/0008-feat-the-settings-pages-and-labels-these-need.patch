@@ -1,4 +1,4 @@
-From 6d29ab55220617d25ea3cf364b2200b983a148d5 Mon Sep 17 00:00:00 2001
+From 8782b19bf6e2e20b6a43cc0c03b614dc9879086e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:54 +0000
 Subject: [PATCH 8/8] feat: the settings, pages and labels these need
@@ -15,7 +15,7 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/app/home/page.tsx            |  2 +
  packages/web/src/app/settings/browsing.tsx    | 35 ++++++++
  packages/web/src/bridge/index.ts              |  4 +
- packages/web/src/components/shell/layout.tsx  | 47 +++++++++++
+ packages/web/src/components/shell/layout.tsx  | 51 ++++++++++++
  packages/web/src/lib/hosts/index.ts           | 17 ++++
  packages/web/src/lib/hosts/shell/app-host.ts  |  7 ++
  packages/web/src/lib/hosts/shell/bridge.ts    |  7 ++
@@ -26,9 +26,10 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/lib/jellyfin/session.tsx     |  2 +
  packages/web/src/lib/jellyfin/watch-state.ts  | 11 +++
  packages/web/src/lib/paths.ts                 | 43 ++++++++++
+ packages/web/src/lib/playback/now-playing.ts  | 12 ++-
  packages/web/src/lib/settings/index.ts        | 25 ++++++
  packages/web/src/router.tsx                   | 83 +++++++++++++++++++
- 24 files changed, 395 insertions(+), 17 deletions(-)
+ 25 files changed, 408 insertions(+), 20 deletions(-)
 
 diff --git a/packages/core/src/config/schema/jellyfin.ts b/packages/core/src/config/schema/jellyfin.ts
 index 738d69323..94b8499f0 100644
@@ -417,7 +418,7 @@ index df0eda1c0..29fb02742 100644
    device: string;
    /** The app's own id for this device, where it keeps one. */
 diff --git a/packages/web/src/components/shell/layout.tsx b/packages/web/src/components/shell/layout.tsx
-index b9b3c3f21..55e478d22 100644
+index b9b3c3f21..498444df0 100644
 --- a/packages/web/src/components/shell/layout.tsx
 +++ b/packages/web/src/components/shell/layout.tsx
 @@ -9,6 +9,9 @@ import {
@@ -447,7 +448,7 @@ index b9b3c3f21..55e478d22 100644
    playbackKey,
    playbackNow,
    usePlayback,
-@@ -53,6 +59,9 @@ import { VersionPickerProvider } from '@/features/versions/version-picker';
+@@ -53,11 +59,16 @@ import { VersionPickerProvider } from '@/features/versions/version-picker';
  import { RemoteTarget } from '@/features/remote/remote-target';
  import { RemoteSheet } from '@/features/remote/remote-sheet';
  import { WatchNextSync } from './watch-next';
@@ -457,7 +458,14 @@ index b9b3c3f21..55e478d22 100644
  import { ReminderHost } from '@/features/live-tv/live-reminders';
  import { RandomPick } from '@/components/media/random-pick';
  import { ItemMenuHost } from '@/components/media/item-menu';
-@@ -202,6 +211,34 @@ export function WebLayout() {
+ import { PlayerPage } from '@/app/player/page';
+ import { LinkPage } from '@/app/link/page';
++import { MusicBar } from '@/features/music/bar';
++import { MusicHost } from '@/features/music/player';
+ import { GlideLayers } from './glide-layers';
+ import { NewAppNotice, packagedTv } from './new-app-notice';
+ import { UpdatePrompt } from './update-prompt';
+@@ -202,6 +213,34 @@ export function WebLayout() {
          onClick: go(to.live()),
        }
      : null;
@@ -492,7 +500,7 @@ index b9b3c3f21..55e478d22 100644
    const calendar: SidebarItem = {
      id: 'calendar',
      name: t`Calendar`,
-@@ -253,6 +290,9 @@ export function WebLayout() {
+@@ -253,6 +292,9 @@ export function WebLayout() {
        onClick: go(to.favourites()),
      },
      ...(live ? [live] : []),
@@ -502,7 +510,7 @@ index b9b3c3f21..55e478d22 100644
      calendar,
      activity,
      playlists,
-@@ -405,6 +445,9 @@ export function WebLayout() {
+@@ -405,6 +447,9 @@ export function WebLayout() {
                  <VersionPickerProvider>
                    <RemoteTarget />
                    <ReminderHost />
@@ -512,7 +520,15 @@ index b9b3c3f21..55e478d22 100644
                    <RandomPick />
                    <PlaylistsHost />
                    {currentHost().watchNext && <WatchNextSync />}
-@@ -422,6 +465,9 @@ export function WebLayout() {
+@@ -413,6 +458,7 @@ export function WebLayout() {
+                       <PageStack className={page} covered={playing} />
+                     </GlideLayers>
+                   </ItemMenuHost>
++                  {!tvLayout() && !playing && <MusicBar />}
+                 </VersionPickerProvider>
+               </AppLayoutContent>
+             </AppLayout>
+@@ -422,6 +468,9 @@ export function WebLayout() {
                items={items}
                places={[
                  ...(live ? [live] : []),
@@ -522,14 +538,16 @@ index b9b3c3f21..55e478d22 100644
                  ...(downloads ? [downloads] : []),
                  activity,
                  calendar,
-@@ -445,6 +491,7 @@ export function WebLayout() {
-             text={playback.link}
-             name={playback.name}
-             startMs={playback.startMs}
-+            music={isMusic(playback)}
-             mini={playback.mini}
-           />
-         ) : (
+@@ -438,7 +487,9 @@ export function WebLayout() {
+         </AppSidebarProvider>
+       </div>
+       {playing && <Outlet />}
++      <MusicHost />
+       {playback &&
++        !isMusic(playback) &&
+         ('link' in playback ? (
+           <LinkPage
+             key={playbackKey(playback)}
 diff --git a/packages/web/src/lib/hosts/index.ts b/packages/web/src/lib/hosts/index.ts
 index f6fbb4a37..86b835013 100644
 --- a/packages/web/src/lib/hosts/index.ts
@@ -811,6 +829,40 @@ index 90a5697fa..2e4c4912d 100644
    live: (opts: { group?: string; view?: string } = {}) => {
      const params = new URLSearchParams();
      if (opts.group) params.set('group', opts.group);
+diff --git a/packages/web/src/lib/playback/now-playing.ts b/packages/web/src/lib/playback/now-playing.ts
+index a7c9501f7..b70546295 100644
+--- a/packages/web/src/lib/playback/now-playing.ts
++++ b/packages/web/src/lib/playback/now-playing.ts
+@@ -34,6 +34,8 @@ interface Actions {
+   onStop(): void;
+   onNext?: () => void;
+   onPrevious?: () => void;
++  /** A song says who sings, keeps no window, and plays on behind other apps. */
++  song?: { artist: string; artwork: string | null };
+ }
+ 
+ /**
+@@ -49,13 +51,17 @@ export function useNowPlaying(
+ ) {
+   const { client } = useSession();
+   const [discord] = useSetting(settings.app.discord['playing']);
+-  const [pip] = useSetting(settings.app.pip);
+-  const [background] = useSetting(settings.app.background);
++  const [ownPip] = useSetting(settings.app.pip);
++  const [ownBackground] = useSetting(settings.app.background);
++  const pip = ownPip && !actions.song;
++  const background = ownBackground || !!actions.song;
+   const show = useItem(item.SeriesId ?? item.Id!);
+   const imdb = (item.Type === 'Episode' ? show.data : item)?.ProviderIds?.Imdb;
+   const title = itemTitle(item);
+-  const subtitle = itemSubtitle(item) || null;
++  const { song } = actions;
++  const subtitle = (song ? song.artist : itemSubtitle(item)) || null;
+   const artwork =
++    song?.artwork ??
+     backdropUrl(client, item, { maxWidth: 960 }) ??
+     landscapeUrl(client, item, { maxWidth: 320 }) ??
+     posterUrl(client, item, { maxWidth: 200 });
 diff --git a/packages/web/src/lib/settings/index.ts b/packages/web/src/lib/settings/index.ts
 index 0fe303bff..0313f6258 100644
 --- a/packages/web/src/lib/settings/index.ts

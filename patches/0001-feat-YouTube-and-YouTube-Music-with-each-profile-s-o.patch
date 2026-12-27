@@ -1,4 +1,4 @@
-From 0824c2908861d43e432b5c7daa4ea98ef4859f9b Mon Sep 17 00:00:00 2001
+From d3db3427c382f8145d3e9b982ca4c0d098074e3f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:52 +0000
 Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
@@ -9,28 +9,46 @@ Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  packages/core/src/jellyfin/youtube.ts         |  48 ++
  packages/desktop/core/src/youtube.rs          | 130 ++++
  .../server/src/routes/jellyfin/youtube.ts     |  60 ++
- packages/web/src/app/link/page.tsx            |  89 ++-
- packages/web/src/app/music/page.tsx           | 585 ++++++++++++++++++
- packages/web/src/app/youtube/page.tsx         | 454 ++++++++++++++
+ packages/web/src/app/link/page.tsx            |  50 ++
+ packages/web/src/app/music/page.tsx           | 672 ++++++++++++++++++
+ packages/web/src/app/youtube/page.tsx         | 454 ++++++++++++
  packages/web/src/components/list-end.tsx      |  40 ++
- packages/web/src/features/music/lists.ts      | 101 +++
- packages/web/src/features/music/parse.test.ts | 195 ++++++
- packages/web/src/features/music/parse.ts      | 289 +++++++++
- packages/web/src/features/music/queue.ts      |  95 +++
- packages/web/src/features/youtube/account.ts  | 419 +++++++++++++
+ packages/web/src/features/music/bar.tsx       |  77 ++
+ packages/web/src/features/music/controls.tsx  | 183 +++++
+ packages/web/src/features/music/library.ts    | 142 ++++
+ packages/web/src/features/music/lists.ts      | 131 ++++
+ .../web/src/features/music/lyrics.test.ts     |  59 ++
+ packages/web/src/features/music/lyrics.ts     | 125 ++++
+ packages/web/src/features/music/menu.tsx      | 211 ++++++
+ .../web/src/features/music/now-playing.tsx    | 410 +++++++++++
+ packages/web/src/features/music/parse.test.ts | 298 ++++++++
+ packages/web/src/features/music/parse.ts      | 408 +++++++++++
+ packages/web/src/features/music/parts.tsx     | 247 +++++++
+ packages/web/src/features/music/player.tsx    | 266 +++++++
+ packages/web/src/features/music/queue.ts      | 172 +++++
+ packages/web/src/features/youtube/account.ts  | 419 +++++++++++
  packages/web/src/features/youtube/lists.ts    |  96 +++
- .../web/src/features/youtube/parse.test.ts    | 219 +++++++
- packages/web/src/features/youtube/parse.ts    | 338 ++++++++++
+ .../web/src/features/youtube/parse.test.ts    | 219 ++++++
+ packages/web/src/features/youtube/parse.ts    | 338 +++++++++
  packages/web/src/lib/hosts/shell/youtube.ts   |  12 +-
- 17 files changed, 3245 insertions(+), 7 deletions(-)
+ 26 files changed, 5347 insertions(+), 2 deletions(-)
  create mode 100644 packages/core/src/jellyfin/youtube.ts
  create mode 100644 packages/server/src/routes/jellyfin/youtube.ts
  create mode 100644 packages/web/src/app/music/page.tsx
  create mode 100644 packages/web/src/app/youtube/page.tsx
  create mode 100644 packages/web/src/components/list-end.tsx
+ create mode 100644 packages/web/src/features/music/bar.tsx
+ create mode 100644 packages/web/src/features/music/controls.tsx
+ create mode 100644 packages/web/src/features/music/library.ts
  create mode 100644 packages/web/src/features/music/lists.ts
+ create mode 100644 packages/web/src/features/music/lyrics.test.ts
+ create mode 100644 packages/web/src/features/music/lyrics.ts
+ create mode 100644 packages/web/src/features/music/menu.tsx
+ create mode 100644 packages/web/src/features/music/now-playing.tsx
  create mode 100644 packages/web/src/features/music/parse.test.ts
  create mode 100644 packages/web/src/features/music/parse.ts
+ create mode 100644 packages/web/src/features/music/parts.tsx
+ create mode 100644 packages/web/src/features/music/player.tsx
  create mode 100644 packages/web/src/features/music/queue.ts
  create mode 100644 packages/web/src/features/youtube/account.ts
  create mode 100644 packages/web/src/features/youtube/lists.ts
@@ -418,82 +436,10 @@ index 000000000..2d33a6bcd
 +
 +export default router;
 diff --git a/packages/web/src/app/link/page.tsx b/packages/web/src/app/link/page.tsx
-index d50473a8d..397df787a 100644
+index d50473a8d..319cecc7f 100644
 --- a/packages/web/src/app/link/page.tsx
 +++ b/packages/web/src/app/link/page.tsx
-@@ -16,8 +16,10 @@ import { useAction } from '@/lib/input';
- import { settings, useSetting } from '@/lib/settings';
- import { navigate, to } from '@/lib/paths';
- import { endNowPlaying } from '@/lib/playback/now-playing';
-+import { clearQueue, useMusicSteps } from '@/features/music/queue';
- import {
-   canMinimise,
-+  canPlayOn,
-   closePlayback,
-   minimisePlayback,
-   stopPlayback,
-@@ -51,6 +53,11 @@ interface LinkView {
-   back(): void;
-   stop(): void;
-   minimise?: () => void;
-+  /** Moves among the songs queued. */
-+  previous?: () => void;
-+  next?: () => void;
-+  /** What a song that ended, or never started, does. */
-+  over?: (failed: boolean) => boolean;
- }
- 
- /** Plays a pasted link in the app's player, as any player would, outside any title. */
-@@ -58,11 +65,14 @@ export function LinkPage({
-   text,
-   name,
-   startMs,
-+  music = false,
-   mini,
- }: {
-   text: string;
-   name?: string;
-   startMs?: number;
-+  /** One of the songs queued, which the next follows. */
-+  music?: boolean;
-   mini: boolean;
- }) {
-   const link = React.useMemo(() => {
-@@ -78,22 +88,29 @@ export function LinkPage({
-   useSessionPage(mini);
-   useFullWindowFor(mini);
-   React.useEffect(() => endNowPlaying, []);
-+  const steps = useMusicSteps();
-   const small = useLatest(mini);
-   const stop = React.useCallback(() => {
-     if (small.current) closePlayback();
-     else stopPlayback(to.search());
-   }, [small]);
--  const minimise = canMinimise()
--    ? () => minimisePlayback(to.search())
-+  const minimise = (music ? canPlayOn() : canMinimise())
-+    ? () => minimisePlayback(music ? to.music() : to.search())
-     : undefined;
-   const view: LinkView = {
-     mini,
-     back: () =>
--      minimise && settings.player.back.read() === 'minimise'
-+      minimise && (music || settings.player.back.read() === 'minimise')
-         ? minimise()
-         : stop(),
--    stop,
-+    stop: music
-+      ? () => {
-+          clearQueue();
-+          stop();
-+        }
-+      : stop,
-     minimise,
-+    ...(music && steps),
-   };
-   const problem = linkProblem(link);
-   if (link && !problem) {
-@@ -106,6 +123,8 @@ export function LinkPage({
+@@ -106,6 +106,8 @@ export function LinkPage({
            view={view}
          />
        );
@@ -502,19 +448,7 @@ index d50473a8d..397df787a 100644
      if (link.kind === 'youtube')
        return <YouTubeLink id={link.id} name={link.name} view={view} />;
      if (engineSource)
-@@ -193,6 +212,11 @@ function YouTubeLink({
-   view: LinkView;
- }) {
-   const stream = useYouTubeStream(id);
-+  const missing = !stream.isLoading && !stream.data;
-+  const over = useLatest(view.over);
-+  React.useEffect(() => {
-+    if (missing) over.current?.(true);
-+  }, [missing, over]);
-   if (stream.isLoading) return <Waiting name={name} view={view} />;
-   if (!stream.data) {
-     const failed = t`This video didn't load.`;
-@@ -205,6 +229,54 @@ function YouTubeLink({
+@@ -205,6 +207,54 @@ function YouTubeLink({
    return <LinkPlayer name={name} url={stream.data} view={view} />;
  }
  
@@ -569,59 +503,27 @@ index d50473a8d..397df787a 100644
  const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
  
  /** Opens the release in the app's engine, asking which file where it holds several. */
-@@ -416,7 +488,7 @@ function PlayedLink({
-     source,
-     url,
-     startMs,
--    onEnded: view.stop,
-+    onEnded: () => view.over?.(false) || view.stop(),
-     prefs,
-     subtitleStyle,
-     stream,
-@@ -432,6 +504,10 @@ function PlayedLink({
-   const { started, error } = player.state;
-   const pip = useAppPip();
-   const failure = error ?? '';
-+  const over = useLatest(view.over);
-+  React.useEffect(() => {
-+    if (error) over.current?.(true);
-+  }, [error, over]);
-   return (
-     <>
-       {!view.mini && <Cover item={item} hidden={started || pip} />}
-@@ -464,6 +540,9 @@ function PlayedLink({
-               player={controls}
-               onBack={view.back}
-               onMinimise={view.minimise}
-+              onPrevious={view.previous}
-+              onNext={view.next}
-+              steps={view.over && 'playlist'}
-             />
-           )
-         }
 diff --git a/packages/web/src/app/music/page.tsx b/packages/web/src/app/music/page.tsx
 new file mode 100644
-index 000000000..9b696ca4e
+index 000000000..1bb928a0c
 --- /dev/null
 +++ b/packages/web/src/app/music/page.tsx
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,672 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
 +import {
 +  BiArrowBack,
-+  BiExpandAlt,
-+  BiListUl,
-+  BiMusic,
++  BiHistory,
 +  BiPlay,
++  BiPlus,
 +  BiSearch,
 +  BiShuffle,
-+  BiSkipNext,
-+  BiSkipPrevious,
-+  BiStop,
++  BiSolidHeart,
 +  BiUserCircle,
 +} from 'react-icons/bi';
-+import { Button, IconButton } from '@aiostreams/ui/button';
++import { Button } from '@aiostreams/ui/button';
++import { Modal } from '@aiostreams/ui/modal';
 +import { Skeleton } from '@aiostreams/ui/skeleton';
 +import { TextInput } from '@aiostreams/ui/text-input';
 +import { cn } from '@aiostreams/ui/core/styling';
@@ -630,104 +532,88 @@ index 000000000..9b696ca4e
 +import { MediaRow } from '@/components/media/media-row';
 +import { PillTabs } from '@/components/pill-tabs';
 +import { PageBody, PageHeader } from '@/components/shell/page';
++import { MusicBar, openNowPlaying } from '@/features/music/bar';
++import { useMusicLibrary, useOwnPlaylists } from '@/features/music/library';
 +import {
-+  FOR_YOU,
++  ALBUMS,
++  EXPLORE,
++  HOME,
++  LIKED,
 +  MUSIC_VIEWS,
-+  OWN_VIEWS,
-+  radioOf,
 +  RECENT,
++  SEARCH_KINDS,
 +  useMusicList,
-+  viewWanted,
 +  type MusicView,
++  type SearchKind,
 +  type Wanted,
 +} from '@/features/music/lists';
-+import type { MusicItem, MusicRow } from '@/features/music/parse';
++import { openSongMenu } from '@/features/music/menu';
++import { NowPlaying } from '@/features/music/now-playing';
++import { Art, largePicture, SongRow } from '@/features/music/parts';
 +import {
-+  addSongs,
-+  moveTo,
-+  playSongs,
-+  shuffled,
-+  stopMusic,
-+  useQueue,
-+} from '@/features/music/queue';
++  songsFirst,
++  type MusicItem,
++  type MusicRow,
++} from '@/features/music/parse';
++import { setWatching } from '@/features/music/player';
++import { addSongs, playSongs, useQueue } from '@/features/music/queue';
 +import { useTubeAccount, useYouTubeOffered } from '@/features/youtube/account';
++import { tvLayout } from '@/lib/device';
 +import { goBackInApp, navigate, to } from '@/lib/paths';
-+import {
-+  canPlayOn,
-+  expandPlayback,
-+  isMusic,
-+  usePlayback,
-+} from '@/lib/playback/session';
 +
-+const QUEUE = 'queue';
 +/** Songs of a long playlist lined up behind what is loaded. */
 +const MOST_QUEUED = 1000;
++const LIKED_ID = 'VLLM';
++const RECENT_ID = 'FEmusic_last_played';
++/** Listed as songs that follow one another. */
++const OWN_LISTS = [LIKED_ID, RECENT_ID];
 +
-+/** One song on its own, with more like it to follow. */
-+function playAlone(song: MusicItem) {
-+  const started = playSongs([song]);
-+  if (started)
-+    radioOf(song)
-+      .then((more) => addSongs(started, more))
-+      .catch((error) => console.warn('youtube music radio', error));
++/** Plays from one of `songs` on, and shows it. A clip that was picked is watched. */
++function start(songs: MusicItem[], at: number | 'shuffle' = 0) {
++  if (at !== 'shuffle') setWatching(!!songs[at]?.video);
++  const id = playSongs(songs, at);
++  if (id) openNowPlaying();
++  return id;
 +}
++
++const openList = (id: string, params?: string) =>
++  navigate(to.music(undefined, { list: id, params }));
 +
 +function open(item: MusicItem) {
-+  if (item.kind === 'song') playAlone(item);
-+  else navigate(to.music(undefined, { list: item.id, params: item.params }));
-+}
-+
-+function Art({ item, className }: { item: MusicItem; className?: string }) {
-+  return (
-+    <span
-+      className={cn(
-+        'flex aspect-square items-center justify-center overflow-hidden bg-white/5',
-+        item.kind === 'artist' ? 'rounded-full' : 'rounded-lg',
-+        className
-+      )}
-+    >
-+      {item.picture ? (
-+        <img
-+          src={item.picture}
-+          alt=""
-+          loading="lazy"
-+          decoding="async"
-+          referrerPolicy="no-referrer"
-+          className="size-full object-cover"
-+        />
-+      ) : (
-+        <BiMusic className="size-1/3 text-[--muted]" />
-+      )}
-+    </span>
-+  );
++  // On its own, with more like it to follow.
++  if (item.kind === 'song') start([item]);
++  else openList(item.id, item.params);
 +}
 +
 +function MusicCard({ item }: { item: MusicItem }) {
++  const round = item.kind === 'artist';
 +  return (
 +    <button
 +      type="button"
 +      data-ui="music-card"
 +      data-name={item.id}
 +      onClick={() => open(item)}
-+      className={cn(
-+        'block w-full',
-+        item.kind === 'artist' ? 'text-center' : 'text-start'
-+      )}
++      onContextMenu={(e) => {
++        if (item.kind !== 'song') return;
++        e.preventDefault();
++        openSongMenu({ song: item });
++      }}
++      className={cn('group block w-full', round ? 'text-center' : 'text-start')}
 +    >
 +      <span
 +        data-focus-frame
-+        className={cn(
-+          'block',
-+          item.kind === 'artist' ? 'rounded-full' : 'rounded-lg'
-+        )}
++        className={cn('relative block', round ? 'rounded-full' : 'rounded-md')}
 +      >
-+        <Art item={item} />
++        <Art item={item} className={cn(item.video && 'aspect-video')} />
++        <span className="absolute bottom-2 end-2 flex size-11 items-center justify-center rounded-full bg-white text-2xl text-black opacity-0 shadow-lg transition-opacity group-hover:opacity-100 [[data-tv]_&]:hidden">
++          <BiPlay />
++        </span>
 +      </span>
-+      <span className="mt-2 line-clamp-2 text-sm font-medium">
++      <span className="mt-2 line-clamp-2 text-sm font-semibold">
 +        {item.title}
 +      </span>
 +      {item.lines[0] && (
-+        <span className="block truncate text-xs text-[--muted]">
++        <span className="line-clamp-2 text-xs text-[--muted]">
 +          {item.lines.join(' · ')}
 +        </span>
 +      )}
@@ -735,73 +621,41 @@ index 000000000..9b696ca4e
 +  );
 +}
 +
-+function SongRow({
-+  item,
-+  playing,
-+  start,
-+  onPlay,
-+}: {
-+  item: MusicItem;
-+  playing: boolean;
-+  start?: boolean;
-+  onPlay(): void;
-+}) {
-+  return (
-+    <button
-+      type="button"
-+      data-ui="song"
-+      data-name={item.id}
-+      data-nav-start={start || undefined}
-+      aria-current={playing || undefined}
-+      onClick={onPlay}
-+      className={cn(
-+        'flex w-full items-center gap-4 rounded-lg p-2 text-start transition-colors hover:bg-white/5 focus-visible:bg-white/10',
-+        playing && 'bg-white/10'
-+      )}
-+    >
-+      <Art item={item} className="w-12 flex-none" />
-+      <span className="min-w-0 flex-1">
-+        <span className="block truncate font-medium">{item.title}</span>
-+        <span className="block truncate text-sm text-[--muted]">
-+          {item.lines.join(' · ')}
-+        </span>
-+      </span>
-+      {item.length && (
-+        <span className="flex-none text-sm tabular-nums text-[--muted]">
-+          {item.length}
-+        </span>
-+      )}
-+    </button>
-+  );
-+}
++const GRID =
++  'grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-4 gap-y-6';
 +
-+/** Rows of cards, or of songs where that is what they hold. */
++/** Rows of cards, or songs under each other. */
 +function Rows({
 +  rows,
 +  name,
-+  songs = false,
-+  playing,
++  listed = false,
++  numbered = false,
++  playlist,
 +  onSong,
 +}: {
 +  rows: MusicRow[];
 +  name: string;
-+  /** Lists songs under each other, as an album or a playlist does. */
-+  songs?: boolean;
-+  playing?: string;
-+  onSong?: (song: MusicItem) => void;
++  /** Songs come as a list, as in an album, a playlist or a search. */
++  listed?: boolean;
++  numbered?: boolean;
++  playlist?: string;
++  onSong(song: MusicItem, among: MusicItem[]): void;
 +}) {
++  const queue = useQueue();
++  const playing = queue?.songs[queue.at]?.id;
 +  return rows.map((row, i) =>
-+    songs && row.items.every((item) => item.kind === 'song') ? (
++    listed && row.items.every((item) => item.kind === 'song') ? (
 +      <section key={i} className="space-y-3">
 +        {row.title && <h2 className="text-xl font-semibold">{row.title}</h2>}
-+        <div className="max-w-4xl">
-+          {row.items.map((item, n) => (
++        <div>
++          {row.items.map((song, n) => (
 +            <SongRow
-+              key={item.id}
-+              item={item}
-+              playing={item.id === playing}
-+              start={!i && !n}
-+              onPlay={() => (onSong ?? playAlone)(item)}
++              key={song.id}
++              song={song}
++              number={numbered ? n + 1 : undefined}
++              playing={song.id === playing}
++              playlist={playlist}
++              onPlay={() => onSong(song, row.items)}
 +            />
 +          ))}
 +        </div>
@@ -823,16 +677,18 @@ index 000000000..9b696ca4e
 +        </div>
 +      </section>
 +    ) : row.title ? (
-+      <MediaRow key={i} id={`${name}-${i}`} title={row.title} shape="square">
++      <MediaRow
++        key={i}
++        id={`${name}-${i}`}
++        title={row.title}
++        shape={row.items.every((item) => item.video) ? 'wide' : 'square'}
++      >
 +        {row.items.map((item) => (
 +          <MusicCard key={item.id} item={item} />
 +        ))}
 +      </MediaRow>
 +    ) : (
-+      <div
-+        key={i}
-+        className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-x-4 gap-y-6"
-+      >
++      <div key={i} className={GRID}>
 +        {row.items.map((item) => (
 +          <MusicCard key={item.id} item={item} />
 +        ))}
@@ -857,37 +713,46 @@ index 000000000..9b696ca4e
 +  return all;
 +}
 +
++const Loading = () => (
++  <div className={GRID}>
++    {Array.from({ length: 12 }, (_, i) => (
++      <Skeleton key={i} className="aspect-square h-auto w-full rounded-md" />
++    ))}
++  </div>
++);
++
 +function List({
 +  wanted,
 +  name,
 +  signedIn,
-+  before,
++  title,
 +}: {
 +  wanted: Wanted;
 +  name: string;
 +  signedIn: boolean;
-+  before?: React.ReactNode;
++  /** For a list that doesn't say. */
++  title?: string;
 +}) {
 +  const list = useMusicList(wanted, signedIn);
-+  const queue = useQueue();
-+  const playing = queue?.songs[queue.at]?.id;
 +  const first = list.data?.pages[0];
++  const id = 'id' in wanted ? wanted.id : '';
 +  const rows = React.useMemo(
-+    () => joined(list.data?.pages.flatMap((page) => page.rows) ?? []),
++    () =>
++      songsFirst(joined(list.data?.pages.flatMap((page) => page.rows) ?? [])),
 +    [list.data]
 +  );
 +  const songs = rows
 +    .flatMap((row) => row.items)
 +    .filter((item) => item.kind === 'song');
-+  // An album or a playlist, whose songs follow one another.
++  const album = id.startsWith('MPREb');
++  const playlist = id.startsWith('VL');
++  // Whose songs follow one another.
 +  const whole =
-+    'id' in wanted &&
-+    (/^(VL|MPREb)/.test(wanted.id) || wanted.id === RECENT) &&
-+    songs.length > 0;
++    (album || playlist || OWN_LISTS.includes(id)) && songs.length > 0;
 +  /** Plays what is loaded, and lines up the rest of it as it comes. */
-+  const play = async (from: MusicItem[], at = 0) => {
-+    const started = playSongs(from, at);
-+    if (!started || from !== songs) return;
++  const play = async (at: number | 'shuffle' = 0) => {
++    const started = start(songs, at);
++    if (!started) return;
 +    let { hasNextPage, fetchNextPage } = list;
 +    let count = songs.length;
 +    while (hasNextPage && count < MOST_QUEUED) {
@@ -900,46 +765,45 @@ index 000000000..9b696ca4e
 +      ({ hasNextPage, fetchNextPage } = next);
 +    }
 +  };
-+  if (list.isLoading)
-+    return (
-+      <>
-+        {before}
-+        <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-4">
-+          {Array.from({ length: 10 }, (_, i) => (
-+            <Skeleton
-+              key={i}
-+              className="aspect-square h-auto w-full rounded-lg"
-+            />
-+          ))}
-+        </div>
-+      </>
-+    );
++  if (list.isLoading) return <Loading />;
++  const heading = first?.title ?? title;
++  const picture = largePicture(
++    first?.picture ?? (whole ? songs[0].picture : undefined)
++  );
 +  return (
 +    <>
-+      {before}
-+      {(first?.title || whole) && (
-+        <div className="flex flex-wrap items-center gap-6">
-+          {first?.picture && (
-+            <img
-+              src={first.picture}
-+              alt=""
-+              referrerPolicy="no-referrer"
-+              className="size-40 flex-none rounded-lg object-cover"
-+            />
++      {(heading || whole) && (
++        <div className="flex flex-wrap items-end gap-6">
++          {id === LIKED_ID ? (
++            <span className="flex size-44 flex-none items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 to-pink-400 text-7xl shadow-2xl">
++              <BiSolidHeart />
++            </span>
++          ) : (
++            picture && (
++              <img
++                src={picture}
++                alt=""
++                referrerPolicy="no-referrer"
++                className={cn(
++                  'size-44 flex-none object-cover shadow-2xl',
++                  id.startsWith('UC') ? 'rounded-full' : 'rounded-md'
++                )}
++              />
++            )
 +          )}
 +          <div className="min-w-0 flex-1 space-y-3">
-+            {first?.title && (
-+              <h2 className="text-2xl font-bold">{first.title}</h2>
++            {heading && (
++              <h2 className="text-4xl font-bold tracking-tight">{heading}</h2>
 +            )}
 +            {first?.about && <p className="text-[--muted]">{first.about}</p>}
-+            {whole && (
++            {(whole || songs.length > 1) && (
 +              <div className="flex flex-wrap gap-2">
 +                <Button
 +                  intent="white"
 +                  className="rounded-full"
 +                  leftIcon={<BiPlay className="text-xl" />}
 +                  data-nav-start
-+                  onClick={() => void play(songs)}
++                  onClick={() => void play()}
 +                >
 +                  <Trans>Play</Trans>
 +                </Button>
@@ -947,7 +811,7 @@ index 000000000..9b696ca4e
 +                  intent="gray-subtle"
 +                  className="rounded-full"
 +                  leftIcon={<BiShuffle className="text-xl" />}
-+                  onClick={() => void play(shuffled(songs))}
++                  onClick={() => void play('shuffle')}
 +                >
 +                  <Trans>Shuffle</Trans>
 +                </Button>
@@ -961,12 +825,15 @@ index 000000000..9b696ca4e
 +          <Rows
 +            rows={rows}
 +            name={name}
-+            songs={'search' in wanted || whole || !!first?.title}
-+            playing={playing}
-+            onSong={
++            listed={'search' in wanted || !!heading || whole}
++            numbered={album}
++            playlist={playlist && id !== LIKED_ID ? id : undefined}
++            onSong={(song, among) =>
 +              whole
-+                ? (song) => void play(songs, songs.indexOf(song))
-+                : undefined
++                ? void play(songs.indexOf(song))
++                : heading
++                  ? start(among, among.indexOf(song))
++                  : open(song)
 +            }
 +          />
 +          <ListEnd
@@ -992,88 +859,177 @@ index 000000000..9b696ca4e
 +  );
 +}
 +
-+/** The account's own mixes, above what everyone gets. */
-+function ForYou({ signedIn }: { signedIn: boolean }) {
-+  const list = useMusicList(FOR_YOU, signedIn);
-+  const rows = list.data?.pages[0]?.rows.filter((row) => row.title) ?? [];
-+  return <Rows rows={rows} name="for-you" />;
-+}
-+
-+/** What plays, with what a remote needs to steer it from here. */
-+function NowPlaying() {
-+  const queue = useQueue();
-+  const playback = usePlayback();
-+  if (!queue || !isMusic(playback)) return null;
-+  const song = queue.songs[queue.at];
-+  const buttons: [string, React.ReactElement, () => void, boolean?][] = [
-+    [
-+      t`Previous song`,
-+      <BiSkipPrevious />,
-+      () => moveTo(queue.at - 1),
-+      !queue.at,
-+    ],
-+    [
-+      t`Next song`,
-+      <BiSkipNext />,
-+      () => moveTo(queue.at + 1),
-+      queue.at + 1 >= queue.songs.length,
-+    ],
-+    [t`Up next`, <BiListUl />, () => navigate(to.music(QUEUE))],
-+    [t`Open the player`, <BiExpandAlt />, expandPlayback],
-+    [t`Stop`, <BiStop />, stopMusic],
-+  ];
++function Tile({
++  icon,
++  item,
++  label,
++  onClick,
++}: {
++  icon?: React.ReactNode;
++  item?: MusicItem;
++  label: string;
++  onClick(): void;
++}) {
 +  return (
-+    <div
-+      data-ui="music-playing"
-+      className="flex max-w-4xl items-center gap-4 rounded-xl bg-gray-900 p-3"
++    <button
++      type="button"
++      data-ui="music-tile"
++      onClick={onClick}
++      className="flex h-16 min-w-0 items-center gap-4 overflow-hidden rounded-md bg-white/[0.07] pe-4 text-start font-semibold transition-colors hover:bg-white/15 focus-visible:bg-white/20"
 +    >
-+      <Art item={song} className="w-14 flex-none" />
-+      <div className="min-w-0 flex-1">
-+        <p className="truncate font-semibold">{song.title}</p>
-+        <p className="truncate text-sm text-[--muted]">{song.lines[0]}</p>
-+      </div>
-+      {buttons.map(([label, icon, onClick, off]) => (
-+        <IconButton
-+          key={label}
-+          intent="gray-subtle"
-+          className="rounded-full"
-+          icon={icon}
-+          aria-label={label}
-+          disabled={off}
-+          onClick={onClick}
-+        />
-+      ))}
-+    </div>
-+  );
-+}
-+
-+function UpNext() {
-+  const queue = useQueue();
-+  if (!queue)
-+    return (
-+      <p className="text-[--muted]">
-+        <Trans>Nothing is playing.</Trans>
-+      </p>
-+    );
-+  return (
-+    <div className="max-w-4xl">
-+      {queue.songs.map((song, i) =>
-+        i < queue.at ? null : (
-+          <SongRow
-+            key={song.id}
-+            item={song}
-+            playing={i === queue.at}
-+            start={i === queue.at}
-+            onPlay={() => (i === queue.at ? expandPlayback() : moveTo(i))}
-+          />
-+        )
++      {item ? (
++        <Art item={item} className="h-full flex-none rounded-none" />
++      ) : (
++        <span className="flex aspect-square h-full flex-none items-center justify-center bg-gradient-to-br from-indigo-500 to-pink-400 text-2xl">
++          {icon}
++        </span>
 +      )}
-+    </div>
++      <span className="line-clamp-2 min-w-0">{label}</span>
++    </button>
 +  );
 +}
 +
++const TILES = 'grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-3';
++const HOME_PLAYLISTS = 6;
++
++function LikedTile() {
++  return (
++    <Tile
++      icon={<BiSolidHeart />}
++      label={t`Liked songs`}
++      onClick={() => openList(LIKED_ID)}
++    />
++  );
++}
++
++/** What a profile comes back to, above what everyone gets. */
++function Mine() {
++  const { playlists } = useOwnPlaylists();
++  const recent = useMusicList(RECENT, true);
++  const songs = (recent.data?.pages[0]?.rows ?? [])
++    .flatMap((row) => row.items)
++    .filter((item) => item.kind === 'song')
++    .slice(0, 20);
++  return (
++    <>
++      <div className={TILES}>
++        <LikedTile />
++        {playlists.slice(0, HOME_PLAYLISTS).map((item) => (
++          <Tile
++            key={item.id}
++            item={item}
++            label={item.title}
++            onClick={() => open(item)}
++          />
++        ))}
++      </div>
++      {songs.length > 0 && (
++        <MediaRow id="music-again" title={t`Listen again`} shape="square">
++          {songs.map((song) => (
++            <MusicCard key={song.id} item={song} />
++          ))}
++        </MediaRow>
++      )}
++    </>
++  );
++}
++
++function Library() {
++  const { playlists, isLoading } = useOwnPlaylists();
++  const { create } = useMusicLibrary();
++  const albums = useMusicList(ALBUMS, true);
++  const saved = (albums.data?.pages ?? []).flatMap((page) =>
++    page.rows.flatMap((row) => row.items)
++  );
++  const [naming, setNaming] = React.useState(false);
++  const [name, setName] = React.useState('');
++  const make = () => {
++    const title = name.trim();
++    if (!title) return;
++    setNaming(false);
++    setName('');
++    void create(title);
++  };
++  return (
++    <>
++      <div className={TILES}>
++        <LikedTile />
++        <Tile
++          icon={<BiHistory />}
++          label={t`Recently played`}
++          onClick={() => openList(RECENT_ID)}
++        />
++        <Tile
++          icon={<BiPlus />}
++          label={t`New playlist`}
++          onClick={() => setNaming(true)}
++        />
++      </div>
++      <section className="space-y-3">
++        <h2 className="text-xl font-semibold">
++          <Trans>Playlists</Trans>
++        </h2>
++        {isLoading ? (
++          <Loading />
++        ) : playlists.length ? (
++          <div className={GRID}>
++            {playlists.map((item) => (
++              <MusicCard key={item.id} item={item} />
++            ))}
++          </div>
++        ) : (
++          <p className="text-[--muted]">
++            <Trans>Playlists you make or save show here.</Trans>
++          </p>
++        )}
++      </section>
++      {saved.length > 0 && (
++        <section className="space-y-3">
++          <h2 className="text-xl font-semibold">
++            <Trans>Albums</Trans>
++          </h2>
++          <div className={GRID}>
++            {saved.map((item) => (
++              <MusicCard key={item.id} item={item} />
++            ))}
++          </div>
++        </section>
++      )}
++      <Modal
++        data-ui="dialog"
++        data-name="new-playlist"
++        open={naming}
++        onOpenChange={setNaming}
++        title={t`New playlist`}
++        contentClass="max-w-md"
++      >
++        <div className="flex gap-2">
++          <TextInput
++            autoFocus
++            value={name}
++            onValueChange={setName}
++            placeholder={t`Name`}
++            onKeyDown={(e) => e.key === 'Enter' && make()}
++          />
++          <Button
++            intent="white"
++            className="flex-none rounded-full"
++            disabled={!name.trim()}
++            onClick={make}
++          >
++            <Trans>Make</Trans>
++          </Button>
++        </div>
++      </Modal>
++    </>
++  );
++}
++
++const PLAYING = 'playing';
 +const isView = (view: string | undefined): view is MusicView =>
 +  MUSIC_VIEWS.includes(view as MusicView);
++const isKind = (kind: string | undefined): kind is SearchKind =>
++  !!kind && kind in SEARCH_KINDS;
 +
 +export function MusicPage({
 +  view,
@@ -1081,6 +1037,7 @@ index 000000000..9b696ca4e
 +  params,
 +  term,
 +}: {
++  /** What a search is narrowed to, where there is one. */
 +  view?: string;
 +  list?: string;
 +  params?: string;
@@ -1091,26 +1048,33 @@ index 000000000..9b696ca4e
 +  const signedIn = !!account.data;
 +  const [typed, setTyped] = React.useState(term ?? '');
 +  React.useEffect(() => setTyped(term ?? ''), [term]);
++  if (view === PLAYING) return <NowPlaying />;
 +  const current = isView(view) ? view : 'home';
 +  const labels: Record<MusicView, string> = {
 +    home: t`Home`,
 +    explore: t`Explore`,
-+    liked: t`Liked songs`,
-+    playlists: t`Playlists`,
-+    albums: t`Albums`,
-+    recent: t`Recently played`,
++    library: t`Library`,
 +  };
++  const kinds: Record<SearchKind, string> = {
++    songs: t`Songs`,
++    videos: t`Videos`,
++    albums: t`Albums`,
++    artists: t`Artists`,
++    playlists: t`Playlists`,
++  };
++  const kind = isKind(view) ? view : undefined;
 +  const wanted: Wanted = term
-+    ? { search: term }
++    ? { search: term, kind }
 +    : list
-+      ? { id: list, params }
-+      : viewWanted(current);
-+  const inside = !!term || !!list || view === QUEUE;
-+  const ownOnly = !inside && OWN_VIEWS.includes(current) && !signedIn;
++      ? { id: list, params, own: OWN_LISTS.includes(list) || undefined }
++      : current === 'explore'
++        ? EXPLORE
++        : HOME;
++  const inside = !!term || !!list;
 +  return (
 +    <PageBody>
 +      <PageHeader
-+        title={view === QUEUE ? t`Up next` : t`Music`}
++        title={t`Music`}
 +        bar={
 +          <>
 +            {inside && (
@@ -1126,13 +1090,13 @@ index 000000000..9b696ca4e
 +                name="music-view"
 +                pick="press"
 +                options={MUSIC_VIEWS.filter(
-+                  (value) => signedIn || !OWN_VIEWS.includes(value)
++                  (value) => signedIn || value !== 'library'
 +                ).map((value) => ({ value, label: labels[value] }))}
 +                value={current}
 +                onChange={(next) => navigate(to.music(next), { replace: true })}
 +              />
 +            )}
-+            {!list && view !== QUEUE && (
++            {!list && (
 +              <TextInput
 +                type="search"
 +                autoComplete="off"
@@ -1142,12 +1106,34 @@ index 000000000..9b696ca4e
 +                onKeyDown={(e) => {
 +                  const text = typed.trim();
 +                  if (e.key === 'Enter' && text)
-+                    navigate(to.music(undefined, { search: text }));
++                    navigate(to.music(kind, { search: text }));
 +                }}
 +                placeholder={t`Search songs, artists and albums`}
 +                leftIcon={<BiSearch className="text-xl" />}
 +                data-ui="music-search"
 +                fieldClass="w-72"
++              />
++            )}
++            {term && (
++              <PillTabs
++                name="music-kind"
++                pick="press"
++                options={[
++                  { value: 'all', label: t`All` },
++                  ...Object.entries(kinds).map(([value, label]) => ({
++                    value,
++                    label,
++                  })),
++                ]}
++                value={kind ?? 'all'}
++                onChange={(next) =>
++                  navigate(
++                    to.music(next === 'all' ? undefined : next, {
++                      search: term,
++                    }),
++                    { replace: true }
++                  )
++                }
 +              />
 +            )}
 +            {!inside && account.data === null && (
@@ -1167,23 +1153,28 @@ index 000000000..9b696ca4e
 +        </p>
 +      ) : (
 +        <div className="space-y-8">
-+          {canPlayOn() && <NowPlaying />}
-+          {view === QUEUE ? (
-+            <UpNext />
-+          ) : account.isLoading || ownOnly ? (
-+            <Skeleton className="h-44 max-w-xl" />
++          {tvLayout() && <MusicBar />}
++          {account.isLoading ? (
++            <Loading />
++          ) : !inside && current === 'library' && signedIn ? (
++            <Library />
 +          ) : (
-+            <List
-+              key={JSON.stringify(wanted)}
-+              wanted={wanted}
-+              name={current}
-+              signedIn={signedIn}
-+              before={
-+                !inside && current === 'home' && signedIn ? (
-+                  <ForYou signedIn />
-+                ) : undefined
-+              }
-+            />
++            <>
++              {!inside && current === 'home' && signedIn && <Mine />}
++              <List
++                key={JSON.stringify(wanted)}
++                wanted={wanted}
++                name={current}
++                signedIn={signedIn}
++                title={
++                  list === LIKED_ID
++                    ? t`Liked songs`
++                    : list === RECENT_ID
++                      ? t`Recently played`
++                      : undefined
++                }
++              />
++            </>
 +          )}
 +        </div>
 +      )}
@@ -1696,52 +1687,469 @@ index 000000000..d3386428a
 +    </div>
 +  );
 +}
+diff --git a/packages/web/src/features/music/bar.tsx b/packages/web/src/features/music/bar.tsx
+new file mode 100644
+index 000000000..2d909682e
+--- /dev/null
++++ b/packages/web/src/features/music/bar.tsx
+@@ -0,0 +1,77 @@
++import { t } from '@lingui/core/macro';
++import React from 'react';
++import { LuVolume2, LuVolumeX, LuX } from 'react-icons/lu';
++import { cn } from '@aiostreams/ui/core/styling';
++import { tvLayout } from '@/lib/device';
++import { navigate, to } from '@/lib/paths';
++import { isMusic, usePlayback } from '@/lib/playback/session';
++import { RoundButton, SongTime, Transport } from './controls';
++import { Art, Heart, Slider } from './parts';
++import { useMusicPlayer } from './player';
++import { stopMusic, useQueue } from './queue';
++
++export const openNowPlaying = () => navigate(to.music('playing'));
++
++/** What plays, along the bottom of every page; on a TV, atop Music's own. */
++export function MusicBar() {
++  const queue = useQueue();
++  const playback = usePlayback();
++  const player = useMusicPlayer();
++  if (!queue || !isMusic(playback)) return null;
++  const song = queue.songs[queue.at];
++  const tv = tvLayout();
++  return (
++    <div
++      data-ui="music-bar"
++      className={cn(
++        'flex items-center gap-4 bg-gray-900/95 px-4 py-2',
++        tv
++          ? 'rounded-xl'
++          : 'sticky bottom-[--nav-bar] z-30 border-t border-white/10 backdrop-blur'
++      )}
++    >
++      <div className="flex min-w-0 flex-1 items-center gap-1 lg:max-w-sm">
++        <button
++          type="button"
++          data-ui="music-open"
++          aria-label={t`Now playing`}
++          onClick={openNowPlaying}
++          className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-start hover:bg-white/5"
++        >
++          <Art item={song} className="w-12 flex-none" />
++          <span className="min-w-0">
++            <span className="block truncate font-semibold">{song.title}</span>
++            <span className="block truncate text-sm text-[--muted]">
++              {song.lines[0]}
++            </span>
++          </span>
++        </button>
++        <Heart song={song} className="max-sm:hidden" />
++      </div>
++      <SongTime className="hidden flex-1 lg:flex" />
++      <Transport />
++      {player && !tv && (
++        <div className="hidden items-center gap-1 xl:flex">
++          <RoundButton
++            label={player.state.muted ? t`Unmute` : t`Mute`}
++            onClick={player.toggleMute}
++          >
++            {player.state.muted ? <LuVolumeX /> : <LuVolume2 />}
++          </RoundButton>
++          <Slider
++            skip
++            className="w-24"
++            label={t`Volume`}
++            value={player.state.muted ? 0 : player.state.volume}
++            max={1}
++            step={0.05}
++            onChange={player.setVolume}
++          />
++        </div>
++      )}
++      <RoundButton label={t`Stop`} onClick={stopMusic}>
++        <LuX />
++      </RoundButton>
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/music/controls.tsx b/packages/web/src/features/music/controls.tsx
+new file mode 100644
+index 000000000..1c46b7e0e
+--- /dev/null
++++ b/packages/web/src/features/music/controls.tsx
+@@ -0,0 +1,183 @@
++import { t } from '@lingui/core/macro';
++import React from 'react';
++import {
++  LuPause,
++  LuPlay,
++  LuRepeat,
++  LuRepeat1,
++  LuShuffle,
++  LuSkipBack,
++  LuSkipForward,
++} from 'react-icons/lu';
++import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
++import { cn } from '@aiostreams/ui/core/styling';
++import { clock } from '@/lib/format';
++import { usePlayhead, type Playhead } from '@/lib/playback/playhead';
++import type { PlayerController } from '@/lib/playback/controller';
++import { secondsOf } from './lyrics';
++import { Slider } from './parts';
++import { previous, useMusicPlayer } from './player';
++import { nextRepeat, step, toggleShuffle, useQueue, useRepeat } from './queue';
++
++const SEEK_MS = 5_000;
++
++export function RoundButton({
++  label,
++  on,
++  onClick,
++  className,
++  children,
++  ...rest
++}: {
++  label: string;
++  on?: boolean;
++  onClick(): void;
++  className?: string;
++  children: React.ReactNode;
++} & Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, 'disabled'>) {
++  return (
++    <button
++      type="button"
++      data-ui="music-button"
++      aria-label={label}
++      title={label}
++      aria-pressed={on}
++      onClick={onClick}
++      className={cn(
++        'flex size-11 flex-none items-center justify-center rounded-full text-xl transition-colors hover:bg-white/10 focus-visible:bg-white/20 disabled:opacity-40',
++        on && 'text-brand-300',
++        className
++      )}
++      {...rest}
++    >
++      {children}
++    </button>
++  );
++}
++
++export function PlayButton({
++  className,
++  start,
++}: {
++  className?: string;
++  start?: boolean;
++}) {
++  const player = useMusicPlayer();
++  const waiting = !player?.state.started || player.state.waiting;
++  const paused = !!player?.state.paused;
++  return (
++    <button
++      type="button"
++      data-ui="music-play"
++      data-nav-start={start || undefined}
++      aria-label={paused ? t`Play` : t`Pause`}
++      onClick={() => player?.togglePlay()}
++      className={cn(
++        'flex flex-none items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105',
++        className
++      )}
++    >
++      {waiting && !paused ? (
++        <LoadingSpinner className="size-6" />
++      ) : paused ? (
++        <LuPlay className="ms-0.5 fill-current" />
++      ) : (
++        <LuPause className="fill-current" />
++      )}
++    </button>
++  );
++}
++
++export function Transport({ large = false }: { large?: boolean }) {
++  const player = useMusicPlayer();
++  const queue = useQueue();
++  const repeat = useRepeat();
++  const repeats = {
++    off: t`Repeat`,
++    all: t`Repeating all`,
++    one: t`Repeating this song`,
++  };
++  const size = large ? 'size-14 text-3xl' : undefined;
++  return (
++    <div
++      className={cn(
++        'flex items-center',
++        large ? 'justify-between gap-2' : 'gap-1'
++      )}
++    >
++      <RoundButton
++        label={t`Shuffle`}
++        on={!!queue?.unshuffled}
++        onClick={toggleShuffle}
++      >
++        <LuShuffle />
++      </RoundButton>
++      <RoundButton
++        label={t`Previous song`}
++        className={size}
++        onClick={() => previous(player)}
++      >
++        <LuSkipBack className="fill-current" />
++      </RoundButton>
++      <PlayButton
++        start={large}
++        className={large ? 'size-16 text-3xl' : 'size-10 text-xl'}
++      />
++      <RoundButton
++        label={t`Next song`}
++        className={size}
++        onClick={() => step(1)}
++      >
++        <LuSkipForward className="fill-current" />
++      </RoundButton>
++      <RoundButton
++        label={repeats[repeat]}
++        on={repeat !== 'off'}
++        onClick={nextRepeat}
++      >
++        {repeat === 'one' ? <LuRepeat1 /> : <LuRepeat />}
++      </RoundButton>
++    </div>
++  );
++}
++
++const STILL: Playhead = {
++  positionMs: 0,
++  buffered: [],
++  subscribe: () => () => {},
++};
++/** Where the song is, in the steps a second hand makes. */
++const useSeconds = (player: PlayerController | null) =>
++  usePlayhead(player?.playhead ?? STILL, (h) =>
++    Math.floor(h.positionMs / 1000)
++  );
++
++export function SongTime({ className }: { className?: string }) {
++  const player = useMusicPlayer();
++  const queue = useQueue();
++  const seconds = useSeconds(player);
++  const total =
++    (player?.state.durationMs ?? 0) / 1000 ||
++    secondsOf(queue?.songs[queue.at]?.length) ||
++    0;
++  return (
++    <div
++      className={cn(
++        'flex items-center gap-3 text-xs tabular-nums text-[--muted]',
++        className
++      )}
++    >
++      <span className="w-10 text-end">{clock(seconds * 1000)}</span>
++      <Slider
++        className="min-w-0 flex-1"
++        label={t`Seek`}
++        value={seconds * 1000}
++        max={total * 1000}
++        step={SEEK_MS}
++        text={clock(seconds * 1000)}
++        onChange={(ms) => player?.seek(ms)}
++      />
++      <span className="w-10">{clock(total * 1000)}</span>
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/music/library.ts b/packages/web/src/features/music/library.ts
+new file mode 100644
+index 000000000..34c4cec4d
+--- /dev/null
++++ b/packages/web/src/features/music/library.ts
+@@ -0,0 +1,142 @@
++import { t } from '@lingui/core/macro';
++import React from 'react';
++import { useQueryClient } from '@tanstack/react-query';
++import { useSession } from '@/lib/jellyfin/session';
++import { createLive, useLive } from '@/lib/live-value';
++import { toast } from '@/lib/toast';
++import { askTube, useTubeAccount } from '@/features/youtube/account';
++import { LIKED, PLAYLISTS, useMusicList } from './lists';
++import type { MusicItem } from './parse';
++
++/* What a profile changes in its own library, on its own account. */
++
++/** Hearts pressed here, ahead of the list that has them. */
++const hearts = createLive<ReadonlyMap<string, boolean>>(new Map());
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube's API */
++const plainId = (playlist: string) => playlist.replace(/^VL/, '');
++
++export function useMusicLibrary() {
++  const { client, user } = useSession();
++  const queries = useQueryClient();
++  const userId = user.Id!;
++  const signedIn = !!useTubeAccount().data;
++  return React.useMemo(() => {
++    const send = async (name: string, body: object) => {
++      const answer = (await askTube(client, userId, name, body)) as {
++        status?: string;
++        playlistId?: string;
++      };
++      if (answer.status && answer.status !== 'STATUS_SUCCEEDED')
++        throw new Error(answer.status);
++      return answer;
++    };
++    const refresh = (id?: string) =>
++      void queries.invalidateQueries({
++        predicate: ({ queryKey: [a, b, , c, wanted] }) =>
++          a === 'youtube' &&
++          b === userId &&
++          c === 'music' &&
++          (wanted as { id?: string }).id ===
++            (id ?? ('id' in PLAYLISTS && PLAYLISTS.id)),
++      });
++    const edit = (playlist: string, action: object) =>
++      send('browse/edit_playlist', {
++        playlistId: plainId(playlist),
++        actions: [action],
++      });
++    const orSay = async (work: () => Promise<unknown>, done?: string) => {
++      try {
++        await work();
++        if (done) toast.success(done);
++        return true;
++      } catch (error) {
++        console.warn('youtube music library', error);
++        toast.error(t`YouTube Music didn't save that.`);
++        return false;
++      }
++    };
++    return {
++      signedIn,
++      async like(song: MusicItem, on: boolean) {
++        const was = hearts.get().get(song.id);
++        const mark = (value: boolean | undefined) => {
++          const next = new Map(hearts.get());
++          if (value === undefined) next.delete(song.id);
++          else next.set(song.id, value);
++          hearts.set(next);
++        };
++        mark(on);
++        const ok = await orSay(() =>
++          send(on ? 'like/like' : 'like/removelike', {
++            target: { videoId: song.id },
++          })
++        );
++        if (ok) refresh('VLLM');
++        else mark(was);
++      },
++      add: ({ id, title: name }: MusicItem, song: MusicItem) =>
++        orSay(
++          async () => {
++            await edit(id, {
++              action: 'ACTION_ADD_VIDEO',
++              addedVideoId: song.id,
++            });
++            refresh(id);
++          },
++          t`Added to ${name}`
++        ),
++      create: (title: string, song?: MusicItem) =>
++        orSay(
++          async () => {
++            await send('playlist/create', {
++              title,
++              privacyStatus: 'PRIVATE',
++              videoIds: song ? [song.id] : [],
++            });
++            refresh();
++          },
++          t`Playlist made`
++        ),
++      remove: (playlist: string, song: MusicItem) =>
++        orSay(async () => {
++          await edit(playlist, {
++            action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID',
++            removedVideoId: song.id,
++          });
++          refresh(playlist);
++        }),
++    };
++  }, [client, userId, queries, signedIn]);
++}
++/* eslint-enable lingui/no-unlocalized-strings */
++
++export function useOwnPlaylists() {
++  const { signedIn } = useMusicLibrary();
++  const list = useMusicList(PLAYLISTS, signedIn);
++  const playlists = React.useMemo(
++    () =>
++      (list.data?.pages ?? [])
++        .flatMap((page) => page.rows.flatMap((row) => row.items))
++        .filter(
++          (item) => item.kind === 'playlist' && !/^(VL)?LM$/.test(item.id)
++        ),
++    [list.data]
++  );
++  return { ...list, playlists };
++}
++
++/** Whether a song has a heart, as far as the liked songs are loaded. */
++export function useLiked(): (id: string) => boolean {
++  const { signedIn } = useMusicLibrary();
++  const { data } = useMusicList(LIKED, signedIn);
++  const pressed = useLive(hearts);
++  return React.useMemo(() => {
++    const ids = new Set(
++      data?.pages.flatMap((p) =>
++        p.rows.flatMap((r) => r.items.map((i) => i.id))
++      )
++    );
++    return (id: string) => pressed.get(id) ?? ids.has(id);
++  }, [data, pressed]);
++}
 diff --git a/packages/web/src/features/music/lists.ts b/packages/web/src/features/music/lists.ts
 new file mode 100644
-index 000000000..978a6fe3c
+index 000000000..c90db4dc1
 --- /dev/null
 +++ b/packages/web/src/features/music/lists.ts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,131 @@
 +import { useInfiniteQuery } from '@tanstack/react-query';
 +import { useSession } from '@/lib/jellyfin/session';
 +import { askMusic, SignedOutError } from '@/features/youtube/account';
 +import { useAskTube } from '@/features/youtube/lists';
-+import { musicFrom, parseMusic, type MusicItem, type MusicList } from './parse';
++import {
++  musicFrom,
++  parseMusic,
++  videoBeside,
++  type MusicItem,
++  type MusicList,
++} from './parse';
 +
-+export const MUSIC_VIEWS = [
-+  'home',
-+  'explore',
-+  'liked',
-+  'playlists',
-+  'albums',
-+  'recent',
-+] as const;
++export const MUSIC_VIEWS = ['home', 'explore', 'library'] as const;
 +export type MusicView = (typeof MUSIC_VIEWS)[number];
-+/** Those only an account has. */
-+export const OWN_VIEWS: MusicView[] = [
-+  'liked',
-+  'playlists',
-+  'albums',
-+  'recent',
-+];
 +
++/** `kind` narrows a search to one kind of thing. */
 +export type Wanted =
-+  { search: string } | { id: string; params?: string; own?: boolean };
++  | { search: string; kind?: SearchKind }
++  | { id: string; params?: string; own?: boolean };
 +
 +/* eslint-disable lingui/no-unlocalized-strings -- YouTube's names for them */
-+export const FOR_YOU: Wanted = { id: 'FEtopics_music', own: true };
-+export const RECENT = 'FEmusic_last_played';
-+const VIEW_LISTS: Record<MusicView, Wanted> = {
-+  home: { id: 'FEmusic_home' },
-+  explore: { id: 'FEmusic_explore' },
-+  liked: { id: 'VLLM', own: true },
-+  playlists: { id: 'FEmusic_liked_playlists', own: true },
-+  albums: { id: 'FEmusic_liked_albums', own: true },
-+  recent: { id: RECENT, own: true },
-+};
-+/* eslint-enable lingui/no-unlocalized-strings */
++export const HOME: Wanted = { id: 'FEmusic_home' };
++export const EXPLORE: Wanted = { id: 'FEmusic_explore' };
++export const LIKED: Wanted = { id: 'VLLM', own: true };
++export const PLAYLISTS: Wanted = { id: 'FEmusic_liked_playlists', own: true };
++export const ALBUMS: Wanted = { id: 'FEmusic_liked_albums', own: true };
++export const RECENT: Wanted = { id: 'FEmusic_last_played', own: true };
 +
-+export const viewWanted = (view: MusicView) => VIEW_LISTS[view];
++export const SEARCH_KINDS = {
++  songs: 'EgWKAQIIAWoMEA4QChADEAQQCRAF',
++  videos: 'EgWKAQIQAWoMEA4QChADEAQQCRAF',
++  albums: 'EgWKAQIYAWoMEA4QChADEAQQCRAF',
++  artists: 'EgWKAQIgAWoMEA4QChADEAQQCRAF',
++  playlists: 'Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D',
++};
++export type SearchKind = keyof typeof SEARCH_KINDS;
++/* eslint-enable lingui/no-unlocalized-strings */
 +
 +/**
 + * A list a screen at a time: the account's own as the TV app gets them, and
@@ -1770,7 +2178,10 @@ index 000000000..978a6fe3c
 +        return catalogue('search' in wanted ? 'search' : 'browse', body);
 +      }
 +      if ('search' in wanted)
-+        return catalogue('search', { query: wanted.search });
++        return catalogue('search', {
++          query: wanted.search,
++          params: wanted.kind && SEARCH_KINDS[wanted.kind],
++        });
 +      const body = { browseId: wanted.id, params: wanted.params };
 +      if (own) return ours(body);
 +      const found = await catalogue('browse', body).catch((error) => {
@@ -1803,15 +2214,881 @@ index 000000000..978a6fe3c
 +  );
 +  return list.rows.flatMap((row) => row.items);
 +}
++
++/** The clip made for a song, where there is one. */
++export async function videoOf(song: MusicItem): Promise<string | null> {
++  if (song.video) return song.id;
++  const beside = videoBeside(await askMusic('next', { videoId: song.id }));
++  if (beside) return beside;
++  const artist = song.by?.name ?? song.lines[0] ?? '';
++  const found = parseMusic(
++    await askMusic('search', {
++      query: `${song.title} ${artist}`,
++      params: SEARCH_KINDS.videos,
++    })
++  ).rows.flatMap((row) => row.items);
++  const plain = (text: string) =>
++    text
++      .toLowerCase()
++      .replace(/[([].*?[)\]]/g, '')
++      .replace(/[^\p{L}\p{N}]+/gu, ' ')
++      .trim();
++  // Someone else's song of the same name is worse than none.
++  const clip = found.find((item) => {
++    const all = plain(`${item.title} ${item.lines.join(' ')}`);
++    return (
++      item.kind === 'song' &&
++      plain(item.title).includes(plain(song.title)) &&
++      all.includes(plain(artist))
++    );
++  });
++  return clip?.id ?? null;
++}
+diff --git a/packages/web/src/features/music/lyrics.test.ts b/packages/web/src/features/music/lyrics.test.ts
+new file mode 100644
+index 000000000..6ef6cc57f
+--- /dev/null
++++ b/packages/web/src/features/music/lyrics.test.ts
+@@ -0,0 +1,59 @@
++/* eslint-disable lingui/no-unlocalized-strings -- made-up songs */
++import { describe, expect, it, vi } from 'vitest';
++import { bestOf, lineAt, parseLrc, secondsOf, songName } from './lyrics';
++
++vi.mock('../youtube/account', () => ({ askMusic: async () => ({}) }));
++
++describe('timed words', () => {
++  const lines = parseLrc(
++    '[ar:Band]\n[00:05.50]One\n[00:01.2] Two \n[00:09.00][01:00.00]Again\n[00:12.00]'
++  );
++  it('come in the order they are sung', () => {
++    expect(lines).toEqual([
++      { ms: 1200, text: 'Two' },
++      { ms: 5500, text: 'One' },
++      { ms: 9000, text: 'Again' },
++      { ms: 12000, text: '' },
++      { ms: 60000, text: 'Again' },
++    ]);
++  });
++  it('are found by the time', () => {
++    expect(lineAt(lines, 0)).toBe(-1);
++    expect(lineAt(lines, 5500)).toBe(1);
++    expect(lineAt(lines, 1e9)).toBe(4);
++  });
++});
++
++describe('what a song is looked up by', () => {
++  const named = (title: string, line: string, by?: string) =>
++    songName({
++      kind: 'song',
++      id: 'x',
++      title,
++      lines: [line],
++      ...(by && { by: { id: 'UC', name: by } }),
++    });
++  it('leaves out what uploads add', () => {
++    expect(named('Song (Official Video)', 'Band - Topic')).toEqual({
++      name: 'Song',
++      artist: 'Band',
++    });
++    expect(
++      named('Band - Song (feat. Other) [Official Audio]', 'BandVEVO')
++    ).toEqual({ name: 'Song', artist: 'Band' });
++    expect(named('Part One - Two', 'Band', 'Band').name).toBe('Part One - Two');
++    expect(named('Song (Reprise)', 'Band').name).toBe('Song (Reprise)');
++  });
++  it('reads lengths', () => {
++    expect(secondsOf('3:05')).toBe(185);
++    expect(secondsOf('1:00:01')).toBe(3601);
++  });
++});
++
++it('takes times only from the same recording', () => {
++  const live = { duration: 300, syncedLyrics: 'l', plainLyrics: 'words' };
++  const album = { duration: 201, syncedLyrics: 's', plainLyrics: 'words' };
++  expect(bestOf([live, album], 200)).toBe(album);
++  expect(bestOf([live], 200)).toEqual({ plainLyrics: 'words' });
++  expect(bestOf([], 200)).toBeUndefined();
++});
+diff --git a/packages/web/src/features/music/lyrics.ts b/packages/web/src/features/music/lyrics.ts
+new file mode 100644
+index 000000000..d024f7039
+--- /dev/null
++++ b/packages/web/src/features/music/lyrics.ts
+@@ -0,0 +1,125 @@
++import type { MusicItem } from './parse';
++import { askMusic } from '../youtube/account';
++import { lyricsPage, lyricsText } from './parse';
++
++/*
++ * A song's words. LRCLIB, which is free and open, has them with when each line
++ * is sung; YouTube Music's own come without.
++ */
++
++export interface LyricLine {
++  /** Nothing for words without times. */
++  ms?: number;
++  text: string;
++}
++export interface Lyrics {
++  lines: LyricLine[];
++  timed: boolean;
++}
++
++const LRCLIB = 'https://lrclib.net/api';
++const TIMEOUT_MS = 12_000;
++/** Of another length, it is another recording, whose lines come at other times. */
++const NEAR_S = 4;
++
++const TIME = /\[(\d+):(\d+(?:[.:]\d+)?)\]/g;
++
++export function parseLrc(text: string): LyricLine[] {
++  return text
++    .split(/\r?\n/)
++    .flatMap((line) => {
++      const words = line.replace(TIME, '').trim();
++      return [...line.matchAll(TIME)].map(([, m, s]) => ({
++        ms: Math.round((Number(m) * 60 + Number(s.replace(':', '.'))) * 1000),
++        text: words,
++      }));
++    })
++    .sort((a, b) => a.ms - b.ms);
++}
++
++/** The line sung at a time, or -1 before the first. */
++export function lineAt(lines: LyricLine[], ms: number): number {
++  let at = -1;
++  while (at + 1 < lines.length && (lines[at + 1].ms ?? Infinity) <= ms) at++;
++  return at;
++}
++
++/** A title and artist as a catalogue has them, not as an upload was named. */
++export function songName({ title, lines, by }: MusicItem) {
++  let name = title
++    .replace(
++      /\s*[([][^)\]]*\b(official|video|audio|lyrics?|visuali[sz]er|remaster(ed)?|hd|4k|mv)\b[^)\]]*[)\]]/gi,
++      ''
++    )
++    .replace(/\s*[([](feat|ft|with)\b[^)\]]*[)\]]/gi, '')
++    .trim();
++  let artist = (by?.name ?? lines[0] ?? '')
++    .replace(/\s+-\s+Topic$/i, '')
++    .replace(/VEVO$/i, '');
++  const split = /^(.+?)\s+[-–—]\s+(.+)$/.exec(name);
++  // An upload's own name says who sings, where its channel may be anyone's.
++  if (split && !by) [, artist, name] = split;
++  return { name: name || title, artist: artist.trim() };
++}
++
++export const secondsOf = (length: string | undefined) =>
++  length?.split(':').reduce((total, part) => total * 60 + Number(part), 0);
++
++interface Found {
++  duration?: number;
++  instrumental?: boolean;
++  plainLyrics?: string | null;
++  syncedLyrics?: string | null;
++}
++
++async function lrclib<T>(path: string): Promise<T | undefined> {
++  const res = await fetch(`${LRCLIB}${path}`, {
++    signal: AbortSignal.timeout(TIMEOUT_MS),
++  });
++  return res.ok ? ((await res.json()) as T) : undefined;
++}
++
++/** The best of what was found for a song this long. */
++export function bestOf(found: Found[], seconds: number | undefined) {
++  const near = (f: Found) =>
++    !seconds || !f.duration || Math.abs(f.duration - seconds) <= NEAR_S;
++  return (
++    found.find((f) => f.syncedLyrics && near(f)) ??
++    // Of another length, its words still do.
++    found.flatMap(({ plainLyrics }) =>
++      plainLyrics ? [{ plainLyrics }] : []
++    )[0]
++  );
++}
++
++function made(found: Found | undefined): Lyrics | null {
++  const lines = parseLrc(found?.syncedLyrics ?? '');
++  if (lines.length) return { lines, timed: true };
++  const plain = found?.plainLyrics?.trim();
++  return plain
++    ? { lines: plain.split(/\r?\n/).map((text) => ({ text })), timed: false }
++    : null;
++}
++
++export async function lyricsOf(
++  song: MusicItem,
++  seconds: number | undefined
++): Promise<Lyrics | null> {
++  const { name, artist } = songName(song);
++  const query = new URLSearchParams({ track_name: name, artist_name: artist });
++  const exact = new URLSearchParams(query);
++  if (song.album) exact.set('album_name', song.album.name);
++  if (seconds) exact.set('duration', String(Math.round(seconds)));
++  const got = await lrclib<Found>(`/get?${exact}`).catch(() => undefined);
++  if (got?.syncedLyrics) return made(got);
++  const found = await lrclib<Found[]>(`/search?${query}`).catch(
++    () => undefined
++  );
++  const best = made(bestOf([...(got ? [got] : []), ...(found ?? [])], seconds));
++  if (best) return best;
++  const page = lyricsPage(await askMusic('next', { videoId: song.id }));
++  if (!page) return null;
++  return made({
++    plainLyrics: lyricsText(await askMusic('browse', { browseId: page })),
++  });
++}
+diff --git a/packages/web/src/features/music/menu.tsx b/packages/web/src/features/music/menu.tsx
+new file mode 100644
+index 000000000..7a4353ff3
+--- /dev/null
++++ b/packages/web/src/features/music/menu.tsx
+@@ -0,0 +1,211 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiAlbum,
++  BiBroadcast,
++  BiHeart,
++  BiListMinus,
++  BiListPlus,
++  BiPlus,
++  BiRightIndent,
++  BiSolidHeart,
++  BiSolidPlaylist,
++  BiUser,
++} from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { Modal } from '@aiostreams/ui/modal';
++import { TextInput } from '@aiostreams/ui/text-input';
++import { navigate, to } from '@/lib/paths';
++import { createLive, useLive } from '@/lib/live-value';
++import { useLiked, useMusicLibrary, useOwnPlaylists } from './library';
++import type { MusicItem } from './parse';
++import { dropSong, lineUp, playSongs, useQueue } from './queue';
++
++interface Asked {
++  song: MusicItem;
++  /** The playlist it was listed in. */
++  playlist?: string;
++  /** Listed among what comes next. */
++  queued?: boolean;
++  /** Picking a playlist for it. */
++  adding?: boolean;
++}
++
++const asked = createLive<Asked | null>(null);
++export const openSongMenu = (what: Asked) => asked.set(what);
++export const useSongMenuOpen = () => !!useLive(asked);
++
++function Option({
++  icon,
++  onPress,
++  children,
++}: {
++  icon: React.ReactNode;
++  onPress(): void;
++  children: React.ReactNode;
++}) {
++  return (
++    <button
++      type="button"
++      data-ui="song-option"
++      onClick={onPress}
++      className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-start transition-colors hover:bg-white/10 focus-visible:bg-white/10 [&_svg]:size-5 [&_svg]:flex-none"
++    >
++      {icon}
++      <span className="min-w-0 truncate">{children}</span>
++    </button>
++  );
++}
++
++export function SongMenu() {
++  const now = useLive(asked);
++  // Kept while the menu closes, so it doesn't empty as it goes.
++  const last = React.useRef(now);
++  if (now) last.current = now;
++  const shown = last.current;
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="song"
++      open={!!now}
++      onOpenChange={(open) => !open && asked.set(null)}
++      title={shown?.adding ? t`Add to playlist` : (shown?.song.title ?? '')}
++      description={
++        shown?.adding ? shown.song.title : shown?.song.lines.join(' · ')
++      }
++      contentClass="max-w-md"
++    >
++      {shown &&
++        (shown.adding ? (
++          <Playlists song={shown.song} />
++        ) : (
++          <Options {...shown} />
++        ))}
++    </Modal>
++  );
++}
++
++function Options({ song, playlist, queued }: Asked) {
++  const library = useMusicLibrary();
++  const liked = useLiked()(song.id);
++  const queue = useQueue();
++  const playing = queue?.songs[queue.at]?.id === song.id;
++  const { by, album } = song;
++  const act = (run: () => void) => () => {
++    asked.set(null);
++    run();
++  };
++  return (
++    <div className="-mx-2">
++      {!playing && (
++        <Option
++          icon={<BiRightIndent />}
++          onPress={act(() => lineUp(song, 'next'))}
++        >
++          <Trans>Play next</Trans>
++        </Option>
++      )}
++      {!playing && !queued && (
++        <Option icon={<BiListPlus />} onPress={act(() => lineUp(song, 'last'))}>
++          <Trans>Add to queue</Trans>
++        </Option>
++      )}
++      {library.signedIn && (
++        <>
++          <Option
++            icon={liked ? <BiSolidHeart /> : <BiHeart />}
++            onPress={act(() => void library.like(song, !liked))}
++          >
++            {liked ? t`Remove from liked songs` : t`Like`}
++          </Option>
++          <Option
++            icon={<BiSolidPlaylist />}
++            onPress={() => asked.set({ song, adding: true })}
++          >
++            <Trans>Add to playlist</Trans>
++          </Option>
++        </>
++      )}
++      <Option icon={<BiBroadcast />} onPress={act(() => playSongs([song]))}>
++        <Trans>Start radio</Trans>
++      </Option>
++      {by && (
++        <Option
++          icon={<BiUser />}
++          onPress={act(() => navigate(to.music(undefined, { list: by.id })))}
++        >
++          <Trans>Go to artist</Trans>
++        </Option>
++      )}
++      {album && (
++        <Option
++          icon={<BiAlbum />}
++          onPress={act(() => navigate(to.music(undefined, { list: album.id })))}
++        >
++          <Trans>Go to album</Trans>
++        </Option>
++      )}
++      {queued && !playing && (
++        <Option icon={<BiListMinus />} onPress={act(() => dropSong(song.id))}>
++          <Trans>Remove from queue</Trans>
++        </Option>
++      )}
++      {playlist && library.signedIn && (
++        <Option
++          icon={<BiListMinus />}
++          onPress={act(() => void library.remove(playlist, song))}
++        >
++          <Trans>Remove from this playlist</Trans>
++        </Option>
++      )}
++    </div>
++  );
++}
++
++function Playlists({ song }: { song: MusicItem }) {
++  const library = useMusicLibrary();
++  const { playlists } = useOwnPlaylists();
++  const [name, setName] = React.useState('');
++  const create = () => {
++    const title = name.trim();
++    if (!title) return;
++    asked.set(null);
++    void library.create(title, song);
++  };
++  return (
++    <div className="space-y-4">
++      <div className="flex gap-2">
++        <TextInput
++          value={name}
++          onValueChange={setName}
++          placeholder={t`New playlist`}
++          onKeyDown={(e) => e.key === 'Enter' && create()}
++        />
++        <Button
++          intent="gray-subtle"
++          className="flex-none rounded-full"
++          leftIcon={<BiPlus />}
++          disabled={!name.trim()}
++          onClick={create}
++        >
++          <Trans>Make</Trans>
++        </Button>
++      </div>
++      <div className="-mx-2">
++        {playlists.map((playlist) => (
++          <Option
++            key={playlist.id}
++            icon={<BiSolidPlaylist />}
++            onPress={() => {
++              asked.set(null);
++              void library.add(playlist, song);
++            }}
++          >
++            {playlist.title}
++          </Option>
++        ))}
++      </div>
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/music/now-playing.tsx b/packages/web/src/features/music/now-playing.tsx
+new file mode 100644
+index 000000000..12b585535
+--- /dev/null
++++ b/packages/web/src/features/music/now-playing.tsx
+@@ -0,0 +1,410 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { createPortal } from 'react-dom';
++import { useQuery } from '@tanstack/react-query';
++import {
++  LuChevronDown,
++  LuEllipsisVertical,
++  LuListPlus,
++  LuMaximize,
++} from 'react-icons/lu';
++import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
++import { cn } from '@aiostreams/ui/core/styling';
++import { pageDrawsWindowButtons } from '@/components/shell/window-controls';
++import { PillTabs } from '@/components/pill-tabs';
++import { currentHost } from '@/lib/hosts';
++import { topDialog } from '@/lib/input/focus';
++import { useLatest } from '@/hooks/use-latest';
++import { goBackInApp, navigate, to } from '@/lib/paths';
++import { usePlayhead } from '@/lib/playback/playhead';
++import { isMusic, usePlayback } from '@/lib/playback/session';
++import type { PlayerController } from '@/lib/playback/controller';
++import { RoundButton, SongTime, Transport } from './controls';
++import { lineAt, lyricsOf, secondsOf, type Lyrics } from './lyrics';
++import { useMusicLibrary } from './library';
++import { openSongMenu } from './menu';
++import { Art, Heart, largePicture, SongRow } from './parts';
++import type { MusicItem } from './parse';
++import {
++  canWatch,
++  setWatching,
++  useMusicPlayer,
++  useVideoOf,
++  useWatching,
++  videoPlace,
++} from './player';
++import { moveTo, useQueue } from './queue';
++
++type Side = 'lyrics' | 'queue';
++/** Following the song stops this long for whoever scrolls the words. */
++const READING_MS = 4_000;
++/** Lines are read a moment before they are sung. */
++const EARLY_MS = 250;
++
++/** The song that plays, over the whole app, as a phone's music app has it. */
++export function NowPlaying() {
++  const queue = useQueue();
++  const on = isMusic(usePlayback()) && !!queue;
++  const leave = () => goBackInApp(to.music());
++  React.useEffect(() => {
++    // Nothing plays any more, or never did, as after a reload.
++    if (!on) leave();
++  }, [on]);
++  if (!on) return null;
++  return createPortal(
++    <Screen song={queue.songs[queue.at]} onLeave={leave} />,
++    document.body
++  );
++}
++
++function Screen({ song, onLeave }: { song: MusicItem; onLeave(): void }) {
++  const [side, setSide] = React.useState<Side>('lyrics');
++  const [full, setFull] = React.useState(false);
++  const player = useMusicPlayer();
++  const { signedIn } = useMusicLibrary();
++  const root = React.useRef<HTMLDivElement>(null);
++  React.useEffect(() => {
++    const before = document.activeElement;
++    root.current!.querySelector<HTMLElement>('[data-nav-start]')?.focus();
++    return () => (before as HTMLElement | null)?.focus?.();
++  }, []);
++  const watch = useWatching() && canWatch();
++  const clip = useVideoOf(song, watch);
++  const noClip = watch && !song.video && clip.isSuccess && !clip.data;
++  const showsClip = watch && !noClip;
++  React.useEffect(() => {
++    if (!showsClip) setFull(false);
++  }, [showsClip]);
++  // Back comes as Escape to whatever dialog is on top, as this counts as one.
++  // Caught first, as a menu over it closes before the press gets here.
++  const back = useLatest(() => (full ? setFull(false) : onLeave()));
++  React.useEffect(() => {
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key !== 'Escape' || topDialog() !== root.current) return;
++      e.preventDefault();
++      e.stopPropagation();
++      back.current();
++    };
++    window.addEventListener('keydown', onKey, true);
++    return () => window.removeEventListener('keydown', onKey, true);
++  }, [back]);
++  useFullVideo(full, player, () => setFull(false));
++  const cover = largePicture(song.picture);
++  const { by } = song;
++  return (
++    <div
++      ref={root}
++      role="dialog"
++      aria-modal
++      aria-label={t`Now playing`}
++      data-state="open"
++      data-ui="now-playing"
++      className={cn(
++        'fixed inset-0 z-50 flex flex-col overflow-hidden bg-gray-950 pb-[max(1rem,env(safe-area-inset-bottom))]',
++        // Below the window's own buttons, where the page has them.
++        pageDrawsWindowButtons()
++          ? 'pt-11'
++          : 'pt-[max(1rem,env(safe-area-inset-top))]'
++      )}
++    >
++      {/* A cover of a few pixels blurs itself, which costs a TV nothing. */}
++      {song.picture && (
++        <img
++          src={song.picture.replace(/=w\d+-h\d+/, '=w32-h32')}
++          alt=""
++          referrerPolicy="no-referrer"
++          className="absolute inset-0 size-full scale-110 object-cover opacity-40 blur-2xl [[data-tv]_&]:blur-none"
++        />
++      )}
++      <div className="absolute inset-0 bg-gradient-to-b from-black/30 to-black/80" />
++      <div className="relative flex flex-none items-center justify-between gap-4 px-6">
++        <RoundButton label={t`Close`} onClick={onLeave}>
++          <LuChevronDown />
++        </RoundButton>
++        {canWatch() && (
++          <PillTabs
++            name="music-mode"
++            pick="press"
++            options={[
++              { value: 'song', label: t`Song` },
++              { value: 'video', label: t`Video` },
++            ]}
++            value={watch ? 'video' : 'song'}
++            onChange={(next) => setWatching(next === 'video')}
++          />
++        )}
++        <RoundButton label={t`More`} onClick={() => openSongMenu({ song })}>
++          <LuEllipsisVertical />
++        </RoundButton>
++      </div>
++      <div className="relative mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-6 px-6 pt-4 lg:flex-row lg:gap-12">
++        <div
++          className={cn(
++            'mx-auto flex w-full flex-none flex-col justify-center gap-4 lg:mx-0',
++            showsClip ? 'max-w-2xl lg:w-3/5' : 'max-w-md lg:w-2/5'
++          )}
++        >
++          {showsClip ? (
++            <Clip full={full}>
++              {cover && (
++                <img
++                  src={cover}
++                  alt=""
++                  referrerPolicy="no-referrer"
++                  className="absolute inset-0 size-full object-contain opacity-40"
++                />
++              )}
++              <LoadingSpinner className="relative size-8" />
++            </Clip>
++          ) : (
++            <Art
++              item={{ ...song, picture: cover }}
++              className="mx-auto w-full max-w-[min(100%,46vh)] rounded-xl shadow-2xl max-lg:max-w-[min(60vw,30vh)]"
++            />
++          )}
++          {noClip && (
++            <p className="text-center text-sm text-[--muted]">
++              <Trans>This song has no video.</Trans>
++            </p>
++          )}
++          <div className="flex items-center gap-2">
++            <div className="min-w-0 flex-1">
++              <h1
++                data-ui="now-playing-title"
++                className="line-clamp-2 text-2xl font-bold"
++              >
++                {song.title}
++              </h1>
++              {by ? (
++                <button
++                  type="button"
++                  className="max-w-full truncate rounded text-[--muted] hover:text-white hover:underline focus-visible:text-white"
++                  onClick={() =>
++                    navigate(to.music(undefined, { list: by.id }), {
++                      replace: true,
++                    })
++                  }
++                >
++                  {song.lines[0] ?? by.name}
++                </button>
++              ) : (
++                <p className="truncate text-[--muted]">{song.lines[0]}</p>
++              )}
++            </div>
++            {showsClip && (
++              <RoundButton label={t`Full screen`} onClick={() => setFull(true)}>
++                <LuMaximize />
++              </RoundButton>
++            )}
++            {signedIn && (
++              <RoundButton
++                label={t`Add to playlist`}
++                onClick={() => openSongMenu({ song, adding: true })}
++              >
++                <LuListPlus />
++              </RoundButton>
++            )}
++            <Heart song={song} />
++          </div>
++          <SongTime />
++          <Transport large />
++        </div>
++        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
++          <PillTabs
++            name="music-side"
++            pick="press"
++            options={[
++              { value: 'lyrics', label: t`Lyrics` },
++              { value: 'queue', label: t`Up next` },
++            ]}
++            value={side}
++            onChange={(next) => setSide(next as Side)}
++          />
++          {side === 'lyrics' ? (
++            <Words key={song.id} song={song} player={player} />
++          ) : (
++            <UpNext />
++          )}
++        </div>
++      </div>
++    </div>
++  );
++}
++
++/** The app's player draws over this. */
++function Clip({
++  full,
++  children,
++}: {
++  full: boolean;
++  children: React.ReactNode;
++}) {
++  const box = React.useRef<HTMLDivElement>(null);
++  React.useLayoutEffect(() => {
++    videoPlace.set({ el: box.current!, full });
++    return () => videoPlace.set(null);
++  }, [full]);
++  return (
++    <div
++      ref={box}
++      data-ui="music-clip"
++      className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-xl bg-black"
++    >
++      {children}
++    </div>
++  );
++}
++
++/** Nothing shows over a clip this size, so keys and presses do for buttons. */
++function useFullVideo(
++  on: boolean,
++  player: PlayerController | null,
++  leave: () => void
++) {
++  const latest = React.useRef({ player, leave });
++  latest.current = { player, leave };
++  React.useEffect(() => {
++    if (!on) return;
++    // The window too, where the app is in one.
++    const { player } = latest.current;
++    const widened = !!player?.toggleFullscreen && !player.state.fullscreen;
++    if (widened) player.toggleFullscreen!();
++    const unlisten = currentHost().videoFrame?.((m) => {
++      if (!('x' in m) && m.event === 'tap') latest.current.leave();
++    });
++    const onKey = (e: KeyboardEvent) => {
++      const { player } = latest.current;
++      const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
++      if (e.key === 'Enter' || e.key === ' ') player?.togglePlay();
++      else if (by)
++        player?.seek(Math.max(0, player.playhead.positionMs + by * 10_000));
++      else if (!/^Arrow/.test(e.key)) return;
++      e.preventDefault();
++      e.stopPropagation();
++    };
++    window.addEventListener('keydown', onKey, true);
++    return () => {
++      window.removeEventListener('keydown', onKey, true);
++      unlisten?.();
++      const { player } = latest.current;
++      if (widened && player?.state.fullscreen) player.toggleFullscreen?.();
++    };
++  }, [on]);
++}
++
++function UpNext() {
++  const queue = useQueue();
++  if (!queue) return null;
++  return (
++    <div
++      data-ui="music-queue"
++      className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 [scrollbar-width:thin]"
++    >
++      {queue.songs.slice(queue.at).map((song, i) => (
++        <SongRow
++          key={song.id}
++          song={song}
++          playing={!i}
++          queued
++          onPlay={() => i && moveTo(queue.at + i)}
++        />
++      ))}
++    </div>
++  );
++}
++
++function Words({
++  song,
++  player,
++}: {
++  song: MusicItem;
++  player: PlayerController | null;
++}) {
++  const listed = secondsOf(song.length);
++  const durationMs = player?.state.durationMs ?? 0;
++  const seconds = listed ?? (durationMs ? durationMs / 1000 : undefined);
++  const lyrics = useQuery({
++    queryKey: ['youtube-lyrics', song.id],
++    queryFn: () => lyricsOf(song, seconds),
++    enabled: !!seconds,
++    staleTime: Infinity,
++    retry: 1,
++  });
++  if (lyrics.data) return <Lines lyrics={lyrics.data} player={player} />;
++  return (
++    <p className="text-lg text-[--muted]">
++      {lyrics.isPending
++        ? t`Finding the lyrics…`
++        : t`No lyrics were found for this song.`}
++    </p>
++  );
++}
++
++function Lines({
++  lyrics: { lines, timed },
++  player,
++}: {
++  lyrics: Lyrics;
++  player: PlayerController | null;
++}) {
++  const box = React.useRef<HTMLDivElement>(null);
++  const reading = React.useRef(0);
++  const [at, setAt] = React.useState(-1);
++  const playhead = player?.playhead;
++  React.useEffect(() => {
++    if (!timed || !playhead) return;
++    const follow = () => setAt(lineAt(lines, playhead.positionMs + EARLY_MS));
++    follow();
++    return playhead.subscribe(follow);
++  }, [timed, playhead, lines]);
++  React.useEffect(() => {
++    const el = box.current;
++    const line = el?.children[Math.max(0, at)] as HTMLElement | undefined;
++    if (!timed || !el || !line || Date.now() < reading.current) return;
++    el.scrollTo({
++      top: line.offsetTop - el.clientHeight * 0.35,
++      behavior: 'smooth',
++    });
++  }, [at, timed]);
++  const read = () => (reading.current = Date.now() + READING_MS);
++  return (
++    <div
++      ref={box}
++      data-ui="music-lyrics"
++      data-timed={timed || undefined}
++      // One stop for a remote, which scrolls it with up and down.
++      tabIndex={0}
++      onWheel={read}
++      onTouchMove={read}
++      onKeyDown={(e) => {
++        const by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
++        const el = box.current!;
++        const room = el.scrollHeight - el.clientHeight - el.scrollTop;
++        if (!by || (by < 0 ? el.scrollTop < 1 : room < 1)) return;
++        read();
++        el.scrollBy({ top: by * 120, behavior: 'smooth' });
++        e.preventDefault();
++        e.stopPropagation();
++      }}
++      className="relative min-h-0 flex-1 overflow-y-auto rounded-lg pb-[40vh] pt-8 [mask-image:linear-gradient(transparent,black_8%,black_85%,transparent)] [scrollbar-width:none]"
++    >
++      {lines.map((line, i) => (
++        <p
++          key={i}
++          data-now={i === at || undefined}
++          onClick={() => line.ms !== undefined && player?.seek(line.ms)}
++          className={cn(
++            'py-1.5 font-semibold transition-colors duration-300',
++            timed
++              ? 'cursor-pointer text-2xl leading-snug hover:text-white/80'
++              : 'text-lg',
++            !timed || i === at ? 'text-white' : 'text-white/35'
++          )}
++        >
++          {line.text || '♪'}
++        </p>
++      ))}
++    </div>
++  );
++}
 diff --git a/packages/web/src/features/music/parse.test.ts b/packages/web/src/features/music/parse.test.ts
 new file mode 100644
-index 000000000..92d7246c8
+index 000000000..27f7c25fe
 --- /dev/null
 +++ b/packages/web/src/features/music/parse.test.ts
-@@ -0,0 +1,195 @@
-+import { expect, it } from 'vitest';
+@@ -0,0 +1,298 @@
++import { describe, expect, it } from 'vitest';
 +import { parsePage } from '../youtube/parse';
-+import { musicFrom, parseMusic } from './parse';
++import {
++  musicFrom,
++  parseMusic,
++  lyricsPage,
++  lyricsText,
++  songsFirst,
++  videoBeside,
++} from './parse';
 +
 +/* eslint-disable lingui/no-unlocalized-strings -- YouTube Music's answers */
 +const text = (...parts: string[]) => ({
@@ -2004,12 +3281,108 @@ index 000000000..92d7246c8
 +    ['album', 'Liked album', undefined],
 +  ]);
 +});
++
++describe('songs and their clips', () => {
++  const row = (id: string, type: string) => ({
++    musicResponsiveListItemRenderer: {
++      playlistItemData: { videoId: id },
++      flexColumns: [
++        {
++          runs: [
++            {
++              text: id,
++              navigationEndpoint: {
++                watchEndpoint: {
++                  videoId: id,
++                  watchEndpointMusicSupportedConfigs: {
++                    watchEndpointMusicConfig: {
++                      musicVideoType: `MUSIC_VIDEO_TYPE_${type}`,
++                    },
++                  },
++                },
++              },
++            },
++          ],
++        },
++        {
++          runs: [
++            {
++              text: 'Band',
++              navigationEndpoint: { browseEndpoint: { browseId: 'UCband' } },
++            },
++            { text: ' • ' },
++            {
++              text: 'Album',
++              navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_a' } },
++            },
++          ],
++        },
++      ].map((text) => ({
++        musicResponsiveListItemFlexColumnRenderer: { text },
++      })),
++    },
++  });
++  it('tells them apart, and knows where each leads', () => {
++    const { rows } = parseMusic({
++      contents: [
++        { musicShelfRenderer: { contents: [row('clip', 'OMV')] } },
++        { musicShelfRenderer: { contents: [row('song', 'ATV')] } },
++      ],
++    });
++    expect(songsFirst(rows).map((r) => r.items[0].id)).toEqual([
++      'song',
++      'clip',
++    ]);
++    expect(rows[0].items[0].video).toBe(true);
++    expect(rows[1].items[0]).toMatchObject({
++      by: { id: 'UCband', name: 'Band' },
++      album: { id: 'MPREb_a', name: 'Album' },
++    });
++    expect(rows[1].items[0].video).toBeUndefined();
++  });
++  it('finds what comes beside one', () => {
++    const next = {
++      tabs: [
++        {
++          tabRenderer: {
++            endpoint: { browseEndpoint: { browseId: 'MPLYt_1' } },
++          },
++        },
++        {
++          playlistPanelVideoWrapperRenderer: {
++            primaryRenderer: {
++              playlistPanelVideoRenderer: { videoId: 'song' },
++            },
++            counterpart: [
++              {
++                counterpartRenderer: {
++                  playlistPanelVideoRenderer: { videoId: 'clip' },
++                },
++              },
++            ],
++          },
++        },
++      ],
++    };
++    expect(videoBeside(next)).toBe('clip');
++    expect(lyricsPage(next)).toBe('MPLYt_1');
++    expect(
++      lyricsText({
++        x: {
++          musicDescriptionShelfRenderer: {
++            description: { runs: [{ text: 'La' }] },
++          },
++        },
++      })
++    ).toBe('La');
++  });
++});
 diff --git a/packages/web/src/features/music/parse.ts b/packages/web/src/features/music/parse.ts
 new file mode 100644
-index 000000000..7a02b290b
+index 000000000..0d54fc974
 --- /dev/null
 +++ b/packages/web/src/features/music/parse.ts
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,408 @@
 +import {
 +  at,
 +  isObject,
@@ -2034,6 +3407,16 @@ index 000000000..7a02b290b
 +  picture?: string;
 +  length?: string;
 +  params?: string;
++  /** Whom a song is by, and what it is on, where those have pages. */
++  by?: MusicLink;
++  album?: MusicLink;
++  /** A music video, rather than the song as it was released. */
++  video?: boolean;
++}
++
++export interface MusicLink {
++  id: string;
++  name: string;
 +}
 +
 +export interface MusicRow {
@@ -2048,6 +3431,8 @@ index 000000000..7a02b290b
 +  picture?: string;
 +  rows: MusicRow[];
 +  more?: string;
++  /** Whom an album is by. */
++  by?: MusicLink;
 +  /** What the answer was made of, where nothing in it could be read. */
 +  unread?: string;
 +}
@@ -2067,11 +3452,45 @@ index 000000000..7a02b290b
 +    .map((part) => part.trim())
 +    .filter(Boolean);
 +
++/** The pages among the words of a line. */
++function linksOf(...texts: unknown[]): Pick<MusicItem, 'by' | 'album'> {
++  const found: Pick<MusicItem, 'by' | 'album'> = {};
++  for (const run of texts.flatMap((text) => list(at(text, 'runs')))) {
++    const id = string(
++      at(run, 'navigationEndpoint', 'browseEndpoint', 'browseId')
++    );
++    const name = string(at(run, 'text'));
++    if (!id || !name) continue;
++    if (id.startsWith('UC')) found.by ??= { id, name };
++    else if (id.startsWith('MPREb')) found.album ??= { id, name };
++  }
++  return found;
++}
++
++/** Songs as released are ATV; the rest are clips, live shows and uploads. */
++function isVideo(endpoint: unknown): boolean {
++  const type = string(
++    at(
++      endpoint,
++      'watchEndpoint',
++      'watchEndpointMusicSupportedConfigs',
++      'watchEndpointMusicConfig',
++      'musicVideoType'
++    )
++  );
++  return !!type && !type.endsWith('_ATV');
++}
++
 +function opens(
 +  endpoint: unknown
-+): Pick<MusicItem, 'kind' | 'id' | 'params'> | undefined {
++): Pick<MusicItem, 'kind' | 'id' | 'params' | 'video'> | undefined {
 +  const video = string(at(endpoint, 'watchEndpoint', 'videoId'));
-+  if (video) return { kind: 'song', id: video };
++  if (video)
++    return {
++      kind: 'song',
++      id: video,
++      ...(isVideo(endpoint) && { video: true }),
++    };
 +  const mix = string(at(endpoint, 'watchPlaylistEndpoint', 'playlistId'));
 +  if (mix) return { kind: 'playlist', id: `VL${mix}` };
 +  const browse = at(endpoint, 'browseEndpoint');
@@ -2101,6 +3520,7 @@ index 000000000..7a02b290b
 +    title,
 +    lines: [textOf(node.subtitle)].filter(Boolean),
 +    picture: picture(node.thumbnailRenderer),
++    ...linksOf(node.subtitle),
 +  };
 +}
 +
@@ -2123,9 +3543,16 @@ index 000000000..7a02b290b
 +        'videoId'
 +      )
 +    );
++  const played = at(columns[0], 'runs', 0, 'navigationEndpoint');
 +  const opened =
 +    opens(node.navigationEndpoint) ??
-+    (video ? { kind: 'song' as const, id: video } : undefined);
++    (video
++      ? {
++          kind: 'song' as const,
++          id: video,
++          ...(isVideo(played) && { video: true }),
++        }
++      : undefined);
 +  if (!opened || !title) return undefined;
 +  const parts = columns.slice(1).flatMap(partsOf);
 +  const fixed = textOf(
@@ -2150,6 +3577,7 @@ index 000000000..7a02b290b
 +    lines,
 +    picture: picture(node.thumbnail),
 +    length,
++    ...linksOf(...columns.slice(1)),
 +  };
 +}
 +
@@ -2164,6 +3592,7 @@ index 000000000..7a02b290b
 +    lines: partsOf(node.longBylineText).slice(0, 1),
 +    picture: pictureOf(node.thumbnail),
 +    length: textOf(node.lengthText) || undefined,
++    ...linksOf(node.longBylineText),
 +  };
 +}
 +
@@ -2206,6 +3635,7 @@ index 000000000..7a02b290b
 +
 +export function parseMusic(answer: unknown): MusicList {
 +  const page: MusicList = { rows: [] };
++  let artist = '';
 +  const add = (row: MusicRow, item: MusicItem | undefined) => {
 +    if (!item || row.items.some((i) => i.id === item.id)) return;
 +    if (!row.items.length) page.rows.push(row);
@@ -2219,6 +3649,8 @@ index 000000000..7a02b290b
 +        .filter(Boolean)
 +        .join(' · ') || undefined;
 +    page.picture = picture(node.thumbnail);
++    artist = textOf(node.straplineTextOne);
++    page.by = linksOf(node.straplineTextOne).by;
 +  };
 +  const walk = (value: unknown, row: MusicRow): void => {
 +    if (Array.isArray(value)) {
@@ -2267,9 +3699,12 @@ index 000000000..7a02b290b
 +  };
 +  walk(answer, { items: [] });
 +  // An album's songs leave its cover and artist to its header.
-+  if (page.picture)
-+    for (const item of page.rows.flatMap((row) => row.items))
-+      if (item.kind === 'song') item.picture ??= page.picture;
++  for (const item of page.rows.flatMap((row) => row.items)) {
++    if (item.kind !== 'song') continue;
++    item.picture ??= page.picture;
++    item.by ??= page.by;
++    if (artist && !item.lines.length) item.lines = [artist];
++  }
 +  if (!page.rows.length) page.unread = namesIn(answer);
 +  return page;
 +}
@@ -2290,7 +3725,8 @@ index 000000000..7a02b290b
 +                : 'playlist',
 +        id,
 +        title,
-+        lines,
++        // Who it is by; the rest is YouTube's count of views.
++        lines: kind === 'video' ? lines.slice(0, 1) : lines,
 +        picture,
 +        length,
 +      })),
@@ -2299,53 +3735,639 @@ index 000000000..7a02b290b
 +    unread: page.unread,
 +  };
 +}
++
++/** Songs before the rows that hold nothing but clips. */
++export function songsFirst(rows: MusicRow[]): MusicRow[] {
++  const clips = (row: MusicRow) => row.items.every((item) => item.video);
++  return [...rows.filter((row) => !clips(row)), ...rows.filter(clips)];
++}
++
++/** The clip YouTube Music itself keeps beside a song that is played. */
++export function videoBeside(answer: unknown): string | undefined {
++  let found: string | undefined;
++  const walk = (value: unknown): void => {
++    if (found || !value || typeof value !== 'object') return;
++    for (const [key, node] of Object.entries(value))
++      if (key === 'counterpart')
++        found = string(
++          at(
++            node,
++            0,
++            'counterpartRenderer',
++            'playlistPanelVideoRenderer',
++            'videoId'
++          )
++        );
++      else walk(node);
++  };
++  walk(answer);
++  return found;
++}
++
++/** The page of a song's words, among what comes with playing it. */
++export function lyricsPage(answer: unknown): string | undefined {
++  let found: string | undefined;
++  const walk = (value: unknown): void => {
++    if (found || !value || typeof value !== 'object') return;
++    for (const [key, node] of Object.entries(value)) {
++      if (key === 'browseId' && typeof node === 'string') {
++        if (node.startsWith('MPLY')) found = node;
++      } else walk(node);
++    }
++  };
++  walk(answer);
++  return found;
++}
++
++export function lyricsText(answer: unknown): string | undefined {
++  let found: string | undefined;
++  const walk = (value: unknown): void => {
++    if (found || !value || typeof value !== 'object') return;
++    for (const [key, node] of Object.entries(value))
++      if (key === 'musicDescriptionShelfRenderer')
++        found = textOf(at(node, 'description')) || undefined;
++      else walk(node);
++  };
++  walk(answer);
++  return found;
++}
+diff --git a/packages/web/src/features/music/parts.tsx b/packages/web/src/features/music/parts.tsx
+new file mode 100644
+index 000000000..af4d1d6a4
+--- /dev/null
++++ b/packages/web/src/features/music/parts.tsx
+@@ -0,0 +1,247 @@
++import { t } from '@lingui/core/macro';
++import React from 'react';
++import {
++  BiDotsVerticalRounded,
++  BiHeart,
++  BiMusic,
++  BiSolidHeart,
++  BiSolidVideo,
++} from 'react-icons/bi';
++import { cn } from '@aiostreams/ui/core/styling';
++import { useHold } from '@/hooks/use-hold';
++import { useLiked, useMusicLibrary } from './library';
++import { openSongMenu } from './menu';
++import type { MusicItem } from './parse';
++
++export function Art({
++  item,
++  className,
++}: {
++  item: Pick<MusicItem, 'picture' | 'kind'>;
++  className?: string;
++}) {
++  return (
++    <span
++      className={cn(
++        'flex aspect-square items-center justify-center overflow-hidden bg-white/5',
++        item.kind === 'artist' ? 'rounded-full' : 'rounded-md',
++        className
++      )}
++    >
++      {item.picture ? (
++        <img
++          src={item.picture}
++          alt=""
++          loading="lazy"
++          decoding="async"
++          referrerPolicy="no-referrer"
++          className="size-full object-cover"
++        />
++      ) : (
++        <BiMusic className="size-1/3 text-[--muted]" />
++      )}
++    </span>
++  );
++}
++
++/** YouTube's covers come in the size their address asks for. */
++export const largePicture = (picture: string | undefined) =>
++  picture?.replace(/=w\d+-h\d+/, '=w720-h720');
++
++export function Heart({
++  song,
++  className,
++}: {
++  song: MusicItem;
++  className?: string;
++}) {
++  const { signedIn, like } = useMusicLibrary();
++  const on = useLiked()(song.id);
++  if (!signedIn) return null;
++  return (
++    <button
++      type="button"
++      data-ui="music-heart"
++      aria-pressed={on}
++      aria-label={on ? t`Remove from liked songs` : t`Like`}
++      onClick={() => void like(song, !on)}
++      className={cn(
++        'flex size-10 flex-none items-center justify-center rounded-full text-xl transition-colors hover:bg-white/10 focus-visible:bg-white/20',
++        on ? 'text-brand-300' : 'text-[--muted]',
++        className
++      )}
++    >
++      {on ? <BiSolidHeart /> : <BiHeart />}
++    </button>
++  );
++}
++
++/** One of a list of songs; held, right-clicked or by its dots, it opens its menu. */
++export function SongRow({
++  song,
++  number,
++  playing,
++  start,
++  playlist,
++  queued,
++  onPlay,
++}: {
++  song: MusicItem;
++  /** Its place on an album, in place of the cover all of them share. */
++  number?: number;
++  playing: boolean;
++  start?: boolean;
++  /** The playlist it is listed in, which it can be taken off. */
++  playlist?: string;
++  queued?: boolean;
++  onPlay(): void;
++}) {
++  const menu = () => openSongMenu({ song, playlist, queued });
++  const hold = useHold(menu);
++  return (
++    <div
++      className={cn(
++        'group flex items-center gap-1 rounded-lg pe-1 transition-colors hover:bg-white/5',
++        playing && 'bg-white/10'
++      )}
++      onContextMenu={(e) => {
++        e.preventDefault();
++        menu();
++      }}
++    >
++      <button
++        type="button"
++        data-ui="song"
++        data-name={song.id}
++        data-nav-start={start || undefined}
++        aria-current={playing || undefined}
++        onClick={onPlay}
++        {...hold}
++        className="flex min-w-0 flex-1 items-center gap-4 rounded-lg p-2 text-start focus-visible:bg-white/10"
++      >
++        {number ? (
++          <span
++            className={cn(
++              'w-8 flex-none text-center tabular-nums',
++              playing ? 'text-brand-300' : 'text-[--muted]'
++            )}
++          >
++            {number}
++          </span>
++        ) : (
++          <Art item={song} className="w-12 flex-none" />
++        )}
++        <span className="min-w-0 flex-1">
++          <span
++            className={cn(
++              'block truncate font-medium',
++              playing && 'text-brand-300'
++            )}
++          >
++            {song.title}
++          </span>
++          <span className="flex items-center gap-1.5 text-sm text-[--muted]">
++            {song.video && (
++              <BiSolidVideo className="flex-none" aria-label={t`Video`} />
++            )}
++            <span className="truncate">{song.lines.join(' · ')}</span>
++          </span>
++        </span>
++        {song.length && (
++          <span className="flex-none text-sm tabular-nums text-[--muted]">
++            {song.length}
++          </span>
++        )}
++      </button>
++      {/* A remote holds OK for the menu, which has these. */}
++      <Heart song={song} className="[[data-tv]_&]:hidden" />
++      <button
++        type="button"
++        data-ui="song-menu"
++        aria-label={t`More`}
++        onClick={menu}
++        className="flex size-10 flex-none items-center justify-center rounded-full text-xl text-[--muted] transition-colors hover:bg-white/10 focus-visible:bg-white/20 [[data-tv]_&]:hidden"
++      >
++        <BiDotsVerticalRounded />
++      </button>
++    </div>
++  );
++}
++
++/** A bar to press, drag or step along, such as a song's time. */
++export function Slider({
++  value,
++  max,
++  step,
++  label,
++  text,
++  onChange,
++  className,
++  skip,
++}: {
++  value: number;
++  max: number;
++  step: number;
++  label: string;
++  text?: string;
++  onChange(value: number): void;
++  className?: string;
++  /** Passed over by a remote, which has other buttons for it. */
++  skip?: boolean;
++}) {
++  const bar = React.useRef<HTMLDivElement>(null);
++  const [drag, setDrag] = React.useState<number | null>(null);
++  const at = (x: number) => {
++    const box = bar.current!.getBoundingClientRect();
++    return Math.min(1, Math.max(0, (x - box.left) / box.width)) * max;
++  };
++  const shown = max ? (Math.min(drag ?? value, max) / max) * 100 : 0;
++  return (
++    <div
++      ref={bar}
++      role="slider"
++      data-ui="music-slider"
++      data-nav={skip ? 'skip' : undefined}
++      dir="ltr"
++      tabIndex={0}
++      aria-label={label}
++      aria-valuemin={0}
++      aria-valuemax={Math.round(max)}
++      aria-valuenow={Math.round(value)}
++      aria-valuetext={text}
++      className={cn(
++        'group flex h-6 cursor-pointer touch-none items-center rounded-full',
++        className
++      )}
++      onKeyDown={(e) => {
++        const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
++        if (!by) return;
++        e.preventDefault();
++        e.stopPropagation();
++        onChange(Math.min(max, Math.max(0, value + by * step)));
++      }}
++      onPointerDown={(e) => {
++        e.currentTarget.setPointerCapture(e.pointerId);
++        setDrag(at(e.clientX));
++      }}
++      onPointerMove={(e) => drag !== null && setDrag(at(e.clientX))}
++      onPointerUp={(e) => {
++        if (drag === null) return;
++        setDrag(null);
++        onChange(at(e.clientX));
++      }}
++      onPointerCancel={() => setDrag(null)}
++    >
++      <div className="relative h-1 w-full rounded-full bg-white/20">
++        <div
++          className="h-full rounded-full bg-white"
++          style={{ width: `${shown}%` }}
++        />
++        <div
++          className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
++          style={{ left: `${shown}%` }}
++        />
++      </div>
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/music/player.tsx b/packages/web/src/features/music/player.tsx
+new file mode 100644
+index 000000000..34ca2fd28
+--- /dev/null
++++ b/packages/web/src/features/music/player.tsx
+@@ -0,0 +1,266 @@
++import React from 'react';
++import { useQuery } from '@tanstack/react-query';
++import { currentHost } from '@/lib/hosts';
++import { useSession } from '@/lib/jellyfin/session';
++import {
++  usePlaybackPrefs,
++  type PlaybackPrefs,
++} from '@/lib/jellyfin/user-config';
++import type { BaseItemDto, SourceInfo } from '@/lib/jellyfin/types';
++import { createLive, useLive } from '@/lib/live-value';
++import type { PlayerController } from '@/lib/playback/controller';
++import type { EngineFactory, VideoFrame } from '@/lib/playback/engine';
++import { useNowPlaying } from '@/lib/playback/now-playing';
++import { canPlayOn, isMusic, usePlayback } from '@/lib/playback/session';
++import { usePlayer } from '@/lib/playback/use-player';
++import { useLatest } from '@/hooks/use-latest';
++import { videoOf } from './lists';
++import { SongMenu, useSongMenuOpen } from './menu';
++import type { MusicItem } from './parse';
++import { queueNow, songOver, step, stopMusic, useQueue } from './queue';
++
++/*
++ * Plays the queue, whatever page is open. It shows nothing itself: the bar and
++ * the Now Playing screen draw it, and give a clip its place where one is watched.
++ */
++
++const playing = createLive<PlayerController | null>(null);
++/** Null while a song loads. */
++export const useMusicPlayer = () => useLive(playing);
++
++const watching = createLive(false);
++export const useWatching = () => useLive(watching);
++export const setWatching = (on: boolean) => watching.set(on);
++/** The app's own player has to draw a clip inside a page. */
++export const canWatch = canPlayOn;
++
++/** Where the clip goes; `full` covers everything. */
++export const videoPlace = createLive<{
++  el: HTMLElement;
++  full: boolean;
++} | null>(null);
++
++const FRESH_MS = 60 * 60_000;
++const NEXT_MS = 8_000;
++/** Streams found, for a song that is played again and the one that comes next. */
++const found = new Map<string, { at: number; url: Promise<string | null> }>();
++
++function streamOf(id: string): Promise<string | null> {
++  const known = found.get(id);
++  if (known && Date.now() - known.at < FRESH_MS) return known.url;
++  const url = (currentHost().resolveYouTube?.(id) ?? Promise.resolve(null))
++    .then((stream) => stream?.url ?? null)
++    .catch(() => null);
++  found.set(id, { at: Date.now(), url });
++  if (found.size > 50) found.delete(found.keys().next().value!);
++  return url;
++}
++
++export const useVideoOf = (song: MusicItem | undefined, wanted: boolean) =>
++  useQuery({
++    queryKey: ['youtube-clip', song?.id],
++    queryFn: () => videoOf(song!),
++    enabled: wanted && !!song && !song.video,
++    staleTime: Infinity,
++    retry: 1,
++  });
++
++export function MusicHost() {
++  const playback = usePlayback();
++  const queue = useQueue();
++  const on = isMusic(playback) && !!queue;
++  React.useEffect(() => {
++    if (!on) playing.set(null);
++  }, [on]);
++  return (
++    <>
++      {on && 'request' in playback! && (
++        <Song key={playback.request} song={queue.songs[queue.at]} />
++      )}
++      <SongMenu />
++    </>
++  );
++}
++
++function Song({ song }: { song: MusicItem }) {
++  const watch = useWatching() && canWatch();
++  const clip = useVideoOf(song, watch);
++  const at = React.useRef(0);
++  const [id, setId] = React.useState<string | null>(null);
++  // What plays goes on until its clip, or its song, is found.
++  const wanted =
++    !watch || song.video
++      ? song.id
++      : clip.isLoading
++        ? null
++        : (clip.data ?? song.id);
++  React.useEffect(() => {
++    if (wanted) setId(wanted);
++  }, [wanted]);
++  const [stream, setStream] = React.useState<{ id: string; url: string }>();
++  React.useEffect(() => {
++    if (!id) return;
++    let over = false;
++    void streamOf(id).then((url) => {
++      if (over) return;
++      if (url) setStream({ id, url });
++      // A clip that won't open leaves the song playing.
++      else if (id === song.id) songOver(true);
++      else setWatching(false);
++    });
++    return () => {
++      over = true;
++    };
++  }, [id, song.id]);
++  React.useEffect(() => {
++    playing.set(null);
++    const timer = setTimeout(() => {
++      const queue = queueNow();
++      const next = queue?.songs[queue.at + 1];
++      if (next) void streamOf(next.id);
++    }, NEXT_MS);
++    return () => clearTimeout(timer);
++  }, []);
++  const prefs = usePlaybackPrefs();
++  if (!stream || prefs.isLoading) return null;
++  return (
++    <Playing
++      key={stream.id}
++      song={song}
++      id={stream.id}
++      url={stream.url}
++      at={at}
++      prefs={prefs.prefs}
++      watch={watch}
++    />
++  );
++}
++
++/** Out of sight, where a song's still picture stays. */
++const NOWHERE: VideoFrame = {
++  x: 0,
++  y: 0,
++  width: 160,
++  height: 90,
++  draggable: false,
++  hidden: true,
++  animate: false,
++  radius: 0,
++  bottomRadius: 0,
++  subtitles: false,
++};
++const RADIUS = 12;
++
++function usePlacedFrame(shown: boolean): VideoFrame {
++  const place = useLive(videoPlace);
++  const [frame, setFrame] = React.useState(NOWHERE);
++  React.useLayoutEffect(() => {
++    if (!shown || !place) return setFrame(NOWHERE);
++    const { el, full } = place;
++    const measure = () => {
++      const box = el.getBoundingClientRect();
++      const next = {
++        ...NOWHERE,
++        hidden: false,
++        x: full ? 0 : box.left,
++        y: full ? 0 : box.top,
++        width: full ? innerWidth : box.width,
++        height: full ? innerHeight : box.height,
++        radius: full ? 0 : RADIUS,
++        bottomRadius: full ? 0 : RADIUS,
++      };
++      setFrame((last) =>
++        JSON.stringify(last) === JSON.stringify(next) ? last : next
++      );
++    };
++    measure();
++    const observer = new ResizeObserver(measure);
++    observer.observe(el);
++    window.addEventListener('resize', measure);
++    document.addEventListener('scroll', measure, true);
++    return () => {
++      observer.disconnect();
++      window.removeEventListener('resize', measure);
++      document.removeEventListener('scroll', measure, true);
++    };
++  }, [place, shown]);
++  return frame;
++}
++
++function Playing({
++  song,
++  id,
++  url,
++  at,
++  prefs,
++  watch,
++}: {
++  song: MusicItem;
++  id: string;
++  url: string;
++  at: React.RefObject<number>;
++  prefs: PlaybackPrefs;
++  watch: boolean;
++}) {
++  const { client } = useSession();
++  const [engines] = React.useState((): EngineFactory[] => [
++    currentHost().player!,
++  ]);
++  const [startMs] = React.useState(at.current);
++  // No id, as it is nothing of the server's.
++  const item = React.useMemo(
++    (): BaseItemDto => ({ Id: '', Name: song.title, Type: 'Audio' }),
++    [song.title]
++  );
++  const source = React.useMemo(
++    (): SourceInfo => ({ Name: song.title }),
++    [song]
++  );
++  const player = usePlayer(engines, {
++    client,
++    item,
++    source,
++    url,
++    startMs,
++    onEnded: () => songOver(false),
++    prefs,
++    thumbnails: false,
++  });
++  React.useEffect(() => playing.set(player));
++  const { playhead } = player;
++  React.useEffect(
++    () => playhead.subscribe(() => (at.current = playhead.positionMs)),
++    [playhead, at]
++  );
++  const { error, started } = player.state;
++  React.useEffect(() => {
++    if (!error) return;
++    // Its link may have run out.
++    found.delete(id);
++    if (id === song.id) songOver(true);
++    else setWatching(false);
++  }, [error, id, song.id]);
++  useNowPlaying(item, player, {
++    onStop: stopMusic,
++    onNext: () => step(1),
++    onPrevious: () => previous(player),
++    song: {
++      artist: song.by?.name ?? song.lines[0] ?? '',
++      artwork: song.picture ?? null,
++    },
++  });
++  const covered = useSongMenuOpen();
++  const frame = usePlacedFrame(watch && started && !covered);
++  const latest = useLatest(player.setFrame);
++  React.useEffect(() => latest.current?.(frame), [frame, latest]);
++  React.useEffect(() => () => latest.current?.(null), [latest]);
++  return null;
++}
++
++const AGAIN_MS = 4_000;
++
++/** The song before, or this one from its start once it is under way. */
++export function previous(player: PlayerController | null): void {
++  if (player && player.playhead.positionMs > AGAIN_MS) player.seek(0);
++  else step(-1);
++}
 diff --git a/packages/web/src/features/music/queue.ts b/packages/web/src/features/music/queue.ts
 new file mode 100644
-index 000000000..db5ce5a81
+index 000000000..e81486239
 --- /dev/null
 +++ b/packages/web/src/features/music/queue.ts
-@@ -0,0 +1,95 @@
-+import React from 'react';
+@@ -0,0 +1,172 @@
 +import { closePlayback, playSong } from '@/lib/playback/session';
 +import { createLive, useLive } from '@/lib/live-value';
++import { radioOf } from './lists';
 +import type { MusicItem } from './parse';
 +
 +/** The songs lined up, and which of them plays. */
 +export interface Queue {
++  /** One for each time something was played afresh. */
++  id: number;
 +  songs: MusicItem[];
 +  at: number;
++  /** The order they came in, while they play in another. */
++  unshuffled?: MusicItem[];
 +}
++export type Repeat = 'off' | 'all' | 'one';
 +
 +const queue = createLive<Queue | null>(null);
++const repeat = createLive<Repeat>('off');
++let queues = 0;
 +/** Songs in a row that didn't start; past this it is the connection, not the songs. */
 +const MOST_FAILED = 4;
 +let failed = 0;
 +
 +export const useQueue = () => useLive(queue);
++export const queueNow = () => queue.get();
++export const useRepeat = () => useLive(repeat);
 +
-+const nameOf = ({ title, lines }: MusicItem) =>
-+  lines[0] ? `${title} – ${lines[0]}` : title;
++const same = (now: Queue | null, id: number): now is Queue => now?.id === id;
 +
-+function play(next: Queue, open = false) {
++/** More like the last of them, so the music goes on. */
++function followOn({ id, songs, at }: Queue) {
++  if (at + 1 < songs.length || repeat.get() !== 'off') return;
++  radioOf(songs[at])
++    .then((more) => addSongs(id, more))
++    .catch((error) => console.warn('youtube music radio', error));
++}
++
++function play(next: Queue) {
 +  queue.set(next);
 +  const song = next.songs[next.at];
-+  playSong(`https://www.youtube.com/watch?v=${song.id}`, nameOf(song), open);
++  playSong(`https://www.youtube.com/watch?v=${song.id}`, song.title);
++  followOn(next);
 +}
 +
-+/** Plays `songs` from one of them on, in the player's page. */
-+export function playSongs(songs: MusicItem[], at = 0): Queue | undefined {
-+  const picked = songs[at];
-+  const only = songs.filter((song) => song.kind === 'song');
-+  const from = only.indexOf(picked);
-+  if (from < 0) return undefined;
-+  failed = 0;
-+  const started = { songs: only, at: from };
-+  play(started, true);
-+  return started;
-+}
-+
-+export function shuffled(songs: MusicItem[]): MusicItem[] {
-+  const all = songs.filter((song) => song.kind === 'song');
++function shuffled<T>(items: T[]): T[] {
++  const all = [...items];
 +  for (let i = all.length - 1; i > 0; i--) {
 +    const j = Math.floor(Math.random() * (i + 1));
 +    [all[i], all[j]] = [all[j], all[i]];
@@ -2353,16 +4375,94 @@ index 000000000..db5ce5a81
 +  return all;
 +}
 +
-+/** Lines more up behind what `started` lined up, unless something else took over. */
-+export function addSongs(started: Queue, more: MusicItem[]): boolean {
++/** Plays `songs` from one of them on, or in any order. Its id lines up more. */
++export function playSongs(
++  songs: MusicItem[],
++  at: number | 'shuffle' = 0
++): number | undefined {
++  const only = songs.filter((song) => song.kind === 'song');
++  if (!only.length) return undefined;
++  failed = 0;
++  const id = ++queues;
++  if (at === 'shuffle')
++    play({ id, songs: shuffled(only), at: 0, unshuffled: only });
++  else play({ id, songs: only, at: Math.max(0, only.indexOf(songs[at])) });
++  return id;
++}
++
++/** Lines more up behind those of `id`, unless something else took over. */
++export function addSongs(id: number, more: MusicItem[]): boolean {
 +  const now = queue.get();
-+  if (!now || now.songs[0] !== started.songs[0]) return false;
++  if (!same(now, id)) return false;
 +  const known = new Set(now.songs.map((song) => song.id));
 +  const fresh = more.filter(
 +    (song) => song.kind === 'song' && !known.has(song.id) && known.add(song.id)
 +  );
-+  if (fresh.length) queue.set({ ...now, songs: [...now.songs, ...fresh] });
++  if (!fresh.length) return true;
++  const { unshuffled } = now;
++  queue.set({
++    ...now,
++    songs: [...now.songs, ...(unshuffled ? shuffled(fresh) : fresh)],
++    unshuffled: unshuffled && [...unshuffled, ...fresh],
++  });
 +  return true;
++}
++
++/** Puts a song after the one that plays, or behind them all. */
++export function lineUp(song: MusicItem, where: 'next' | 'last'): void {
++  const now = queue.get();
++  if (!now) return void playSongs([song]);
++  const playing = now.songs[now.at];
++  if (song.id === playing.id) return;
++  const songs = now.songs.filter((other) => other.id !== song.id);
++  const at = songs.indexOf(playing);
++  songs.splice(where === 'next' ? at + 1 : songs.length, 0, song);
++  queue.set({
++    ...now,
++    songs,
++    at,
++    unshuffled: now.unshuffled && [
++      ...now.unshuffled.filter((other) => other.id !== song.id),
++      song,
++    ],
++  });
++}
++
++export function dropSong(id: string): void {
++  const now = queue.get();
++  const playing = now?.songs[now.at];
++  if (!now || !playing || playing.id === id) return;
++  const without = (songs: MusicItem[]) => songs.filter((s) => s.id !== id);
++  const songs = without(now.songs);
++  queue.set({
++    ...now,
++    songs,
++    at: songs.indexOf(playing),
++    unshuffled: now.unshuffled && without(now.unshuffled),
++  });
++}
++
++export function toggleShuffle(): void {
++  const now = queue.get();
++  if (!now) return;
++  const playing = now.songs[now.at];
++  if (now.unshuffled) {
++    const songs = now.unshuffled;
++    queue.set({ id: now.id, songs, at: songs.indexOf(playing) });
++    return;
++  }
++  const rest = now.songs.filter((song) => song !== playing);
++  queue.set({
++    id: now.id,
++    songs: [playing, ...shuffled(rest)],
++    at: 0,
++    unshuffled: now.songs,
++  });
++}
++
++export function nextRepeat(): void {
++  const order: Repeat[] = ['off', 'all', 'one'];
++  repeat.set(order[(order.indexOf(repeat.get()) + 1) % order.length]);
 +}
 +
 +export function moveTo(at: number): void {
@@ -2370,35 +4470,29 @@ index 000000000..db5ce5a81
 +  if (now?.songs[at]) play({ ...now, at });
 +}
 +
-+export const clearQueue = () => queue.set(null);
++/** Where a press of next goes: round again where that is asked for. */
++export function step(by: 1 | -1): void {
++  const now = queue.get();
++  if (!now) return;
++  const at = now.at + by;
++  if (now.songs[at]) moveTo(at);
++  else if (repeat.get() !== 'off') moveTo(by === 1 ? 0 : now.songs.length - 1);
++}
 +
 +export function stopMusic(): void {
-+  clearQueue();
++  queue.set(null);
 +  closePlayback();
 +}
 +
-+/** What a song that ended, or never started, does. Whether another took over. */
-+function over(didFail: boolean): boolean {
++/** What a song that ended, or never started, does. */
++export function songOver(didFail: boolean): void {
 +  const now = queue.get();
 +  failed = didFail ? failed + 1 : 0;
-+  if (!now || now.at + 1 >= now.songs.length || failed >= MOST_FAILED)
-+    return false;
-+  moveTo(now.at + 1);
-+  return true;
-+}
-+
-+export function useMusicSteps() {
-+  const now = useQueue();
-+  const at = now?.at ?? 0;
-+  const count = now?.songs.length ?? 0;
-+  return React.useMemo(
-+    () => ({
-+      previous: at > 0 ? () => moveTo(at - 1) : undefined,
-+      next: at + 1 < count ? () => moveTo(at + 1) : undefined,
-+      over,
-+    }),
-+    [at, count]
-+  );
++  if (!now || failed >= MOST_FAILED) return stopMusic();
++  if (!didFail && repeat.get() === 'one') return moveTo(now.at);
++  if (now.at + 1 < now.songs.length) return moveTo(now.at + 1);
++  if (repeat.get() === 'all') return moveTo(0);
++  stopMusic();
 +}
 diff --git a/packages/web/src/features/youtube/account.ts b/packages/web/src/features/youtube/account.ts
 new file mode 100644

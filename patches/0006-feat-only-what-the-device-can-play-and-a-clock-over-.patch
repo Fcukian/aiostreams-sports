@@ -1,4 +1,4 @@
-From 474df0b49d0a5d5cb3a8573799d2da9c7d66f68d Mon Sep 17 00:00:00 2001
+From bdf11cc20bb4692b836eaac3c51575bac704f2ad Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 6/8] feat: only what the device can play, and a clock over
@@ -27,12 +27,12 @@ Subject: [PATCH 6/8] feat: only what the device can play, and a clock over
  packages/web/src/lib/playback/picture-size.ts |  11 ++
  .../src/lib/playback/resolution-limit.test.ts |  26 ++++
  .../web/src/lib/playback/resolution-limit.ts  |  15 +++
- packages/web/src/lib/playback/session.ts      |  23 ++++
+ packages/web/src/lib/playback/session.ts      |  15 +++
  packages/web/src/lib/playback/sources.ts      |  18 ++-
  packages/web/src/lib/playback/use-player.ts   |   5 +-
  packages/web/src/lib/playback/video.ts        |  24 ++--
  packages/web/src/lib/playback/webgpu.ts       |   4 +-
- 27 files changed, 520 insertions(+), 52 deletions(-)
+ 27 files changed, 512 insertions(+), 52 deletions(-)
  create mode 100644 packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/VideoLimits.kt
  create mode 100644 packages/web/src/lib/playback/link-type.ts
  create mode 100644 packages/web/src/lib/playback/picture-size.ts
@@ -1052,27 +1052,23 @@ index 000000000..c35d1859a
 +  return fitting.length ? fitting : sources;
 +}
 diff --git a/packages/web/src/lib/playback/session.ts b/packages/web/src/lib/playback/session.ts
-index d8fd83d07..e27facd1a 100644
+index d8fd83d07..67483fc49 100644
 --- a/packages/web/src/lib/playback/session.ts
 +++ b/packages/web/src/lib/playback/session.ts
-@@ -71,6 +71,24 @@ function framed(): boolean {
+@@ -71,6 +71,20 @@ function framed(): boolean {
      : !host.play;
  }
  
-+/** Songs, which play on while pages open, on a TV too. */
++/** Songs, which have a player of their own in place of the page's. */
 +const MUSIC = 'music';
 +let songs = 0;
 +
 +export const isMusic = (playing: Playing | LinkPlayback | null): boolean =>
 +  !!playing && 'link' in playing && !!playing.request?.startsWith(MUSIC);
 +
-+/** Plays a song: on the player's page if that is open or `open`, else where it already plays. */
-+export function playSong(link: string, name: string, open = false): void {
++export function playSong(link: string, name: string): void {
 +  // Numbered, so the same song can follow itself.
-+  const next = { link, name, request: `${MUSIC}-${++songs}` };
-+  const showing = onPlayerPage();
-+  if (showing || open) navigate(to.link(link, next), { replace: showing });
-+  else set({ ...next, mini: true });
++  set({ link, name, request: `${MUSIC}-${++songs}`, mini: true });
 +}
 +
 +export const canPlayOn = (): boolean => framed();
@@ -1080,18 +1076,14 @@ index d8fd83d07..e27facd1a 100644
  export const canMinimise = (): boolean => !tvLayout() && framed();
  
  /** A page's preview, which TVs show too, needs the app's own player. */
-@@ -99,6 +117,11 @@ export function leftPlayback(how: 'back' | 'forward' | 'replace'): void {
-   const keep =
-     chosen === 'keep' ||
-     (chosen === null && !launched && how === 'back' && !!current.docked) ||
-+    (chosen === null &&
-+      !launched &&
-+      how !== 'replace' &&
-+      isMusic(current) &&
-+      framed()) ||
-     (chosen === null &&
-       canMinimise() &&
-       !launched &&
+@@ -136,6 +150,7 @@ export function playInPlace(path: string): void {
+ 
+ export function expandPlayback(): void {
+   if (!current) return;
++  if (isMusic(current)) return navigate(to.music('playing'));
+   if ('link' in current) {
+     const { link, name, request } = current;
+     navigate(to.link(link, { name, request }));
 diff --git a/packages/web/src/lib/playback/sources.ts b/packages/web/src/lib/playback/sources.ts
 index d7ffa554b..4fc8b0d04 100644
 --- a/packages/web/src/lib/playback/sources.ts
