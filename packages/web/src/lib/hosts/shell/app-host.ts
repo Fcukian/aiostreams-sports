@@ -1,3 +1,4 @@
+import { askYouTube } from './youtube';
 import type { Host } from '..';
 import { appBridge, appPlayer, appRenderer, ask } from './bridge';
 import { shellDiagnostics } from './reports';
@@ -47,6 +48,12 @@ export function appHost(own: Host): Host {
       }),
     get clock24() {
       return appBridge()?.hours24;
+    },
+    get askYouTube() {
+      return appBridge()?.youTube ? askYouTube : undefined;
+    },
+    get maxVideoHeight() {
+      return appBridge()?.maxVideoHeight;
     },
     get gamepad() {
       return appBridge()?.gamepadButtons ? gamepad : undefined;

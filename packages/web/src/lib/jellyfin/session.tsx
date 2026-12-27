@@ -11,6 +11,7 @@ import {
 } from './credentials';
 import { storage } from '@/lib/storage';
 import { settings, syncPreferences } from '@/lib/settings';
+import { syncKept } from '@/lib/kept';
 import { useLatest } from '@/hooks/use-latest';
 import { forgetSavedUser, forgetUser, savedUser, saveUser } from '@/lib/cache';
 import { watchServer } from './connection';
@@ -478,6 +479,7 @@ export function SessionProvider({
     () => syncPreferences(client, user.Id!, everyoneId),
     [client, user.Id, everyoneId]
   );
+  React.useEffect(() => syncKept(client, user.Id!), [client, user.Id]);
 
   const clientFor = React.useCallback(
     (userId: string) => {

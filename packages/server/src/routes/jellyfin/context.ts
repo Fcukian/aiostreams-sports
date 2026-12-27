@@ -21,6 +21,8 @@ import {
   readToken,
   resolveConfigAlias,
   memoScope,
+  liveView,
+  type LiveView,
   profileUserId,
   recordClientAgent,
   serverId as instanceServerId,
@@ -73,6 +75,8 @@ export interface JellyfinRequestContext {
   ownerEngine(): Promise<AIOStreams>;
   /** Playback memos are keyed by this, so a config change never reuses them. */
   scope(): string;
+  /** Live TV as its user arranged it, made once per request. */
+  live(): Promise<LiveView>;
   /** Metas fetched while serving this request, keyed `type|id`. */
   metas: Map<string, Promise<ParsedMeta | null>>;
   /** The libraries, resolved once per request; one cache read per catalog. */
@@ -458,6 +462,7 @@ async function buildContext(
   let ownerEngine: Promise<AIOStreams> | null = null;
   let scope: string | null = null;
   let views: Promise<ViewEntry[]> | null = null;
+  let live: Promise<LiveView> | null = null;
   let leafEvidence: Promise<LeafEvidence> | null = null;
   const finalUserData = config.userData;
   const engineOf = ({ userData, setupKey }: typeof config) =>
@@ -481,6 +486,9 @@ async function buildContext(
   };
   const userId = profileUserId(uuid, profile.id);
   const watch = watchScopeOf(uuid, profile);
+  const scopeOf = () => (scope ??= memoScope(finalUserData, loaded.version));
+  const getLive = () =>
+    (live ??= getEngine().then((engine) => liveView(engine, scopeOf(), watch)));
   return {
     uuid,
     encryptedPassword,
@@ -513,7 +521,8 @@ async function buildContext(
     metas: new Map(),
     views: getViews,
     leafEvidence: getLeafEvidence,
-    scope: () => (scope ??= memoScope(finalUserData, loaded.version)),
+    scope: scopeOf,
+    live: getLive,
   };
 }
 
