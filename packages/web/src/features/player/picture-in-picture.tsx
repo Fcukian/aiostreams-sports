@@ -189,10 +189,7 @@ export function PictureInPicture({
         <div ref={bottomBar} className="px-3 pb-1.5 [--time:0.75rem]">
           {!live && durationMs > 0 && (
             <>
-              <PlayerTime
-                durationMs={durationMs}
-                playhead={player.playhead}
-              />
+              <PlayerTime durationMs={durationMs} playhead={player.playhead} />
               <SeekBar
                 playhead={player.playhead}
                 durationMs={durationMs}

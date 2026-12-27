@@ -357,6 +357,26 @@ impl Player {
         crate::range::read(request, url, headers, range, move |message| emit(message));
     }
 
+    pub fn ask_youtube(&self, request: String, ask: crate::youtube::Ask) {
+        let emit = self.emit.clone();
+        let spawned = std::thread::Builder::new()
+            .name("youtube".into())
+            .spawn(move || {
+                let (status, body) = ask.answer().unwrap_or_else(|e| {
+                    log::warn!("youtube: {e}");
+                    (0, String::new())
+                });
+                emit(Outbound::YoutubeAnswer {
+                    request,
+                    status,
+                    body,
+                })
+            });
+        if let Err(e) = spawned {
+            log::warn!("youtube: {e}");
+        }
+    }
+
     /// Takes effect from the next file.
     pub fn set_dolby_vision(&self, on: bool) {
         if self.wanted.dolby_vision.swap(on, Ordering::SeqCst) != on {

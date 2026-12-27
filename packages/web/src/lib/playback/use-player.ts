@@ -239,7 +239,9 @@ export function usePlayer(
   const recovery = useLiveRecovery(liveSource, url, state, {
     reopen,
     failed: async (error, retry) => {
-      if (await latest.current.onLiveFailed?.()) return;
+      // Only one this player can't read at all is given up on with its reason.
+      const unsupported = error !== null;
+      if (await latest.current.onLiveFailed?.({ unsupported })) return;
       patch({
         waiting: false,
         error:
@@ -253,6 +255,7 @@ export function usePlayer(
     },
     showNotice: (shown) => patch({ reconnecting: shown }),
     positionMs: () => playhead.positionMs,
+    alternatives: () => !!latest.current.liveAlternatives,
   });
 
   const settingsPick = React.useRef<string | null>(null);

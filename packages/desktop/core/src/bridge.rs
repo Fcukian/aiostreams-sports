@@ -150,6 +150,12 @@ pub enum Inbound {
         start: u64,
         length: u64,
     },
+    /// A question for YouTube's own API, answered with `youtube-answer` carrying the same `request`.
+    YoutubeAsk {
+        request: String,
+        #[serde(flatten)]
+        ask: crate::youtube::Ask,
+    },
     /// Asks for an `audio-devices` answer.
     AudioDevices,
     /// A subtitle file the user dropped or picked, base64-encoded.
@@ -379,6 +385,12 @@ pub struct DownloadStatus {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Outbound {
+    YoutubeAnswer {
+        request: String,
+        /// 0 when YouTube wasn't reached.
+        status: u16,
+        body: String,
+    },
     YoutubeResolved {
         request: String,
         url: Option<String>,

@@ -752,6 +752,11 @@ pub fn handle(
                 p.read_range(request, url, headers, (start, length));
             }
         }
+        Inbound::YoutubeAsk { request, ask } => {
+            if let Some(p) = player.as_ref() {
+                p.ask_youtube(request, ask);
+            }
+        }
         Inbound::AudioDevices => {
             if let Some(p) = player.as_ref() {
                 p.audio_devices();

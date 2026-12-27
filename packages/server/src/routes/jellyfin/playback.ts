@@ -7,7 +7,8 @@ import {
   encodeItemId,
   lookupFor,
   couldHaveSegments,
-  programmeTarget,
+  liveChannelKey,
+  stationProgramme,
   isMemoFresh,
   offeredSources,
   playableSources,
@@ -120,7 +121,8 @@ async function locate(
   let d = decoded.descriptor;
   let playedId = itemId;
   if (d.k === 'program') {
-    d = await programmeTarget(await ctx.engine(), ctx.scope(), d);
+    const { engine, scope, stations } = await ctx.live();
+    d = await stationProgramme(engine, scope, stations, d);
     // Live, it shares the channel's memo, so either id finds the same session.
     if (d.k !== 'episode') playedId = encodeItemId(d);
   }
@@ -155,6 +157,7 @@ async function locate(
 
 /* A client retrying a failed play must not rerun the pipeline against an addon that is failing. */
 const EMPTY_MEMO_REUSE_MS = 30_000;
+const REORDER_MS = 60_000;
 
 async function ensureMemo(
   loc: Located,
@@ -173,6 +176,24 @@ async function ensureMemo(
   return resolvePlayback(loc.ctx, descriptor, { force: true, all: opts.all });
 }
 
+/** A station whose copies changed places since its versions were listed. */
+async function reordered({
+  ctx,
+  descriptor: d,
+  memo,
+  requestedMsid,
+}: Located): Promise<boolean> {
+  if (!memo || requestedMsid || d.k !== 'movie') return false;
+  // Only channels, whose versions carry the copy they are.
+  if (!memo.sources.some((s) => s.extension.copy)) return false;
+  const { stations, quality } = await ctx.live();
+  // A best copy with nothing to play would otherwise ask again each time.
+  if (memo.createdAt >= quality.at && Date.now() - memo.createdAt < REORDER_MS)
+    return false;
+  const best = stations.get(liveChannelKey({ type: d.t, id: d.i }))?.copies[0];
+  return !!best && memo.sources[0]?.extension.copy !== best.key;
+}
+
 /**
  * With `AllVersions`, the versions past the version limit too, running the
  * pipeline again when they are no longer kept.
@@ -186,7 +207,12 @@ async function versionsFor(
   all: boolean;
 }> {
   const all = bodyOf(req).AllVersions === true;
-  let memo = await ensureMemo(loc, { ...listingOptions(req, loc), all });
+  const options = listingOptions(req, loc);
+  let memo = await ensureMemo(loc, {
+    ...options,
+    force: options.force || (await reordered(loc)),
+    all,
+  });
   if (!memo || !all) return { memo, sources: memo?.sources ?? [], all };
   // A version the memo has plays without a new search.
   const named = loc.requestedMsid;

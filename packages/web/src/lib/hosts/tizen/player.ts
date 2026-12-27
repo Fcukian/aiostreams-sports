@@ -1,3 +1,4 @@
+import { notePicture } from '@/lib/playback/picture-size';
 import { t } from '@lingui/core/macro';
 import { plainCueText, type SubtitleCue } from '@/lib/subtitles/cues';
 import {
@@ -372,6 +373,7 @@ export const avPlayEngine: EngineFactory = (emit) => {
 
       const onPrepared = () => {
         videoSize = videoSizeOf(av);
+        notePicture(videoSize?.height);
         moved.forEach((onMoved) => onMoved());
         audioTracks = tracksOf(av, 'AUDIO');
         textTracks = tracksOf(av, 'TEXT');
