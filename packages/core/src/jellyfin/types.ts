@@ -46,6 +46,8 @@ export interface AiostreamsSourceExtension {
   name: string;
   description: string;
   addon: string;
+  /** For a channel, which of its station's copies this is, as `<type>|<id>`. */
+  copy?: string;
   service?: string;
   /** Opaque, and the same from every addon that lists the file. */
   release?: string;

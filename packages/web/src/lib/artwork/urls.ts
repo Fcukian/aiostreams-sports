@@ -55,7 +55,7 @@ function drawn() {
     const dppx = resolution(reported);
     measured = {
       reported,
-      // A TV lays the page out 1280 wide and fits it to its screen, up or down.
+      // A TV lays the page out at a width of its own and fits it to its screen, up or down.
       ratio: tvLayout()
         ? Math.min(TV_MAX_RATIO, (screen.width * dppx) / innerWidth || dppx)
         : dppx,

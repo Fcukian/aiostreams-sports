@@ -1,3 +1,4 @@
+import { notePicture } from '@/lib/playback/picture-size';
 import type { PictureSurface, VideoClock } from '@/lib/subtitles/surface';
 import type { ShellAnswer } from './bridge';
 
@@ -84,6 +85,7 @@ export function appPicture(): AppPicture {
         height: m.videoHeight ?? clock.height,
         frameRate: m.frameRate ?? clock.frameRate,
       };
+      notePicture(clock.height, clock.frameRate);
       clockAt = performance.now();
       clocks.forEach((changed) => changed(clock));
       if (resized) moves.forEach((moved) => moved());

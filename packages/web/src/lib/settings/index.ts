@@ -73,6 +73,10 @@ export type LiveTvPlace = (typeof LIVE_TV_PLACES)[number];
 export const ART_PAGES = ['item', 'browse', 'other'] as const;
 export type ArtPage = (typeof ART_PAGES)[number];
 
+/** What the time stays on screen over: channels alone, or all that plays. */
+const CLOCK_SPOTS = ['live', 'all', 'off'] as const;
+export type ClockSpot = (typeof CLOCK_SPOTS)[number];
+
 export const TRAILER_SPOTS = ['cards', 'hero', 'item'] as const;
 export type TrailerSpot = (typeof TRAILER_SPOTS)[number];
 
@@ -95,6 +99,19 @@ export type StartPage = (typeof START_PAGES)[number];
 
 export const TV_LAYOUTS = ['auto', 'on', 'off'] as const;
 export type TvLayout = (typeof TV_LAYOUTS)[number];
+
+export const GUIDE_SIZES = ['large', 'medium', 'compact'] as const;
+export type GuideSize = (typeof GUIDE_SIZES)[number];
+
+/** How Live TV lays out what the guide is on, beside the guide itself. */
+export const GUIDE_LAYOUTS = [
+  'slim',
+  'picture',
+  'wide',
+  'next',
+  'side',
+] as const;
+export type GuideLayout = (typeof GUIDE_LAYOUTS)[number];
 
 export const TV_NAVIGATIONS = ['rail', 'top'] as const;
 export type TvNavigation = (typeof TV_NAVIGATIONS)[number];
@@ -443,6 +460,10 @@ const discord = record(DISCORD_EVENTS, (event) =>
  * How the user likes to watch follows their account; what suits this device's
  * screen, input, sound or hardware stays on it.
  */
+/** The tallest versions listed; `auto` follows what the device says it plays. */
+const RESOLUTION_LIMITS = ['auto', 'any', '1080', '720'] as const;
+export type ResolutionLimit = (typeof RESOLUTION_LIMITS)[number];
+
 export const settings = {
   interface: {
     /** A catalog's locale, or `auto` for the system's language. */
@@ -486,8 +507,17 @@ export const settings = {
     mergeNextUp: syncedFlag('mergeNextUp', true),
     combineSearch: syncedFlag('combineSearch'),
     blurSpoilers: syncedFlag('blurSpoilers'),
+    youTube: syncedFlag('youTube', true),
+    music: syncedFlag('music', true),
     heroMode: syncedChoice<HeroMode>('heroMode', HERO_MODES, 'rotate'),
     heroSeconds: syncedChoice<number>('heroSeconds', HERO_SECONDS, 9),
+    /** Lower guide rows, so more channels fit. */
+    guideCompact: device<boolean>('aiostreams-web-guide-compact', true),
+    guideLayout: device<GuideLayout>(
+      'aiostreams-web-guide-layout',
+      'slim',
+      GUIDE_LAYOUTS
+    ),
     liveTv: syncedChoice<LiveTvPlace>('liveTv', LIVE_TV_PLACES, 'home'),
     episodeLayout: device<EpisodeLayout>(
       'aiostreams-web-interface-episode-layout',
@@ -528,6 +558,12 @@ export const settings = {
       'aiostreams-web-interface-tv-layout',
       'auto',
       TV_LAYOUTS
+    ),
+    /** How much of Live TV the TV layout fits on the screen. */
+    guideSize: device<GuideSize>(
+      'aiostreams-web-interface-tv-size',
+      'compact',
+      GUIDE_SIZES
     ),
     /** How the TV layout shows the navigation. */
     tvNavigation: device<TvNavigation>(
@@ -621,6 +657,13 @@ export const settings = {
     artGlass: device<boolean>('aiostreams-web-theme-art-glass', false),
   },
   playback: {
+    resolutionLimit: local(
+      device<ResolutionLimit>(
+        'aiostreams-web-resolution-limit',
+        'auto',
+        RESOLUTION_LIMITS
+      )
+    ),
     autoPlayFirst: syncedFlag('autoPlayFirst', false, [
       'aiostreams-web-skip-versions',
     ]),
@@ -710,6 +753,12 @@ export const settings = {
     thumbnails: device<boolean>('aiostreams-web-controls-thumbnails', true),
     timeLeft: device<boolean>('aiostreams-web-controls-time-left', false),
     clock: device<boolean>('aiostreams-web-controls-clock', true),
+    /** The time without the controls. */
+    clockStays: device<ClockSpot>(
+      'aiostreams-web-controls-clock-stays',
+      'live',
+      CLOCK_SPOTS
+    ),
   },
   player: {
     /** `app`, a player's id, or `custom` for `link`. */

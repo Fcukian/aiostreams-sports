@@ -19,6 +19,10 @@ import { DiscoverIndex, DiscoverPage } from './app/discover/page';
 import { FavouritesPage } from './app/favourites/page';
 import { CalendarPage } from './app/calendar/page';
 import { LiveTvPage } from './app/live-tv/page';
+import { ArrangeChannelsPage } from './app/arrange-channels/page';
+import { SportsPage } from './app/sports/page';
+import { YouTubePage } from './app/youtube/page';
+import { MusicPage } from './app/music/page';
 import { SearchPage } from './app/search/page';
 import { ItemPage } from './app/item/page';
 import { PersonPage } from './app/person/page';
@@ -85,6 +89,81 @@ const liveRoute = createRoute({
   staticData: {
     page: ({ search }) => (
       <LiveTvPage group={search.group} view={search.view} />
+    ),
+  },
+});
+
+const arrangeRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/live/arrange',
+  validateSearch: (search: Record<string, unknown>) => ({
+    group: search.group == null ? undefined : String(search.group),
+    channel: search.channel == null ? undefined : String(search.channel),
+  }),
+  staticData: {
+    page: ({ search }) => (
+      <ArrangeChannelsPage group={search.group} channel={search.channel} />
+    ),
+  },
+});
+
+const sportsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/sports',
+  validateSearch: (search: Record<string, unknown>) => ({
+    view: search.view == null ? undefined : String(search.view),
+    league: search.league == null ? undefined : String(search.league),
+    game: search.game == null ? undefined : String(search.game),
+  }),
+  staticData: {
+    page: ({ search }) => (
+      <SportsPage
+        view={search.view}
+        league={search.league}
+        game={search.game}
+      />
+    ),
+  },
+});
+
+const youTubeRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/youtube',
+  validateSearch: (search: Record<string, unknown>) => ({
+    view: search.view == null ? undefined : String(search.view),
+    list: search.list == null ? undefined : String(search.list),
+    name: search.name == null ? undefined : String(search.name),
+    q: search.q == null ? undefined : String(search.q),
+  }),
+  staticData: {
+    page: ({ search }) => (
+      <YouTubePage
+        view={search.view}
+        list={search.list}
+        name={search.name}
+        term={search.q}
+      />
+    ),
+  },
+});
+
+const musicRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/music',
+  validateSearch: (search: Record<string, unknown>) => ({
+    view: search.view == null ? undefined : String(search.view),
+    list: search.list == null ? undefined : String(search.list),
+    params: search.params == null ? undefined : String(search.params),
+    q: search.q == null ? undefined : String(search.q),
+  }),
+  staticData: {
+    page: ({ search }) => (
+      <MusicPage
+        view={search.view}
+        list={search.list}
+        params={search.params}
+        term={search.q}
+      />
     ),
   },
 });
@@ -265,6 +344,10 @@ const routeTree = rootRoute.addChildren([
     downloadsRoute,
     favouritesRoute,
     liveRoute,
+    arrangeRoute,
+    sportsRoute,
+    youTubeRoute,
+    musicRoute,
     calendarRoute,
     settingsRoute,
     searchRoute,

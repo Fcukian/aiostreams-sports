@@ -12,6 +12,8 @@ export type Feature =
   | 'users'
   | 'history'
   | 'playedUpTo'
+  | 'playedBefore'
+  | 'youtube'
   | 'dropped'
   | 'refreshVersions'
   | 'versions'
@@ -19,7 +21,10 @@ export type Feature =
   | 'fillers'
   | 'parties'
   | 'reports'
-  | 'clientHints';
+  | 'clientHints'
+  | 'sports'
+  | 'liveLayout'
+  | 'liveAlike';
 
 /** What a server's public info says about it. */
 export interface ServerInfo extends Branding {
