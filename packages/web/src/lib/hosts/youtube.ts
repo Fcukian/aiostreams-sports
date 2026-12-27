@@ -54,7 +54,11 @@ interface StreamingData {
   hlsManifestUrl?: string;
   formats?: { url?: string }[];
   adaptiveFormats?: {
-    audioTrack?: { id?: string; audioIsDefault?: boolean };
+    audioTrack?: {
+      id?: string;
+      displayName?: string;
+      audioIsDefault?: boolean;
+    };
   }[];
 }
 
@@ -66,9 +70,12 @@ interface Answer {
 
 /** The original audio's language, which a manifest with dubs doesn't mark. */
 function originalLanguage(streaming: StreamingData): string | undefined {
-  const track = streaming.adaptiveFormats?.find(
-    (format) => format.audioTrack?.audioIsDefault
-  )?.audioTrack;
+  const tracks =
+    streaming.adaptiveFormats?.flatMap((f) => f.audioTrack ?? []) ?? [];
+  // The default can be a dub, where YouTube takes the viewer to want one.
+  const track =
+    tracks.find((t) => /\boriginal\b/i.test(t.displayName ?? '')) ??
+    tracks.find((t) => t.audioIsDefault);
   // Such as `en-US.4`.
   return track?.id?.split('.')[0];
 }
