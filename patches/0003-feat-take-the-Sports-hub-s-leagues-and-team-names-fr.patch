@@ -1,7 +1,7 @@
 From d799bb196e68d38905d2afc5eb406da2457468a7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 17:48:07 +0000
-Subject: [PATCH 03/16] feat: take the Sports hub's leagues and team names from
+Subject: [PATCH 03/19] feat: take the Sports hub's leagues and team names from
  Nuvio + IPTV
 
 ---
