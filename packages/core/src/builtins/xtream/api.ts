@@ -231,6 +231,22 @@ export class XtreamClient {
     return `${encodeURIComponent(this.login.username)}/${encodeURIComponent(this.login.password)}`;
   }
 
+  /** Every channel's programmes in one XMLTV file, and what to ask for it with. */
+  guideFile(): { url: string; headers: Record<string, string> } {
+    const url = new URL(`${this.base}/xmltv.php`);
+    url.searchParams.set('username', this.login.username);
+    url.searchParams.set('password', this.login.password);
+    return {
+      url: url.toString(),
+      headers: {
+        'User-Agent':
+          appConfig.builtins.xtream.userAgent ??
+          appConfig.http.defaultUserAgent,
+        ...(this.authorization && { Authorization: this.authorization }),
+      },
+    };
+  }
+
   liveUrl(streamId: number, format: string): string {
     return `${this.base}/live/${this.path()}/${streamId}.${format}`;
   }
@@ -239,8 +255,9 @@ export class XtreamClient {
     streamId: number,
     start: number,
     minutes: number,
-    timeZone: string
+    timeZone: string,
+    format: string
   ): string {
-    return `${this.base}/timeshift/${this.path()}/${minutes}/${archiveStart(start, timeZone)}/${streamId}.ts`;
+    return `${this.base}/timeshift/${this.path()}/${minutes}/${archiveStart(start, timeZone)}/${streamId}.${format}`;
   }
 }

@@ -14,6 +14,7 @@ import {
   nameOf,
   searchLineup,
 } from './lineup.js';
+import { type GuideMeta, guideOf, schedulesIn } from '../m3u/guide.js';
 import { cachedTable, soonOf, tableOf } from './guide.js';
 import {
   EMPTY,
@@ -34,6 +35,8 @@ const CATALOG_ID = 'xtream';
 const PAGE_SIZE = 100;
 const MAX_IDS = 200;
 const DAY = 86_400;
+/** Catch-up kept in the saved guide at most. */
+const MAX_DAYS_BACK = 14;
 /** A window starting within this is answered from what's on soon. */
 const SOON = 6 * 3600;
 /** How long a table near now may take before what's on soon is asked for too. */
@@ -55,6 +58,10 @@ export class XtreamAddon {
       groupsOf(this.client),
       longestCatchupOf(this.client),
     ]);
+    // Begun as the add-on is, so the guide is there by the time it is opened.
+    void lineupOf(this.client)
+      .then((lineup) => this.savedGuide(lineup))
+      .catch(() => undefined);
     return {
       id: `aiostreams.${this.prefix.slice(0, -1)}`,
       version: '1.0.0',
@@ -161,32 +168,38 @@ export class XtreamAddon {
       const days = lineup.archiveDays[index];
       if (ref.start > now) return [];
       if (days && ref.start >= now - days * DAY)
-        return [
-          {
-            url: this.client.archiveUrl(
-              ref.streamId,
-              ref.start,
-              Math.ceil((ref.end - ref.start) / 60),
-              lineup.timeZone
-            ),
-            name: 'Xtream',
-            description: 'Catch-up',
-            behaviorHints: { notWebReady: true, ...proxied },
-          },
-        ];
+        // HLS first, which browsers can play and any player can skip about in.
+        return this.formatsOf(lineup).map((format) => ({
+          url: this.client.archiveUrl(
+            ref.streamId,
+            ref.start!,
+            Math.ceil((ref.end - ref.start!) / 60),
+            lineup.timeZone,
+            format
+          ),
+          name: 'Xtream',
+          description: format === 'm3u8' ? 'Catch-up · HLS' : 'Catch-up',
+          behaviorHints:
+            format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
+        }));
       // Without an archive, a programme on now plays live.
       if (ref.end <= now) return [];
     }
+    return this.formatsOf(lineup).map((format) => ({
+      url: this.client.liveUrl(ref.streamId, format),
+      name: 'Xtream',
+      description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
+      behaviorHints:
+        format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
+    }));
+  }
+
+  /** What the account may be sent, HLS first. */
+  private formatsOf(lineup: Lineup): string[] {
     const formats = lineup.formats.length ? lineup.formats : ['m3u8', 'ts'];
-    return [...formats]
-      .sort((a, b) => (a === 'm3u8' ? -1 : b === 'm3u8' ? 1 : 0))
-      .map((format) => ({
-        url: this.client.liveUrl(ref.streamId, format),
-        name: 'Xtream',
-        description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
-        behaviorHints:
-          format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
-      }));
+    return [...formats].sort((a, b) =>
+      a === 'm3u8' ? -1 : b === 'm3u8' ? 1 : 0
+    );
   }
 
   /** `<prefix><stream id>` for a channel, `:<start>:<end>` after it for a programme. */
@@ -227,10 +240,67 @@ export class XtreamAddon {
   }
 
   /**
+   * The provider's whole guide, saved here and read again behind what is shown.
+   * Asked for channel by channel instead, many providers soon refuse.
+   */
+  private savedGuide(lineup: Lineup): Promise<GuideMeta> {
+    const { url, headers } = this.client.guideFile();
+    const daysBack = Math.min(
+      MAX_DAYS_BACK,
+      lineup.epgArchiveDays.reduce((most, days) => Math.max(most, days), 1)
+    );
+    return guideOf(url, {
+      keys: lineup.epgIds.map((id) => `i:${id.toLowerCase()}`),
+      // The same whichever channels come and go, so those don't blank it.
+      id: 'xtream',
+      daysBack,
+      whole: { headers },
+    });
+  }
+
+  /**
+   * The channels' programmes in a window, by guide id index: from the saved
+   * guide, or channel by channel where the provider has none to save.
+   */
+  private async schedules(
+    lineup: Lineup,
+    indexes: number[],
+    from: number,
+    to: number
+  ): Promise<Map<number, Schedule>> {
+    const epgs = [
+      ...new Set(indexes.map((i) => lineup.epgOf[i]).filter((e) => e >= 0)),
+    ];
+    if (!epgs.length) return new Map();
+    let timer: NodeJS.Timeout | undefined;
+    const saved = await Promise.race([
+      this.savedGuide(lineup).catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(
+          () => resolve(undefined),
+          appConfig.builtins.xtream.pageWait
+        );
+      }),
+    ]);
+    clearTimeout(timer);
+    // Still on its way: the next page has it.
+    if (!saved) return new Map();
+    if (saved.failed) return this.askedFor(lineup, indexes, from, to);
+    const known = epgs.filter((e) =>
+      saved.channels.has(lineup.epgIds[e].toLowerCase())
+    );
+    const found = await schedulesIn(
+      saved,
+      known.map((e) => lineup.epgIds[e].toLowerCase())
+    );
+    return new Map(known.map((e, i) => [e, found[i]]));
+  }
+
+  /**
    * The channels' programmes in a window, by guide id index; the past only
    * matters with catch-up.
    */
-  private async schedules(
+  private async askedFor(
     lineup: Lineup,
     indexes: number[],
     from: number,

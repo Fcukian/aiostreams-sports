@@ -27,7 +27,17 @@ const LIMITS = {
     maxBytes: appConfig.builtins.m3u.guideMaxBytes,
     maxBytesEnv: 'BUILTIN_M3U_GUIDE_MAX_BYTES',
   }),
+  /** Read as it comes and never held, so only a runaway one is refused. */
+  library: () => ({
+    timeout: WHOLE_TIMEOUT_MS,
+    timeoutEnv: 'the time a whole guide may take',
+    maxBytes: 2_000_000_000,
+    maxBytesEnv: 'the size a whole guide may have',
+  }),
 };
+
+/** A provider's whole guide can be large, and slow to be put together. */
+export const WHOLE_TIMEOUT_MS = 10 * 60_000;
 
 export class TooLargeError extends Error {
   constructor(maxBytes: number, env: string) {
@@ -41,7 +51,8 @@ export class TooLargeError extends Error {
  */
 export async function* download(
   url: string,
-  kind: keyof typeof LIMITS
+  kind: keyof typeof LIMITS,
+  headers: Record<string, string> = {}
 ): AsyncGenerator<Buffer> {
   const { timeout, timeoutEnv, maxBytes, maxBytesEnv } = LIMITS[kind]();
   const abort = new AbortController();
@@ -53,6 +64,7 @@ export async function* download(
       headers: {
         'User-Agent':
           appConfig.builtins.m3u.userAgent ?? appConfig.http.defaultUserAgent,
+        ...headers,
       },
     });
     if (!res.ok) throw new Error(`answered ${res.status}`);
