@@ -54,7 +54,8 @@ Uninstall the official AIOStreams app, then run `aiostreams-desktop-win-x64-nigh
 ## The TV app
 
 Uninstall the official AIOStreams app, then install the APK from the **android-nightly** release here. It then finds
-its own updates in this repository. The signing key made by `setup.sh` is what lets it update, so keep a copy of
+its own updates in this repository, a week apart unless `patches/` changed or a build was started by hand, as each
+asks to be installed. The signing key made by `setup.sh` is what lets it update, so keep a copy of
 `release.keystore` and `keystore-password.txt`.
 
 ## Changing something

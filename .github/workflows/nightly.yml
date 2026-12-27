@@ -1,8 +1,8 @@
 name: Nightly
 
 # Each day, takes the newest AIOStreams nightly, puts the changes in patches/ on
-# top, tests it, and publishes the server image, the Android TV app and the
-# Windows app. When a
+# top, tests it, and publishes the server image and the Windows app, and once a
+# week the Android TV app, as each of its updates asks to be installed. When a
 # step fails nothing is published, so the last good build stays in use.
 on:
   schedule:
@@ -34,6 +34,7 @@ jobs:
       key: ${{ steps.find.outputs.key }}
       image: ${{ steps.find.outputs.image }}
       android: ${{ steps.find.outputs.android }}
+      patches: ${{ steps.find.outputs.patches }}
     steps:
       - uses: actions/checkout@v7
       - name: Look for a newer nightly
@@ -41,9 +42,11 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
           HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(scripts/newest-nightly.sh)
-          key="$tag $(cat patches/BASE patches/*.patch | sha256sum | cut -c1-12) $(scripts/follow-nuvio.sh --hash | tail -n 1 | tr -cd 'a-f0-9')"
+          patches=$(cat patches/BASE patches/*.patch | sha256sum | cut -c1-12)
+          key="$tag $patches $(scripts/follow-nuvio.sh --hash | tail -n 1 | tr -cd 'a-f0-9')"
           if [ "$FORCE" != true ] && [ "$key" = "$(cat last-build.txt 2>/dev/null)" ]; then
             changed=false
           else
@@ -54,7 +57,8 @@ jobs:
             echo "key=$key"
             echo "changed=$changed"
             echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
-            echo "android=$HAS_KEY"
+            echo "patches=$patches"
+            echo "android=$([ "$HAS_KEY" = true ] && scripts/tv-app-due.sh "$patches" || echo false)"
           } | tee -a "$GITHUB_OUTPUT"
       - name: Put the changes on top
         if: steps.find.outputs.changed == 'true'
@@ -381,9 +385,12 @@ jobs:
         if: needs.publish.result == 'success' && needs.android.result != 'failure' && needs.page.result != 'failure' && needs.windows.result != 'failure'
         env:
           KEY: ${{ needs.prepare.outputs.key }}
+          PATCHES: ${{ needs.prepare.outputs.patches }}
+          TV_APP: ${{ needs.android.result }}
         run: |
           echo "$KEY" >last-build.txt
-          git add last-build.txt
+          [ "$TV_APP" != success ] || echo "$PATCHES" >last-tv-app.txt
+          git add last-*.txt
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
