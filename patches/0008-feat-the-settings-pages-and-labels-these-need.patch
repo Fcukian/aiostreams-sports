@@ -1,11 +1,11 @@
-From 6efb0e24d97a9f1c672db31fafa821780318b856 Mon Sep 17 00:00:00 2001
+From c6f2c7064a64850256e23e5c44eb74da5ad2c5b3 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:54 +0000
 Subject: [PATCH 8/8] feat: the settings, pages and labels these need
 
 ---
  packages/core/src/config/schema/jellyfin.ts   | 10 +++
- packages/core/src/jellyfin/index.ts           |  5 ++
+ packages/core/src/jellyfin/index.ts           |  6 ++
  packages/core/src/jellyfin/types.ts           |  2 +
  .../server/src/routes/jellyfin/context.ts     | 21 ++++-
  packages/server/src/routes/jellyfin/images.ts |  9 +-
@@ -14,8 +14,10 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/server/src/routes/jellyfin/system.ts | 12 ++-
  packages/web/src/app/home/page.tsx            |  2 +
  packages/web/src/app/settings/browsing.tsx    | 35 ++++++++
+ packages/web/src/app/settings/interface.tsx   | 18 ++++
  packages/web/src/bridge/index.ts              |  4 +
  packages/web/src/components/shell/layout.tsx  | 51 ++++++++++++
+ packages/web/src/lib/artwork/urls.ts          |  2 +-
  packages/web/src/lib/hosts/index.ts           | 17 ++++
  packages/web/src/lib/hosts/shell/app-host.ts  |  7 ++
  packages/web/src/lib/hosts/shell/bridge.ts    |  7 ++
@@ -27,9 +29,10 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/lib/jellyfin/watch-state.ts  | 11 +++
  packages/web/src/lib/paths.ts                 | 43 ++++++++++
  packages/web/src/lib/playback/now-playing.ts  | 12 ++-
- packages/web/src/lib/settings/index.ts        | 25 ++++++
+ packages/web/src/lib/settings/index.ts        | 34 ++++++++
+ packages/web/src/lib/tv.ts                    | 18 ++--
  packages/web/src/router.tsx                   | 83 +++++++++++++++++++
- 25 files changed, 408 insertions(+), 20 deletions(-)
+ 28 files changed, 450 insertions(+), 26 deletions(-)
 
 diff --git a/packages/core/src/config/schema/jellyfin.ts b/packages/core/src/config/schema/jellyfin.ts
 index 738d69323..94b8499f0 100644
@@ -53,10 +56,10 @@ index 738d69323..94b8499f0 100644
      schema: z.enum(['redirect', 'relay', 'never-relay']),
      default: 'redirect',
 diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
-index e5fad3093..3c3229469 100644
+index e5fad3093..0f15e5ff7 100644
 --- a/packages/core/src/jellyfin/index.ts
 +++ b/packages/core/src/jellyfin/index.ts
-@@ -18,3 +18,8 @@ export * from './season-ids.js';
+@@ -18,3 +18,9 @@ export * from './season-ids.js';
  export * from './tmdb-titles.js';
  export * from './suggestions/index.js';
  export * from './livetv.js';
@@ -64,6 +67,7 @@ index e5fad3093..3c3229469 100644
 +export * from './live-layout.js';
 +export * from './stations.js';
 +export * from './channel-names.js';
++export * from './music-charts.js';
 +export * from './youtube.js';
 diff --git a/packages/core/src/jellyfin/types.ts b/packages/core/src/jellyfin/types.ts
 index 47087b05b..e9882ba04 100644
@@ -402,6 +406,49 @@ index 8f7481dd5..19258c633 100644
      </SettingsCard>
    );
  }
+diff --git a/packages/web/src/app/settings/interface.tsx b/packages/web/src/app/settings/interface.tsx
+index 7044d5d25..95f1ed204 100644
+--- a/packages/web/src/app/settings/interface.tsx
++++ b/packages/web/src/app/settings/interface.tsx
+@@ -15,6 +15,7 @@ import {
+   type TimeFormat,
+   type TouchNavigation,
+   type TvLayout,
++  type TvSize,
+   type TvNavigation,
+ } from '@/lib/settings';
+ import { SettingsCard } from './_components/settings-card';
+@@ -58,6 +59,7 @@ function NavigationCard() {
+   const [railNames, setRailNames] = useSetting(settings.interface.railNames);
+   const [startPage, setStartPage] = useSetting(settings.interface.startPage);
+   const [layout, setLayout] = useSetting(settings.interface.tvLayout);
++  const [size, setSize] = useSetting(settings.interface.tvSize);
+   const rail = tv
+     ? tvNavigation === 'rail'
+     : touch && touchNavigation === 'rail';
+@@ -79,6 +81,22 @@ function NavigationCard() {
+           location.reload();
+         }}
+       />
++      {tv && (
++        <Select
++          label={t`Size`}
++          help={t`How much fits on the screen. Smaller sizes show more channels and posters at once. The app reloads to change it.`}
++          options={[
++            { value: 'large', label: t`Large` },
++            { value: 'medium', label: t`Medium` },
++            { value: 'compact', label: t`Compact` },
++          ]}
++          value={size}
++          onValueChange={(value) => {
++            setSize(value as TvSize);
++            location.reload();
++          }}
++        />
++      )}
+       <Select
+         label={t`Start on`}
+         help={t`The page the app opens on. A link still opens what it points to.`}
 diff --git a/packages/web/src/bridge/index.ts b/packages/web/src/bridge/index.ts
 index df0eda1c0..29fb02742 100644
 --- a/packages/web/src/bridge/index.ts
@@ -548,6 +595,19 @@ index b9b3c3f21..498444df0 100644
          ('link' in playback ? (
            <LinkPage
              key={playbackKey(playback)}
+diff --git a/packages/web/src/lib/artwork/urls.ts b/packages/web/src/lib/artwork/urls.ts
+index 1f45bf956..1a31b17a1 100644
+--- a/packages/web/src/lib/artwork/urls.ts
++++ b/packages/web/src/lib/artwork/urls.ts
+@@ -55,7 +55,7 @@ function drawn() {
+     const dppx = resolution(reported);
+     measured = {
+       reported,
+-      // A TV lays the page out 1280 wide and fits it to its screen, up or down.
++      // A TV lays the page out at a width of its own and fits it to its screen, up or down.
+       ratio: tvLayout()
+         ? Math.min(TV_MAX_RATIO, (screen.width * dppx) / innerWidth || dppx)
+         : dppx,
 diff --git a/packages/web/src/lib/hosts/index.ts b/packages/web/src/lib/hosts/index.ts
 index f6fbb4a37..86b835013 100644
 --- a/packages/web/src/lib/hosts/index.ts
@@ -864,7 +924,7 @@ index a7c9501f7..b70546295 100644
      landscapeUrl(client, item, { maxWidth: 320 }) ??
      posterUrl(client, item, { maxWidth: 200 });
 diff --git a/packages/web/src/lib/settings/index.ts b/packages/web/src/lib/settings/index.ts
-index 0fe303bff..0313f6258 100644
+index 0fe303bff..eea719176 100644
 --- a/packages/web/src/lib/settings/index.ts
 +++ b/packages/web/src/lib/settings/index.ts
 @@ -73,6 +73,10 @@ export type LiveTvPlace = (typeof LIVE_TV_PLACES)[number];
@@ -878,7 +938,17 @@ index 0fe303bff..0313f6258 100644
  export const TRAILER_SPOTS = ['cards', 'hero', 'item'] as const;
  export type TrailerSpot = (typeof TRAILER_SPOTS)[number];
  
-@@ -443,6 +447,10 @@ const discord = record(DISCORD_EVENTS, (event) =>
+@@ -96,6 +100,9 @@ export type StartPage = (typeof START_PAGES)[number];
+ export const TV_LAYOUTS = ['auto', 'on', 'off'] as const;
+ export type TvLayout = (typeof TV_LAYOUTS)[number];
+ 
++export const TV_SIZES = ['large', 'medium', 'compact'] as const;
++export type TvSize = (typeof TV_SIZES)[number];
++
+ export const TV_NAVIGATIONS = ['rail', 'top'] as const;
+ export type TvNavigation = (typeof TV_NAVIGATIONS)[number];
+ 
+@@ -443,6 +450,10 @@ const discord = record(DISCORD_EVENTS, (event) =>
   * How the user likes to watch follows their account; what suits this device's
   * screen, input, sound or hardware stays on it.
   */
@@ -889,7 +959,7 @@ index 0fe303bff..0313f6258 100644
  export const settings = {
    interface: {
      /** A catalog's locale, or `auto` for the system's language. */
-@@ -486,8 +494,12 @@ export const settings = {
+@@ -486,8 +497,12 @@ export const settings = {
      mergeNextUp: syncedFlag('mergeNextUp', true),
      combineSearch: syncedFlag('combineSearch'),
      blurSpoilers: syncedFlag('blurSpoilers'),
@@ -902,7 +972,20 @@ index 0fe303bff..0313f6258 100644
      liveTv: syncedChoice<LiveTvPlace>('liveTv', LIVE_TV_PLACES, 'home'),
      episodeLayout: device<EpisodeLayout>(
        'aiostreams-web-interface-episode-layout',
-@@ -621,6 +633,13 @@ export const settings = {
+@@ -529,6 +544,12 @@ export const settings = {
+       'auto',
+       TV_LAYOUTS
+     ),
++    /** How much of a page the TV layout fits on the screen. */
++    tvSize: device<TvSize>(
++      'aiostreams-web-interface-tv-size',
++      'compact',
++      TV_SIZES
++    ),
+     /** How the TV layout shows the navigation. */
+     tvNavigation: device<TvNavigation>(
+       'aiostreams-web-interface-tv-navigation',
+@@ -621,6 +642,13 @@ export const settings = {
      artGlass: device<boolean>('aiostreams-web-theme-art-glass', false),
    },
    playback: {
@@ -916,7 +999,7 @@ index 0fe303bff..0313f6258 100644
      autoPlayFirst: syncedFlag('autoPlayFirst', false, [
        'aiostreams-web-skip-versions',
      ]),
-@@ -710,6 +729,12 @@ export const settings = {
+@@ -710,6 +738,12 @@ export const settings = {
      thumbnails: device<boolean>('aiostreams-web-controls-thumbnails', true),
      timeLeft: device<boolean>('aiostreams-web-controls-time-left', false),
      clock: device<boolean>('aiostreams-web-controls-clock', true),
@@ -929,6 +1012,45 @@ index 0fe303bff..0313f6258 100644
    },
    player: {
      /** `app`, a player's id, or `custom` for `link`. */
+diff --git a/packages/web/src/lib/tv.ts b/packages/web/src/lib/tv.ts
+index 0aa1f6fce..9516a3249 100644
+--- a/packages/web/src/lib/tv.ts
++++ b/packages/web/src/lib/tv.ts
+@@ -1,21 +1,29 @@
+ import { tvLayout } from './device';
+ import { currentHost } from './hosts';
+ import { isTextField } from './input/focus';
++import { settings, type TvSize } from './settings';
+ 
+-const LAID_OUT = { width: 1280, height: 720 };
++/** What the page is laid out at, and then fitted to the screen. */
++const LAID_OUT: Record<TvSize, { width: number; height: number }> = {
++  large: { width: 1280, height: 720 },
++  medium: { width: 1536, height: 864 },
++  // As much as a desktop's window shows.
++  compact: { width: 1856, height: 1044 },
++};
+ 
+ /**
+- * The TV layout lays the page out at 1280 x 720 whatever the screen's
+- * resolution, a size read from across a room, which also gives it the wide
++ * The TV layout lays the page out at one size whatever the screen's
++ * resolution, one read from across a room, which also gives it the wide
+  * layout. A desktop web view ignores the viewport tag.
+  */
+ export function setupTv(): void {
+-  currentHost().window?.fit(tvLayout() ? LAID_OUT : null);
++  const size = LAID_OUT[settings.interface.tvSize.read()];
++  currentHost().window?.fit(tvLayout() ? size : null);
+   if (tvLayout()) {
+     document.documentElement.dataset.tv = '';
+     document
+       .querySelector('meta[name="viewport"]')
+-      ?.setAttribute('content', `width=${LAID_OUT.width}, viewport-fit=cover`);
++      ?.setAttribute('content', `width=${size.width}, viewport-fit=cover`);
+   }
+   if (currentHost().tv && currentHost().focusOpensKeyboard) keyboardOnSelect();
+ }
 diff --git a/packages/web/src/router.tsx b/packages/web/src/router.tsx
 index af1de80da..4e5d5bfb8 100644
 --- a/packages/web/src/router.tsx
