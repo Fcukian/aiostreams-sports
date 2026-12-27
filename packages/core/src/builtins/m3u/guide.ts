@@ -1,3 +1,5 @@
+import { promisify } from 'node:util';
+import { deflate, inflate } from 'node:zlib';
 import { Cache } from '../../utils/cache.js';
 import {
   createLogger,
@@ -16,14 +18,15 @@ import {
   scheduleBytes,
   unpack,
 } from '../livetv/index.js';
-import { TooLargeError, download, textOf } from './fetch.js';
+import { TooLargeError, WHOLE_TIMEOUT_MS, download, textOf } from './fetch.js';
 import { MAX_NAME } from './playlist.js';
 import { MAX_NAMES, type XmltvProgramme, readXmltv } from './xmltv.js';
 
 const logger = createLogger('m3u');
 
 const DAY = 86_400;
-const STALE_SECONDS = DAY;
+/** A saved guide answers this long past its refresh, while a provider is out. */
+const STALE_SECONDS = 5 * DAY;
 /** How long a guide that failed waits before it is tried again. */
 const RETRY_SECONDS = 3600;
 /** Programmes kept ahead; Stremio and Jellyfin show a week. */
@@ -66,6 +69,8 @@ export interface Wants {
   /** A hash of the keys and days back, telling playlists' wants apart. */
   id: string;
   daysBack: number;
+  /** A provider's whole guide, however long, read for this playlist alone. */
+  whole?: { headers: Record<string, string> };
 }
 
 /** What a read of a guide found; its programmes are stored apart. */
@@ -139,6 +144,14 @@ const reread = Cache.getInstance<string, true>(
 );
 
 /** A guide's read for everyone, or a playlist's own; hashed, as URLs may hold logins. */
+/** Programmes of a whole guide held as they are; past this they are packed. */
+const HELD_PROGRAMMES = 40_000;
+/** A whole guide's programmes at most, a few weeks of a large provider's. */
+const MAX_WHOLE_PROGRAMMES = 4_000_000;
+
+const deflated = promisify<string, { level: number }, Buffer>(deflate);
+const inflated = promisify<Buffer, Buffer>(inflate);
+
 const readKey = (url: string, wants?: Wants) =>
   getSimpleTextHash(wants ? `${url}\n${wants.id}` : url);
 
@@ -272,6 +285,31 @@ async function read(
   let elements = 0;
   let metaBytes = 0;
   let capped = false;
+  /** A whole guide's programmes by channel, packed away in turn to save memory. */
+  const packedAway = new Map<string, Buffer[]>();
+  let stored = 0;
+  const packAway = async () => {
+    for (const [channel, list] of found) {
+      const parts = packedAway.get(channel) ?? [];
+      parts.push(await deflated(JSON.stringify(list), { level: 1 }));
+      packedAway.set(channel, parts);
+    }
+    found.clear();
+    stored += count;
+    count = 0;
+  };
+  async function* text() {
+    for await (const chunk of textOf(
+      wants?.whole
+        ? download(url, 'library', wants.whole.headers)
+        : download(url, 'guide'),
+      true
+    )) {
+      // Between pieces, as nothing is being read then.
+      if (wants?.whole && count >= HELD_PROGRAMMES) await packAway();
+      yield chunk;
+    }
+  }
 
   /** Whether the meta has room; a read for everyone fails without. */
   const fits = (bytes: number) => {
@@ -287,7 +325,7 @@ async function read(
     if (kept.size >= SHARED_CHANNELS && !wants) throw new LargeError();
     if (fits(idBytes(id))) kept.add(id);
   };
-  await readXmltv(textOf(download(url, 'guide'), true), {
+  await readXmltv(text(), {
     channel({ id, names: displayNames }) {
       elements++;
       const lower = id.toLowerCase();
@@ -329,7 +367,11 @@ async function read(
         count -= list.length - near.length;
         found.set(channel, (list = near));
       }
-      if (count >= appConfig.builtins.m3u.guideMaxProgrammes) {
+      if (
+        wants?.whole
+          ? stored + count >= MAX_WHOLE_PROGRAMMES
+          : count >= appConfig.builtins.m3u.guideMaxProgrammes
+      ) {
         if (!wants) throw new LargeError();
         if (!capped) {
           capped = true;
@@ -357,8 +399,15 @@ async function read(
   const filled: [string, string][][] = [];
   let row: [string, string][] = [];
   let bytes = 0;
-  for (const [channel, list] of found) {
-    found.delete(channel); // Freed as it goes.
+  for (const channel of new Set([...packedAway.keys(), ...found.keys()])) {
+    const list = found.get(channel) ?? [];
+    for (const part of packedAway.get(channel)?.reverse() ?? [])
+      list.unshift(
+        ...(JSON.parse((await inflated(part)).toString()) as XmltvProgramme[])
+      );
+    // Freed as it goes.
+    found.delete(channel);
+    packedAway.delete(channel);
     const schedule = scheduleOf(list, from, to, now);
     if (!schedule.starts.length) continue;
     const packed = await pack(encodeSchedule(schedule));
@@ -387,6 +436,17 @@ async function read(
     'm3u guide read'
   );
   return { key: readId, channels, names };
+}
+
+/** Clears the read a new one replaces, once pages still using it are done. */
+function dropRows(old: GuideMeta): void {
+  const last = Math.max(-1, ...old.channels.values());
+  setTimeout(() => {
+    void (async () => {
+      for (let row = 0; row <= last; row++)
+        await rows.delete(`${old.key}\n${row}`);
+    })().catch(() => undefined);
+  }, 60_000).unref();
 }
 
 const pending = new Map<string, Promise<GuideMeta>>();
@@ -422,9 +482,14 @@ function load(
         }
       },
       // Covers the download, then storing its schedules.
-      appConfig.builtins.m3u.guideTimeout + 60_000
+      (wants?.whole ? WHOLE_TIMEOUT_MS : appConfig.builtins.m3u.guideTimeout) +
+        60_000
     )
   )
+    .then((fresh) => {
+      if (old && !fresh.failed && old.key !== fresh.key) dropRows(old);
+      return fresh;
+    })
     .catch(async (err) => {
       // Left unmarked, for the next request to queue again.
       if (err instanceof BusyError) throw err;
@@ -483,7 +548,7 @@ async function current(
  * is too large for one or the playlist's catch-up goes back further.
  */
 export async function guideOf(url: string, wants: Wants): Promise<GuideMeta> {
-  if (wants.daysBack <= SHARED_BACK_DAYS) {
+  if (!wants.whole && wants.daysBack <= SHARED_BACK_DAYS) {
     const shared = await current(url, wants.id);
     if (!shared.large) return shared;
   }
