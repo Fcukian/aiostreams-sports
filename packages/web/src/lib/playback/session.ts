@@ -71,6 +71,20 @@ function framed(): boolean {
     : !host.play;
 }
 
+/** Songs, which have a player of their own in place of the page's. */
+const MUSIC = 'music';
+let songs = 0;
+
+export const isMusic = (playing: Playing | LinkPlayback | null): boolean =>
+  !!playing && 'link' in playing && !!playing.request?.startsWith(MUSIC);
+
+export function playSong(link: string, name: string): void {
+  // Numbered, so the same song can follow itself.
+  set({ link, name, request: `${MUSIC}-${++songs}`, mini: true });
+}
+
+export const canPlayOn = (): boolean => framed();
+
 export const canMinimise = (): boolean => !tvLayout() && framed();
 
 /** A page's preview, which TVs show too, needs the app's own player. */
@@ -136,6 +150,7 @@ export function playInPlace(path: string): void {
 
 export function expandPlayback(): void {
   if (!current) return;
+  if (isMusic(current)) return navigate(to.music('playing'));
   if ('link' in current) {
     const { link, name, request } = current;
     navigate(to.link(link, { name, request }));

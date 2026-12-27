@@ -1,3 +1,6 @@
+import { currentHost } from '@/lib/hosts';
+import { settings } from '@/lib/settings';
+import { withinLimit } from './resolution-limit';
 import { storedMap } from '@/lib/storage';
 import type { PlaybackInfoResponse, SourceInfo } from '@/lib/jellyfin/types';
 
@@ -54,13 +57,26 @@ export function isNotice(source: SourceInfo): boolean {
   return source.Type === 'Placeholder';
 }
 
-export function playableSources(
+/** Every version, also those too tall for this device. */
+export function everySource(
   info: PlaybackInfoResponse | undefined
 ): SourceInfo[] {
   return ((info?.MediaSources ?? []) as SourceInfo[]).filter(
     (s) => !isNotice(s)
   );
 }
+
+/** The tallest version this device is to be offered, if there is a limit. */
+export function resolutionLimit(): number | undefined {
+  const limit = settings.playback.resolutionLimit.read();
+  if (limit === 'any') return undefined;
+  return limit === 'auto' ? currentHost().maxVideoHeight : Number(limit);
+}
+
+/** The versions to offer on this device. */
+export const playableSources = (
+  info: PlaybackInfoResponse | undefined
+): SourceInfo[] => withinLimit(everySource(info), resolutionLimit());
 
 /** Notices by the version each came after, `null` for those before them all. */
 export function placedNotices(

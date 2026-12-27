@@ -8,6 +8,7 @@
       torrents: true,
       usenet: true,
       files: true,
+      youTube: true,
       hours24: __HOURS24__,
       findsServers: true,
       device: __DEVICE__,

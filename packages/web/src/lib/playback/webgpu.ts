@@ -36,6 +36,7 @@ import {
   onFullscreenChange,
   toggleDocumentFullscreen,
 } from './fullscreen';
+import { linkType } from './link-type';
 import { askGpuAdapter, canPlayWithWebGpu } from './player-choice';
 import {
   drawSubtitle,
@@ -580,10 +581,11 @@ export function webGpuEngine(
           volume = Math.min(1, next.volume.volume);
           muted = next.volume.muted;
         }
-        // The engine reads files with plain requests.
+        // The engine reads files with plain requests, and waits for ever on a catch-up.
         if (
           !canPlayWithWebGpu() ||
           next.source.IsInfiniteStream ||
+          linkType(next.url) ||
           (next.headers && Object.keys(next.headers).length)
         )
           return unplayable('source-unsupported');
