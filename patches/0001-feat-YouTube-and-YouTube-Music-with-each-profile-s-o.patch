@@ -1,4 +1,4 @@
-From 8154fedb2dddc9a9b3f269a25a40b85bca3ad372 Mon Sep 17 00:00:00 2001
+From 0824c2908861d43e432b5c7daa4ea98ef4859f9b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:52 +0000
 Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
@@ -17,12 +17,12 @@ Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  packages/web/src/features/music/parse.test.ts | 195 ++++++
  packages/web/src/features/music/parse.ts      | 289 +++++++++
  packages/web/src/features/music/queue.ts      |  95 +++
- packages/web/src/features/youtube/account.ts  | 405 ++++++++++++
+ packages/web/src/features/youtube/account.ts  | 419 +++++++++++++
  packages/web/src/features/youtube/lists.ts    |  96 +++
- .../web/src/features/youtube/parse.test.ts    | 192 ++++++
- packages/web/src/features/youtube/parse.ts    | 301 +++++++++
+ .../web/src/features/youtube/parse.test.ts    | 219 +++++++
+ packages/web/src/features/youtube/parse.ts    | 338 ++++++++++
  packages/web/src/lib/hosts/shell/youtube.ts   |  12 +-
- 17 files changed, 3167 insertions(+), 7 deletions(-)
+ 17 files changed, 3245 insertions(+), 7 deletions(-)
  create mode 100644 packages/core/src/jellyfin/youtube.ts
  create mode 100644 packages/server/src/routes/jellyfin/youtube.ts
  create mode 100644 packages/web/src/app/music/page.tsx
@@ -2402,10 +2402,10 @@ index 000000000..db5ce5a81
 +}
 diff --git a/packages/web/src/features/youtube/account.ts b/packages/web/src/features/youtube/account.ts
 new file mode 100644
-index 000000000..289676383
+index 000000000..844ee1785
 --- /dev/null
 +++ b/packages/web/src/features/youtube/account.ts
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,419 @@
 +import React from 'react';
 +import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 +import { currentHost } from '@/lib/hosts';
@@ -2414,7 +2414,7 @@ index 000000000..289676383
 +import { useSession } from '@/lib/jellyfin/session';
 +import { settings, useSetting } from '@/lib/settings';
 +import { viewerRegion } from '@/features/sports/region';
-+import { parseAccount } from './parse';
++import { parseAccount, signInClient, signInScript } from './parse';
 +
 +/*
 + * Each profile's own YouTube account. The server keeps it for the profile, so
@@ -2492,21 +2492,35 @@ index 000000000..289676383
 +  }
 +}
 +
++/**
++ * YouTube's TV app as other players for TVs have known it for years, for when
++ * its page can't be read. An account keeps what it was signed in with.
++ */
++const KNOWN_CLIENT = {
++  id: '861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com',
++  secret: 'SboVhoG9s0rNafixCSGGKXAT',
++};
++
 +/** What YouTube's own TV page signs in as, which changes now and then. */
 +async function tvClient(): Promise<{ id: string; secret: string }> {
-+  const page = await app()({ path: '/tv', find: 'id="base-js"' });
-+  const src = /src="([^"]+)"/.exec(page.body)?.[1];
-+  if (!src) throw new Error(`YouTube's TV page has changed (${page.status})`);
-+  const script = await app()({
-+    path: src.replace(/^(https?:)?\/\/www\.youtube\.com/, ''),
-+    find: 'clientId:"',
-+  });
-+  const found =
-+    /clientId:"([-\w]+\.apps\.googleusercontent\.com)",\s*[$\w]+:"([-\w]+)"/.exec(
-+      script.body
-+    );
-+  if (!found) throw new Error(`YouTube's sign-in has changed`);
-+  return { id: found[1], secret: found[2] };
++  try {
++    const page = await app()({ path: '/tv' });
++    const path = signInScript(page.body);
++    // The part it is in was once apart from the rest.
++    const older = path
++      ?.replace('/dg=0/', '/exm=base/ed=1/')
++      .replace('/m=base', '/m=main');
++    for (const script of new Set([path, older])) {
++      if (!script) continue;
++      const { body } = await app()({ path: script, find: 'clientId:' });
++      const found = signInClient(body);
++      if (found) return found;
++    }
++    console.warn('youtube sign-in: nothing in the TV page', page.status, path);
++  } catch (error) {
++    console.warn('youtube sign-in', error);
++  }
++  return KNOWN_CLIENT;
 +}
 +
 +async function load(
@@ -2915,12 +2929,12 @@ index 000000000..63268fa6a
 +}
 diff --git a/packages/web/src/features/youtube/parse.test.ts b/packages/web/src/features/youtube/parse.test.ts
 new file mode 100644
-index 000000000..118048e2b
+index 000000000..2ce51922a
 --- /dev/null
 +++ b/packages/web/src/features/youtube/parse.test.ts
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,219 @@
 +import { expect, it } from 'vitest';
-+import { parseAccount, parsePage } from './parse';
++import { parseAccount, parsePage, signInClient, signInScript } from './parse';
 +
 +/* eslint-disable lingui/no-unlocalized-strings -- YouTube's answers */
 +const text = (t: string) => ({ runs: [{ text: t }] });
@@ -3111,12 +3125,39 @@ index 000000000..118048e2b
 +    tabs: [],
 +  });
 +});
++
++it("finds the TV page's sign-in script in each of its layouts", () => {
++  const path = '/s/_/kabuki/_/js/k=kabuki.base.en_US.8vees/am=RA/d=1/m=base';
++  for (const page of [
++    `<script id="base-js" src="${path}" nonce="n"></script>`,
++    `<script nonce="n" src="${path}" id="base-js"></script>`,
++    `<script src="/s/x.js"></script><script>var s=1;a.src = '${path}'; a.id = 'base-js';</script>`,
++    `b.src = 'https://www.youtube.com${path}'; b.async=true`,
++    `b.src='${path.replaceAll('/', '\\/').replaceAll('=', '\\x3d')}';b.id='base-js'`,
++  ])
++    expect(signInScript(page), page).toBe(path);
++  expect(signInScript('<script src="/s/x.js">')).toBeUndefined();
++  expect(
++    signInScript(`a.src = 'https://evil.example/s/x.js'; a.id = 'base-js';`)
++  ).toBeUndefined();
++});
++
++it('takes the first client of the script', () => {
++  const one = (id: string, secret: string) =>
++    `clientId:"${id}.apps.googleusercontent.com",\nXy:"${secret}"`;
++  expect(
++    signInClient(
++      `{clientId:"other"},{${one('1-a', 'tv')}},{${one('2-b', 'no')}}`
++    )
++  ).toEqual({ id: '1-a.apps.googleusercontent.com', secret: 'tv' });
++  expect(signInClient('clientId:""')).toBeUndefined();
++});
 diff --git a/packages/web/src/features/youtube/parse.ts b/packages/web/src/features/youtube/parse.ts
 new file mode 100644
-index 000000000..684d845f8
+index 000000000..1c6b9b87a
 --- /dev/null
 +++ b/packages/web/src/features/youtube/parse.ts
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,338 @@
 +/*
 + * YouTube's answers to its app for TVs, read by the names of what they draw
 + * rather than where that sits, as the wrapping changes often.
@@ -3417,6 +3458,43 @@ index 000000000..684d845f8
 +    name: textOf(account?.accountName) || undefined,
 +    picture: pictureOf(account?.accountPhoto),
 +  };
++}
++
++/** Where the script that signs TVs in is, however the page adds it. */
++const SCRIPTS = [
++  /id="base-js"[^>]*?\ssrc="([^"]+)"/,
++  /<script[^>]*?\ssrc="([^"]+)"[^>]*?\sid="base-js"/,
++  // Pages for YouTube's own app add it as they run, its address before its name.
++  /\.src\s*=\s*['"]([^'"]+)['"];\s*[$\w]+\.id\s*=\s*['"]base-js['"]/,
++  /\.src\s*=\s*['"]([^'"]*m=base[^'"]*)['"]/,
++];
++
++/** Its path on youtube.com, from YouTube's page for TVs. */
++export function signInScript(page: string): string | undefined {
++  for (const script of SCRIPTS) {
++    const found = script.exec(page)?.[1];
++    if (!found) continue;
++    const path = found
++      .replace(/\\(?:x|u00)([0-9a-f]{2})/gi, (_, code: string) =>
++        String.fromCharCode(parseInt(code, 16))
++      )
++      .replaceAll('\\/', '/')
++      .replaceAll('&amp;', '&')
++      .replace(/^(https?:)?\/\/www\.youtube\.com(?=\/)/, '');
++    if (/^\/s\//.test(path)) return path;
++  }
++  return undefined;
++}
++
++/** What that script signs in as; the first is the one for TVs. */
++export function signInClient(
++  script: string
++): { id: string; secret: string } | undefined {
++  const found =
++    /clientId:\s*"([-\w]+\.apps\.googleusercontent\.com)",\s*[$\w]+:\s*"([-\w]+)"/.exec(
++      script
++    );
++  return found ? { id: found[1], secret: found[2] } : undefined;
 +}
 diff --git a/packages/web/src/lib/hosts/shell/youtube.ts b/packages/web/src/lib/hosts/shell/youtube.ts
 index d8158b23b..4d77f6daa 100644

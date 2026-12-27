@@ -1,4 +1,4 @@
-From 2181d00357d81a6e6b7f746ade5bb465b3d91ce5 Mon Sep 17 00:00:00 2001
+From 1b8b070a2affa98d577a1037527a2107b6bd5f8b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 5/8] feat: whole guides from M3U and Xtream providers
