@@ -28,7 +28,10 @@ import {
   generateBingeGroup,
   writeMoreSources,
   writePlaybackMemo,
+  liveChannelKey,
+  type AIOStreams,
   type ContentDescriptor,
+  type Copy,
   type MediaSourceRecord,
   type ParsedMeta,
   type ParsedStream,
@@ -254,6 +257,54 @@ function keepEnrichedSubtitles(
   }
 }
 
+/** Each copy's streams, best copy first; one that answers nothing leaves the rest. */
+async function copiesStreams(
+  engine: AIOStreams,
+  copies: Copy[],
+  copyOf: Map<ParsedStream, Copy>
+): Promise<Awaited<ReturnType<AIOStreams['getStreams']>>> {
+  const answers = await Promise.all(
+    copies.map(({ listed: { meta } }) =>
+      engine.getStreams(meta.id, meta.type).catch(() => undefined)
+    )
+  );
+  const found = answers.flatMap((answer, i) =>
+    // Copied, as an answer is cached and shared, and two copies may have one address.
+    ((answer?.data?.streams ?? []) as ParsedStream[]).map((stream) => {
+      const own = { ...stream };
+      copyOf.set(own, copies[i]);
+      return own;
+    })
+  );
+  const first = answers.find((a) => a !== undefined);
+  if (!first)
+    return engine.getStreams(
+      copies[0].listed.meta.id,
+      copies[0].listed.meta.type
+    );
+  return {
+    ...first,
+    data: first.data && { ...first.data, streams: found },
+    errors: found.length ? [] : answers.flatMap((a) => a?.errors ?? []),
+  };
+}
+
+function copyLabel(
+  copy: Copy,
+  stream: ParsedStream
+): { name: string; description: string } {
+  // Its name already says what it claims to be.
+  const seen = copy.measured
+    ? `${copy.height}p${copy.fps ? ` ${copy.fps}fps` : ''}`
+    : '';
+  // Two of one copy differ only in how they are sent, as HLS or MPEG-TS.
+  const sent = stream.originalDescription ?? '';
+  return {
+    name: copy.listed.meta.name ?? '',
+    description: [seen, sent].filter(Boolean).join(' · '),
+  };
+}
+
 async function resolveUncached(
   ctx: JellyfinRequestContext,
   d: ContentDescriptor,
@@ -279,9 +330,18 @@ async function resolveUncached(
       : stream;
   const inline = (target.streams ?? []) as ParsedStream[];
   const ownPlayable = inline.filter((s) => isPlayable(s, FULL_SUPPORT));
+  // A station plays its best copy, with the others after it as its versions.
+  const copies =
+    liveContent && !ownPlayable.length && d.k === 'movie'
+      ? ((await ctx.live()).stations.get(liveChannelKey({ type: d.t, id: d.i }))
+          ?.copies ?? [])
+      : [];
+  const copyOf = new Map<ParsedStream, Copy>();
   const streamsRes = ownPlayable.length
     ? undefined
-    : await engine.getStreams(target.videoId, target.type);
+    : copies.length > 1
+      ? await copiesStreams(engine, copies, copyOf)
+      : await engine.getStreams(target.videoId, target.type);
   const all = (
     ownPlayable.length ? inline : (streamsRes?.data?.streams ?? [])
   ) as ParsedStream[];
@@ -293,6 +353,9 @@ async function resolveUncached(
     ? createFormatter(streamContext.toFormatterContext(playable))
     : null;
   const format = async (stream: ParsedStream) => {
+    // A channel is told by its name, as a formatter has only files' facts to show.
+    const copy = copyOf.get(stream) ?? (copies.length === 1 && copies[0]);
+    if (copy) return copyLabel(copy, stream);
     const fallback = {
       name: stream.originalName || stream.addon.name,
       description: stream.originalDescription || '',
@@ -347,6 +410,11 @@ async function resolveUncached(
       )
     );
   }
+  if (copies.length)
+    for (const [i, raw] of listed.entries()) {
+      const record = i < top.length ? sources[i] : moreSources[i - top.length];
+      record.extension.copy = copyOf.get(raw)?.key ?? copies[0].key;
+    }
 
   /* Last and outside the version cap: the first source is what a client plays
    * when it is given no choice. */

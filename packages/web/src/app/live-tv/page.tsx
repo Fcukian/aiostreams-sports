@@ -5,7 +5,6 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { useMediaQuery } from '@aiostreams/ui/hooks/media-query';
 import { Skeleton } from '@aiostreams/ui/skeleton';
 import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
-import { tvLayout } from '@/lib/device';
 import { useLiveTvView } from '@/lib/jellyfin/queries';
 import {
   ALL,
@@ -60,12 +59,16 @@ import {
   ChannelList,
   useRowSchedules,
 } from '@/features/live-tv/channel-list';
-import {
-  ChannelDetails,
-  Preview,
-  ProgrammeDetails,
-} from './_components/channel-details';
+import { ChannelDetails, Preview } from './_components/channel-details';
+import { GuideTop } from './_components/guide-top';
 import { Guide, GuidePlaceholder, programmeAt } from './_components/guide';
+import { GroupPanel } from '@/features/live-tv/group-panel';
+import { BarButton } from '@/components/filter-bar';
+import { BiSliderAlt } from 'react-icons/bi';
+import { settings, useSetting, type GuideSize } from '@/lib/settings';
+import { tvLayout } from '@/lib/device';
+import { pageRtl } from '@/lib/direction';
+import { useFeature } from '@/lib/jellyfin/server-info';
 
 const WIDE = '(min-width: 1024px)';
 const OWN_GROUPS = new Set([FAVOURITES, RECENT, ALL]);
@@ -82,6 +85,36 @@ const PAGE = cn(
   PAGE_TOP,
   FIT_WINDOW
 );
+
+/** The width a TV's page is laid out at, and Live TV at each size. */
+const TV_WIDTH = 1280;
+const LAID_OUT: Record<GuideSize, number> = {
+  large: TV_WIDTH,
+  medium: 1536,
+  // As much as a desktop's window shows.
+  compact: 1856,
+};
+/** The height that has room for more than a programme's title and buttons. */
+const ROOMY = 832;
+
+/** Live TV laid out larger than its place and drawn to fit it, for the size picked on a TV. */
+function useFrame() {
+  const [size] = useSetting(settings.interface.guideSize);
+  const scale = tvLayout() ? TV_WIDTH / LAID_OUT[size] : 1;
+  const roomy = useMediaQuery(`(min-height: ${Math.round(ROOMY * scale)}px)`);
+  /* eslint-disable lingui/no-unlocalized-strings -- CSS */
+  const style = {
+    '--live-vh': `${1 / scale}dvh`,
+    ...(scale !== 1 && {
+      width: `${100 / scale}%`,
+      height: `calc((100dvh - var(--nav-bar) - var(--mini-bar, 0px) - var(--top-bar, 0px)) * ${1 / scale})`,
+      transform: `scale(${scale})`,
+      transformOrigin: pageRtl() ? 'top right' : 'top left',
+    }),
+  } as React.CSSProperties;
+  /* eslint-enable lingui/no-unlocalized-strings */
+  return { roomy, style };
+}
 
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
@@ -134,11 +167,11 @@ export function LiveTvPage({
   const wide = useMediaQuery(WIDE);
   const picker = useVersionPicker();
 
-  // The grid wants a wide screen, and is a TV's only once measured on one.
+  // The grid wants a wide screen, which a TV's layout always is.
   const shownView: LiveView =
     requestedView === 'guide' || requestedView === 'list'
       ? requestedView
-      : (lastView() ?? (tvLayout() ? 'list' : 'guide'));
+      : (lastView() ?? 'guide');
   // Without a guide every row would be empty. A guide catalog marks the view, and
   // programmes from channels' own metas show on the lineup's first page.
   const lineupStart = useChannelPages(ALL, { enabled: !!view.data });
@@ -159,6 +192,13 @@ export function LiveTvPage({
     new Date(today).getDate() + dayOffset
   );
   const [at, setAt] = React.useState(now);
+  const [panel, setPanel] = React.useState(false);
+  const [compact] = useSetting(settings.interface.guideCompact);
+  const [layout] = useSetting(settings.interface.guideLayout);
+  const frame = useFrame();
+  const arranges = useFeature('liveLayout');
+  /** Where the keys are, ahead of `active` and `at`, which follow once they rest. */
+  const keysAt = React.useRef({ row: 0, at: now });
 
   const [active, setActive] = React.useState(0);
   // The guide and the list move the keys themselves, and the page follows
@@ -170,6 +210,7 @@ export function LiveTvPage({
   const [jumps, setJumps] = React.useState(0);
   const place = (row: number, time = at) => {
     clearTimeout(following.current);
+    keysAt.current = { row, at: time };
     setActive(row);
     setAt(time);
     setJumps((n) => n + 1);
@@ -178,6 +219,7 @@ export function LiveTvPage({
   const focusFrom = React.useMemo(() => ({ row: active, at }), [jumps, guide]);
   const follow = (row: number, time = at) => {
     rememberChannel(channels[row]?.Id);
+    keysAt.current = { row, at: time };
     clearTimeout(following.current);
     following.current = setTimeout(() => {
       setActive(row);
@@ -211,17 +253,20 @@ export function LiveTvPage({
   // on to it; another group looks among what it has, unless a number sent it there.
   const placed = React.useRef<string | null>(null);
   const seeking = React.useRef(false);
+  /** A group picked beside the guide, which takes the keys once it has loaded. */
+  const landing = React.useRef(false);
   React.useEffect(() => {
     if (!pages.data || placed.current === group) return;
     const far = placed.current === null || seeking.current;
-    const typed = seeking.current;
+    const keyed = seeking.current || landing.current;
     placed.current = group;
     seeking.current = false;
+    landing.current = false;
     const id = lastChannelId() ?? playingId;
     void indexOf((c) => c.Id === id, id && far ? NUMBER_PAGES : 0).then(
       (index) => {
         place(Math.max(0, index));
-        if (typed) focusChannels();
+        if (keyed) focusChannels();
       }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per group
@@ -328,6 +373,36 @@ export function LiveTvPage({
     else if (caughtUp(programme)) fromStart(programme);
   };
 
+  const offsets = dayOffsets(today, guideRange);
+  /** Past midnight, the next day's guide takes the keys on. */
+  const stepDay = (sign: number) => {
+    const next = dayOffset + sign;
+    if (!offsets.includes(next)) return;
+    const start = new Date(today).setDate(new Date(today).getDate() + next);
+    setDayOffset(next);
+    place(keysAt.current.row, sign > 0 ? start : start + DAY_MS - 1);
+  };
+  const closePanel = () => {
+    setPanel(false);
+    requestAnimationFrame(focusChannels);
+  };
+  // Back closes the groups, then returns to now, and only then leaves.
+  useAction(
+    'back',
+    () => {
+      if (panel) return closePanel();
+      const { row, at: time } = keysAt.current;
+      const list = schedules.get(channels[row]?.Id ?? '');
+      const away =
+        dayOffset !== 0 || programmeAt(list, time) !== programmeAt(list, now);
+      if (!away || !channelsBox()?.contains(document.activeElement))
+        return false;
+      setDayOffset(0);
+      place(row, now);
+    },
+    guide
+  );
+
   if (view.isError)
     return (
       <PageMessage>
@@ -348,7 +423,7 @@ export function LiveTvPage({
     );
 
   const loading = pages.isLoading || view.isLoading;
-  const days = dayOffsets(today, guideRange).map((offset) => ({
+  const days = offsets.map((offset) => ({
     value: offset,
     label: dayName(
       offset,
@@ -367,6 +442,7 @@ export function LiveTvPage({
       : []),
   ];
   const groupName = groups.find((g) => g.id === group)?.name;
+  const arrangedGroup = OWN_GROUPS.has(group) ? undefined : group;
   const chooseGroup = (next: string) => {
     rememberGroup(next);
     navigate(to.live({ group: next, view: requestedView }), {
@@ -403,21 +479,47 @@ export function LiveTvPage({
       }}
     />
   );
+  const title =
+    groups.length > 1 ? (
+      <TitlePicker
+        title={groupName ?? t`Live TV`}
+        label={t`Group`}
+        sections={groupSections}
+        value={group}
+        onChange={chooseGroup}
+      />
+    ) : (
+      t`Live TV`
+    );
+  const bar = (viewSwitch || guide || arranges) && (
+    <>
+      {viewSwitch}
+      {guide && (
+        <FilterChip
+          name="day"
+          label={t`Day`}
+          bare
+          sections={[{ options: days }]}
+          value={dayOffset}
+          onChange={(offset) => {
+            setDayOffset(offset);
+            place(active, nowOn(offset));
+          }}
+        />
+      )}
+      {arranges && (
+        <BarButton
+          icon={<BiSliderAlt />}
+          onClick={() => navigate(to.arrangeChannels(arrangedGroup))}
+        >
+          <Trans>Arrange</Trans>
+        </BarButton>
+      )}
+    </>
+  );
   const header = (
     <PageHeader
-      title={
-        groups.length > 1 ? (
-          <TitlePicker
-            title={groupName ?? t`Live TV`}
-            label={t`Group`}
-            sections={groupSections}
-            value={group}
-            onChange={chooseGroup}
-          />
-        ) : (
-          t`Live TV`
-        )
-      }
+      title={title}
       beside={
         groupName && (
           <span className="text-[--muted]">
@@ -425,92 +527,100 @@ export function LiveTvPage({
           </span>
         )
       }
-      bar={
-        (viewSwitch || guide) && (
-          <>
-            {viewSwitch}
-            {guide && (
-              <FilterChip
-                name="day"
-                label={t`Day`}
-                bare
-                sections={[{ options: days }]}
-                value={dayOffset}
-                onChange={(offset) => {
-                  setDayOffset(offset);
-                  place(active, nowOn(offset));
-                }}
-              />
-            )}
-          </>
-        )
-      }
+      bar={bar}
     />
   );
 
   if (guide) {
     const programme = programmeAt(shownProgrammes, at);
     return (
-      <div
-        ref={root}
-        data-ui="live-tv"
-        data-view="guide"
-        className={PAGE}
-        onKeyDown={onDigit}
-      >
-        {numberShown}
+      <div className={cn('overflow-hidden', FIT_WINDOW)}>
         <div
-          data-ui="live-top"
-          // Never less than the header and a programme's details with their buttons take.
-          className="flex h-[max(min(40%,22rem),17rem)] flex-none gap-6"
+          ref={root}
+          data-ui="live-tv"
+          data-view="guide"
+          className={PAGE}
+          style={frame.style}
+          onKeyDown={onDigit}
         >
-          <div className="flex min-w-0 flex-1 flex-col gap-5">
-            {header}
-            {shown && (
-              <ProgrammeDetails
-                className="min-h-0 flex-1"
-                channel={shown}
-                programme={programme}
-                now={now}
-                playing={docked && playingId === shown.Id}
-                onWatch={() => watch(shown)}
-                onFromStart={() => programme && fromStart(programme)}
-                reminded={reminders.has(programme?.Id)}
-                onRemind={() => programme && remind(programme)}
+          {numberShown}
+          <GuideTop
+            layout={layout}
+            roomy={frame.roomy}
+            title={title}
+            bar={bar}
+            on={
+              shown && {
+                channel: shown,
+                programme,
+                programmes: shownProgrammes,
+                now,
+                playing: docked && playingId === shown.Id,
+                onWatch: () => watch(shown),
+                onFromStart: () => programme && fromStart(programme),
+                reminded: reminders.has(programme?.Id),
+                onRemind: () => programme && remind(programme),
+              }
+            }
+            docked={docked}
+            onPicture={() =>
+              docked ? expandPlayback() : shown && watch(shown)
+            }
+          >
+            {loading ? (
+              <GuidePlaceholder
+                compact={compact}
+                className="min-h-0 min-w-0 flex-1"
               />
+            ) : (
+              empty || (
+                <div
+                  data-nav-start
+                  className="flex min-h-0 min-w-0 flex-1 gap-3 pb-4"
+                >
+                  {panel && (
+                    <GroupPanel
+                      className="w-60 flex-none"
+                      groups={groups}
+                      value={group}
+                      onPick={(id) => {
+                        if (id !== group) {
+                          landing.current = true;
+                          chooseGroup(id);
+                        }
+                        closePanel();
+                      }}
+                      onClose={closePanel}
+                      onArrange={
+                        arranges
+                          ? () => navigate(to.arrangeChannels(arrangedGroup))
+                          : undefined
+                      }
+                    />
+                  )}
+                  <Guide
+                    className="min-h-0 min-w-0 flex-1"
+                    compact={compact}
+                    onGroups={() => setPanel(true)}
+                    onDay={stepDay}
+                    channels={channels}
+                    total={Math.max(total, channels.length)}
+                    schedules={schedules}
+                    dayStart={dayStart}
+                    now={now}
+                    placed={focusFrom}
+                    playingId={playingId}
+                    onFocus={(next) => follow(next.row, next.at)}
+                    onPlay={playFromGuide}
+                    onRange={onRange}
+                    onLeaveUp={leaveUp}
+                    reminded={reminded}
+                  />
+                </div>
+              )
             )}
-          </div>
-          <Preview
-            channel={shown}
-            programme={programme}
-            playing={docked}
-            onPress={() => (docked ? expandPlayback() : shown && watch(shown))}
-            className="h-full w-auto flex-none"
-          />
+          </GuideTop>
         </div>
-        {loading ? (
-          <GuidePlaceholder className="min-h-0 flex-1" />
-        ) : (
-          empty || (
-            <div data-nav-start className="flex min-h-0 flex-1 flex-col pb-4">
-              <Guide
-                className="min-h-0 flex-1"
-                channels={channels}
-                total={Math.max(total, channels.length)}
-                schedules={schedules}
-                dayStart={dayStart}
-                now={now}
-                placed={focusFrom}
-                playingId={playingId}
-                onFocus={(next) => follow(next.row, next.at)}
-                onPlay={playFromGuide}
-                onRange={onRange}
-                onLeaveUp={leaveUp}
-                reminded={reminded}
-              />
-            </div>
-          )
-        )}
       </div>
     );
   }
@@ -540,53 +650,56 @@ export function LiveTvPage({
   );
 
   return (
-    <div
-      ref={root}
-      data-ui="live-tv"
-      data-view="list"
-      className={PAGE}
-      onKeyDown={onDigit}
-    >
-      {numberShown}
-      {header}
-      {!wide && docked && (
-        <Preview playing onPress={expandPlayback} className="flex-none" />
-      )}
-      <div className="flex min-h-0 flex-1 gap-8">
-        <div
-          data-nav-start
-          className="flex min-h-0 min-w-0 flex-1 flex-col lg:max-w-md xl:max-w-xl"
-        >
-          {list}
-        </div>
-        {wide && (
-          <aside
-            data-ui="live-side"
-            className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 pb-6"
-          >
-            <Preview
-              channel={shown}
-              programme={
-                shownProgrammes ? airingAt(shownProgrammes, now) : undefined
-              }
-              playing={docked}
-              onPress={() =>
-                docked ? expandPlayback() : shown && watch(shown)
-              }
-              // A short window keeps room for the programme under it.
-              className="w-[min(100%,64dvh)] flex-none"
-            />
-            {shown && (
-              <ChannelDetails
-                channel={shown}
-                programmes={shownProgrammes}
-                now={now}
-                playing={docked && playingId === shown.Id}
-                onWatch={() => watch(shown)}
-              />
-            )}
-          </aside>
+    <div className={cn('overflow-hidden', FIT_WINDOW)}>
+      <div
+        ref={root}
+        data-ui="live-tv"
+        data-view="list"
+        className={PAGE}
+        style={frame.style}
+        onKeyDown={onDigit}
+      >
+        {numberShown}
+        {header}
+        {!wide && docked && (
+          <Preview playing onPress={expandPlayback} className="flex-none" />
         )}
+        <div className="flex min-h-0 flex-1 gap-8">
+          <div
+            data-nav-start
+            className="flex min-h-0 min-w-0 flex-1 flex-col lg:max-w-md xl:max-w-xl"
+          >
+            {list}
+          </div>
+          {wide && (
+            <aside
+              data-ui="live-side"
+              className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 pb-6"
+            >
+              <Preview
+                channel={shown}
+                programme={
+                  shownProgrammes ? airingAt(shownProgrammes, now) : undefined
+                }
+                playing={docked}
+                onPress={() =>
+                  docked ? expandPlayback() : shown && watch(shown)
+                }
+                // A short window keeps room for the programme under it.
+                className="w-[min(100%,calc(var(--live-vh)*64))] flex-none"
+              />
+              {shown && (
+                <ChannelDetails
+                  channel={shown}
+                  programmes={shownProgrammes}
+                  now={now}
+                  playing={docked && playingId === shown.Id}
+                  onWatch={() => watch(shown)}
+                />
+              )}
+            </aside>
+          )}
+        </div>
       </div>
     </div>
   );
