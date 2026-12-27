@@ -1,19 +1,14 @@
-From 93181cb988c8f3a220471c0ea691788c3113d9a4 Mon Sep 17 00:00:00 2001
+From 2181d00357d81a6e6b7f746ade5bb465b3d91ce5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 23:24:03 +0000
-Subject: [PATCH 14/19] feat: save an Xtream provider's whole guide, and keep a
- channel's badges on one line
+Date: Sun, 27 Dec 2026 18:37:53 +0000
+Subject: [PATCH 5/8] feat: whole guides from M3U and Xtream providers
 
 ---
- packages/core/src/builtins/m3u/fetch.ts       | 14 ++-
- packages/core/src/builtins/m3u/guide.ts       | 81 ++++++++++++++--
- packages/core/src/builtins/xtream/addon.ts    | 66 ++++++++++++-
- packages/core/src/builtins/xtream/api.ts      | 16 ++++
- .../web/src/app/live-tv/_components/guide.tsx |  6 +-
- .../web/src/features/live-tv/channel-list.tsx |  2 +-
- .../src/features/live-tv/channel-marks.tsx    | 96 ++++++++-----------
- packages/web/src/features/live-tv/live-tv.ts  |  3 +
- 8 files changed, 213 insertions(+), 71 deletions(-)
+ packages/core/src/builtins/m3u/fetch.ts    |  14 ++-
+ packages/core/src/builtins/m3u/guide.ts    |  81 ++++++++++++--
+ packages/core/src/builtins/xtream/addon.ts | 116 +++++++++++++++++----
+ packages/core/src/builtins/xtream/api.ts   |  21 +++-
+ 4 files changed, 198 insertions(+), 34 deletions(-)
 
 diff --git a/packages/core/src/builtins/m3u/fetch.ts b/packages/core/src/builtins/m3u/fetch.ts
 index 6dc731e53..14665f06e 100644
@@ -224,7 +219,7 @@ index d073fcf7e..c150a5334 100644
      if (!shared.large) return shared;
    }
 diff --git a/packages/core/src/builtins/xtream/addon.ts b/packages/core/src/builtins/xtream/addon.ts
-index a922791ec..0cdefebd5 100644
+index a922791ec..839d317c9 100644
 --- a/packages/core/src/builtins/xtream/addon.ts
 +++ b/packages/core/src/builtins/xtream/addon.ts
 @@ -14,6 +14,7 @@ import {
@@ -255,7 +250,68 @@ index a922791ec..0cdefebd5 100644
      return {
        id: `aiostreams.${this.prefix.slice(0, -1)}`,
        version: '1.0.0',
-@@ -226,11 +233,68 @@ export class XtreamAddon {
+@@ -161,32 +168,38 @@ export class XtreamAddon {
+       const days = lineup.archiveDays[index];
+       if (ref.start > now) return [];
+       if (days && ref.start >= now - days * DAY)
+-        return [
+-          {
+-            url: this.client.archiveUrl(
+-              ref.streamId,
+-              ref.start,
+-              Math.ceil((ref.end - ref.start) / 60),
+-              lineup.timeZone
+-            ),
+-            name: 'Xtream',
+-            description: 'Catch-up',
+-            behaviorHints: { notWebReady: true, ...proxied },
+-          },
+-        ];
++        // HLS first, which browsers can play and any player can skip about in.
++        return this.formatsOf(lineup).map((format) => ({
++          url: this.client.archiveUrl(
++            ref.streamId,
++            ref.start!,
++            Math.ceil((ref.end - ref.start!) / 60),
++            lineup.timeZone,
++            format
++          ),
++          name: 'Xtream',
++          description: format === 'm3u8' ? 'Catch-up · HLS' : 'Catch-up',
++          behaviorHints:
++            format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
++        }));
+       // Without an archive, a programme on now plays live.
+       if (ref.end <= now) return [];
+     }
++    return this.formatsOf(lineup).map((format) => ({
++      url: this.client.liveUrl(ref.streamId, format),
++      name: 'Xtream',
++      description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
++      behaviorHints:
++        format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
++    }));
++  }
++
++  /** What the account may be sent, HLS first. */
++  private formatsOf(lineup: Lineup): string[] {
+     const formats = lineup.formats.length ? lineup.formats : ['m3u8', 'ts'];
+-    return [...formats]
+-      .sort((a, b) => (a === 'm3u8' ? -1 : b === 'm3u8' ? 1 : 0))
+-      .map((format) => ({
+-        url: this.client.liveUrl(ref.streamId, format),
+-        name: 'Xtream',
+-        description: format === 'm3u8' ? 'HLS' : 'MPEG-TS',
+-        behaviorHints:
+-          format === 'ts' ? { notWebReady: true, ...proxied } : proxied,
+-      }));
++    return [...formats].sort((a, b) =>
++      a === 'm3u8' ? -1 : b === 'm3u8' ? 1 : 0
++    );
+   }
+ 
+   /** `<prefix><stream id>` for a channel, `:<start>:<end>` after it for a programme. */
+@@ -226,11 +239,68 @@ export class XtreamAddon {
      };
    }
  
@@ -326,7 +382,7 @@ index a922791ec..0cdefebd5 100644
      indexes: number[],
      from: number,
 diff --git a/packages/core/src/builtins/xtream/api.ts b/packages/core/src/builtins/xtream/api.ts
-index f8703e4c0..d0fae83b1 100644
+index f8703e4c0..f1bdb7bd1 100644
 --- a/packages/core/src/builtins/xtream/api.ts
 +++ b/packages/core/src/builtins/xtream/api.ts
 @@ -231,6 +231,22 @@ export class XtreamClient {
@@ -352,179 +408,18 @@ index f8703e4c0..d0fae83b1 100644
    liveUrl(streamId: number, format: string): string {
      return `${this.base}/live/${this.path()}/${streamId}.${format}`;
    }
-diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
-index aa67d6803..c4066eae9 100644
---- a/packages/web/src/app/live-tv/_components/guide.tsx
-+++ b/packages/web/src/app/live-tv/_components/guide.tsx
-@@ -20,7 +20,9 @@ const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
- /** Left held this long goes back in time rather than to the groups. */
- const HOLD_MS = 600;
- const RULER = 32;
--const CHANNEL_COLUMN = 304;
-+/** A phone's width, where the programmes need the room more. */
-+const NARROW = window.innerWidth < 700;
-+const CHANNEL_COLUMN = NARROW ? 256 : 392;
- const PX_PER_MINUTE = 5;
- const MINUTE = 60_000;
- const DAY = 24 * 60 * MINUTE;
-@@ -636,7 +638,7 @@ const GuideRow = React.memo(function GuideRow({
-             <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
-               {channel.Name}
-             </span>
--            <ChannelMarks channel={channel} stacked />
-+            <ChannelMarks channel={channel} brief={NARROW} />
-           </>
-         ) : (
-           <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
-diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
-index 32905fe78..88ee30fb0 100644
---- a/packages/web/src/features/live-tv/channel-list.tsx
-+++ b/packages/web/src/features/live-tv/channel-list.tsx
-@@ -376,7 +376,7 @@ const ChannelRow = React.memo(function ChannelRow({
-                 className="flex-none text-xs text-[--muted]"
-               />
-             )}
--            <ChannelMarks channel={channel} stacked />
-+            <ChannelMarks channel={channel} />
-           </p>
-           {current ? (
-             <>
-diff --git a/packages/web/src/features/live-tv/channel-marks.tsx b/packages/web/src/features/live-tv/channel-marks.tsx
-index 4cb8ecd80..776c0b786 100644
---- a/packages/web/src/features/live-tv/channel-marks.tsx
-+++ b/packages/web/src/features/live-tv/channel-marks.tsx
-@@ -46,79 +46,59 @@ export function QualityBadge({
-   );
+@@ -239,8 +255,9 @@ export class XtreamClient {
+     streamId: number,
+     start: number,
+     minutes: number,
+-    timeZone: string
++    timeZone: string,
++    format: string
+   ): string {
+-    return `${this.base}/timeshift/${this.path()}/${minutes}/${archiveStart(start, timeZone)}/${streamId}.ts`;
++    return `${this.base}/timeshift/${this.path()}/${minutes}/${archiveStart(start, timeZone)}/${streamId}.${format}`;
+   }
  }
- 
--/** After a channel's name: whether its programmes can be played back, its quality and its frame rate. */
-+/** After a channel's name, in a line: whether its programmes can be played back, its sound, quality and frame rate. */
- export function ChannelMarks({
-   channel,
--  stacked = false,
-+  brief = false,
-   inverted,
-   className,
- }: {
-   channel: BaseItemDto;
--  /** The frame rate under the quality, where a row is short on width. */
--  stacked?: boolean;
-+  /** Only its quality, where a row is short on width. */
-+  brief?: boolean;
-   inverted?: boolean;
-   className?: string;
- }) {
--  const {
--    quality,
--    measured,
--    catchup,
--    fps,
--    fpsMeasured,
--    surround,
--    surroundMeasured,
--  } = marksOf(channel);
-+  const marks = marksOf(channel);
-+  const { quality, measured, fpsMeasured, surroundMeasured } = marks;
-+  const { catchup, fps, surround } = brief ? ({} as StationMarks) : marks;
-   if (!quality && !catchup && !fps && !surround) return null;
-   return (
-     <span
-       data-ui="channel-marks"
-       className={cn('ms-auto flex flex-none items-center gap-1', className)}
-     >
--      <span
--        className={cn(
--          'flex items-center gap-1',
--          stacked && 'flex-col justify-center'
--        )}
--      >
--        {catchup && (
--          <span
--            data-ui="catchup-mark"
--            title={t`Catch-up`}
--            aria-label={t`Catch-up`}
--            className="flex size-4 items-center justify-center rounded-full bg-white/15 text-[0.7rem]"
--          >
--            <BiHistory aria-hidden />
--          </span>
--        )}
--        {surround && (
--          <QualityBadge
--            quality="5.1"
--            measured={surroundMeasured}
--            inverted={inverted}
--          />
--        )}
--      </span>
--      <span
--        className={cn(
--          'flex gap-0.5',
--          stacked ? 'flex-col items-stretch text-center' : 'items-center gap-1'
--        )}
--      >
--        {quality && (
--          <QualityBadge
--            quality={quality}
--            measured={measured}
--            inverted={inverted}
--          />
--        )}
--        {!!fps && (
--          <QualityBadge
--            quality={t`${fps}fps`}
--            measured={fpsMeasured}
--            inverted={inverted}
--          />
--        )}
--      </span>
-+      {catchup && (
-+        <span
-+          data-ui="catchup-mark"
-+          title={t`Catch-up`}
-+          aria-label={t`Catch-up`}
-+          className="flex size-4 items-center justify-center rounded-full bg-white/15 text-[0.7rem]"
-+        >
-+          <BiHistory aria-hidden />
-+        </span>
-+      )}
-+      {surround && (
-+        <QualityBadge
-+          quality="5.1"
-+          measured={surroundMeasured}
-+          inverted={inverted}
-+        />
-+      )}
-+      {quality && (
-+        <QualityBadge
-+          quality={quality}
-+          measured={measured}
-+          inverted={inverted}
-+        />
-+      )}
-+      {!!fps && (
-+        <QualityBadge
-+          quality={t`${fps}fps`}
-+          measured={fpsMeasured}
-+          inverted={inverted}
-+        />
-+      )}
-     </span>
-   );
- }
-diff --git a/packages/web/src/features/live-tv/live-tv.ts b/packages/web/src/features/live-tv/live-tv.ts
-index bdad3a8ac..822e1b5f9 100644
---- a/packages/web/src/features/live-tv/live-tv.ts
-+++ b/packages/web/src/features/live-tv/live-tv.ts
-@@ -343,6 +343,9 @@ export function useSchedules(
-       enabled: (opts.enabled ?? true) && ids.length > 0,
-       placeholderData: keepPreviousData,
-       staleTime: 10 * 60_000,
-+      // A guide being downloaded for the first time fills in as it arrives.
-+      refetchInterval: (query: { state: { data?: BaseItemDtoQueryResult } }) =>
-+        query.state.data && !query.state.data.Items?.length ? 30_000 : false,
-     })),
-     combine: mergeSchedules,
-   });
 -- 
 2.43.0
 

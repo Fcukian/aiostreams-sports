@@ -1,0 +1,990 @@
+From 7907cd077f7523a01a3959b6add5dc8d4b994d79 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 18:37:54 +0000
+Subject: [PATCH 8/8] feat: the settings, pages and labels these need
+
+---
+ packages/core/src/config/schema/jellyfin.ts   | 10 +++
+ packages/core/src/jellyfin/index.ts           |  5 ++
+ packages/core/src/jellyfin/types.ts           |  2 +
+ .../server/src/routes/jellyfin/context.ts     | 21 ++++-
+ packages/server/src/routes/jellyfin/images.ts |  9 +-
+ packages/server/src/routes/jellyfin/index.ts  | 15 ++++
+ .../server/src/routes/jellyfin/library.ts     | 28 ++++---
+ packages/server/src/routes/jellyfin/system.ts | 12 ++-
+ packages/web/src/app/home/page.tsx            |  2 +
+ packages/web/src/app/settings/browsing.tsx    | 35 ++++++++
+ packages/web/src/bridge/index.ts              |  4 +
+ packages/web/src/components/shell/layout.tsx  | 47 +++++++++++
+ packages/web/src/lib/hosts/index.ts           | 17 ++++
+ packages/web/src/lib/hosts/shell/app-host.ts  |  7 ++
+ packages/web/src/lib/hosts/shell/bridge.ts    |  7 ++
+ packages/web/src/lib/hosts/shell/picture.ts   |  2 +
+ packages/web/src/lib/jellyfin/client.ts       |  9 +-
+ packages/web/src/lib/jellyfin/queries.ts      | 10 +++
+ packages/web/src/lib/jellyfin/server-info.ts  |  6 +-
+ packages/web/src/lib/jellyfin/session.tsx     |  2 +
+ packages/web/src/lib/jellyfin/watch-state.ts  | 11 +++
+ packages/web/src/lib/paths.ts                 | 43 ++++++++++
+ packages/web/src/lib/settings/index.ts        | 25 ++++++
+ packages/web/src/router.tsx                   | 83 +++++++++++++++++++
+ 24 files changed, 395 insertions(+), 17 deletions(-)
+
+diff --git a/packages/core/src/config/schema/jellyfin.ts b/packages/core/src/config/schema/jellyfin.ts
+index 738d69323..94b8499f0 100644
+--- a/packages/core/src/config/schema/jellyfin.ts
++++ b/packages/core/src/config/schema/jellyfin.ts
+@@ -30,6 +30,16 @@ export const jellyfinSchema = {
+     requiresRestart: false,
+     secret: false,
+   },
++  sportsFeedUrl: {
++    schema: z.string(),
++    default: 'https://site.api.espn.com/apis/site/v2/sports',
++    label: 'Sports feed',
++    description:
++      "Where the app's Sports page reads fixtures and scores, in the format of ESPN's public scoreboards. Empty turns the page off.",
++    env: 'JELLYFIN_SPORTS_FEED_URL',
++    requiresRestart: false,
++    secret: false,
++  },
+   imageDelivery: {
+     schema: z.enum(['redirect', 'relay', 'never-relay']),
+     default: 'redirect',
+diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
+index e5fad3093..3c3229469 100644
+--- a/packages/core/src/jellyfin/index.ts
++++ b/packages/core/src/jellyfin/index.ts
+@@ -18,3 +18,8 @@ export * from './season-ids.js';
+ export * from './tmdb-titles.js';
+ export * from './suggestions/index.js';
+ export * from './livetv.js';
++export * from './sports/index.js';
++export * from './live-layout.js';
++export * from './stations.js';
++export * from './channel-names.js';
++export * from './youtube.js';
+diff --git a/packages/core/src/jellyfin/types.ts b/packages/core/src/jellyfin/types.ts
+index 47087b05b..e9882ba04 100644
+--- a/packages/core/src/jellyfin/types.ts
++++ b/packages/core/src/jellyfin/types.ts
+@@ -46,6 +46,8 @@ export interface AiostreamsSourceExtension {
+   name: string;
+   description: string;
+   addon: string;
++  /** For a channel, which of its station's copies this is, as `<type>|<id>`. */
++  copy?: string;
+   service?: string;
+   /** Opaque, and the same from every addon that lists the file. */
+   release?: string;
+diff --git a/packages/server/src/routes/jellyfin/context.ts b/packages/server/src/routes/jellyfin/context.ts
+index db7a0c623..1263d7c4e 100644
+--- a/packages/server/src/routes/jellyfin/context.ts
++++ b/packages/server/src/routes/jellyfin/context.ts
+@@ -21,6 +21,10 @@ import {
+   readToken,
+   resolveConfigAlias,
+   memoScope,
++  liveLayout,
++  liveQuality,
++  stationsOf,
++  type LiveView,
+   profileUserId,
+   recordClientAgent,
+   serverId as instanceServerId,
+@@ -73,6 +77,8 @@ export interface JellyfinRequestContext {
+   ownerEngine(): Promise<AIOStreams>;
+   /** Playback memos are keyed by this, so a config change never reuses them. */
+   scope(): string;
++  /** Live TV as its user arranged it, made once per request. */
++  live(): Promise<LiveView>;
+   /** Metas fetched while serving this request, keyed `type|id`. */
+   metas: Map<string, Promise<ParsedMeta | null>>;
+   /** The libraries, resolved once per request; one cache read per catalog. */
+@@ -458,6 +464,7 @@ async function buildContext(
+   let ownerEngine: Promise<AIOStreams> | null = null;
+   let scope: string | null = null;
+   let views: Promise<ViewEntry[]> | null = null;
++  let live: Promise<LiveView> | null = null;
+   let leafEvidence: Promise<LeafEvidence> | null = null;
+   const finalUserData = config.userData;
+   const engineOf = ({ userData, setupKey }: typeof config) =>
+@@ -481,6 +488,17 @@ async function buildContext(
+   };
+   const userId = profileUserId(uuid, profile.id);
+   const watch = watchScopeOf(uuid, profile);
++  const scopeOf = () => (scope ??= memoScope(finalUserData, loaded.version));
++  const getLive = () =>
++    (live ??= (async () => {
++      const [engine, layout, quality] = await Promise.all([
++        getEngine(),
++        liveLayout(watch),
++        liveQuality(watch),
++      ]);
++      const stations = await stationsOf(engine, scopeOf(), layout, quality);
++      return { engine, scope: scopeOf(), layout, quality, stations };
++    })());
+   return {
+     uuid,
+     encryptedPassword,
+@@ -513,7 +531,8 @@ async function buildContext(
+     metas: new Map(),
+     views: getViews,
+     leafEvidence: getLeafEvidence,
+-    scope: () => (scope ??= memoScope(finalUserData, loaded.version)),
++    scope: scopeOf,
++    live: getLive,
+   };
+ }
+ 
+diff --git a/packages/server/src/routes/jellyfin/images.ts b/packages/server/src/routes/jellyfin/images.ts
+index 21875c6df..c10abf12b 100644
+--- a/packages/server/src/routes/jellyfin/images.ts
++++ b/packages/server/src/routes/jellyfin/images.ts
+@@ -107,6 +107,13 @@ async function imageUrlFor(
+  * Artwork is usually requested without a credential, which leaves the client
+  * name unknown, so the user-agent is checked too.
+  */
++/** A page on https can't show a picture from plain http, as many channel logos are. */
++const mixed = (req: Request, url: string): boolean =>
++  /^http:/i.test(url) &&
++  (req.secure ||
++    req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https' ||
++    /^https:/i.test(appConfig.bootstrap.baseUrl ?? ''));
++
+ function shouldRelay(req: Request): boolean {
+   if (appConfig.jellyfin.imageDelivery === 'never-relay') return false;
+   if (appConfig.jellyfin.imageDelivery === 'relay') return true;
+@@ -264,7 +271,7 @@ async function itemImage(req: Request, res: Response) {
+     res.status(404).end();
+     return;
+   }
+-  const relaying = shouldRelay(req);
++  const relaying = shouldRelay(req) || mixed(req, url);
+   if (req.method === 'HEAD' && !relaying) {
+     res.status(200).end();
+     return;
+diff --git a/packages/server/src/routes/jellyfin/index.ts b/packages/server/src/routes/jellyfin/index.ts
+index db27ef9b2..d10688a9b 100644
+--- a/packages/server/src/routes/jellyfin/index.ts
++++ b/packages/server/src/routes/jellyfin/index.ts
+@@ -6,6 +6,7 @@ import {
+   config as appConfig,
+   constants,
+   isEncrypted,
++  noteWatching,
+ } from '@aiostreams/core';
+ import {
+   jellyfinApiRateLimiter,
+@@ -20,6 +21,8 @@ import quickConnectRouter from './quickconnect.js';
+ import segmentsRouter from './segments.js';
+ import stubsRouter from './stubs.js';
+ import liveTvRouter from './livetv.js';
++import sportsRouter from './sports.js';
++import youtubeRouter from './youtube.js';
+ import syncPlayRouter from './syncplay.js';
+ import remoteRouter from './remote.js';
+ import libraryRouter from './library.js';
+@@ -206,6 +209,16 @@ export function createJellyfinRouter(): Router {
+   );
+ 
+   router.use(jellyfinContext);
++  // Quality checks stay off the provider's connections while someone watches.
++  router.use((req, _res, next) => {
++    if (req.jf && req.method === 'POST') {
++      if (/^\/sessions\/playing(\/progress)?$/i.test(req.path))
++        noteWatching(req.jf.uuid);
++      else if (/^\/sessions\/playing\/stopped$/i.test(req.path))
++        noteWatching(req.jf.uuid, false);
++    }
++    next();
++  });
+   router.use(webRouter);
+   router.use(systemRouter);
+   router.use(syncPlayRouter);
+@@ -220,6 +233,8 @@ export function createJellyfinRouter(): Router {
+   router.use(libraryRouter);
+   router.use(segmentsRouter);
+   router.use(liveTvRouter);
++  router.use(sportsRouter);
++  router.use(youtubeRouter);
+   router.use(stubsRouter);
+   router.use((req, res) => {
+     res.status(404).json({
+diff --git a/packages/server/src/routes/jellyfin/library.ts b/packages/server/src/routes/jellyfin/library.ts
+index e060f4dc3..81507b0b2 100644
+--- a/packages/server/src/routes/jellyfin/library.ts
++++ b/packages/server/src/routes/jellyfin/library.ts
+@@ -29,8 +29,9 @@ import {
+   knownCatalogKinds,
+   latestSpellings,
+   listResult,
+-  listChannels,
+-  searchChannels,
++  addonGroup,
++  listStations,
++  searchStations,
+   liveCatalogs,
+   listViews,
+   requiresGenre,
+@@ -61,7 +62,7 @@ import {
+ import {
+   attachUserData,
+   boxSetChildren,
+-  channelListItems,
++  stationItems,
+   caughtUpOn,
+   decodeForRequest,
+   decodeItemForRequest,
+@@ -534,12 +535,17 @@ async function handleItems(
+   const pd = parent?.kind === 'descriptor' ? parent.descriptor : null;
+ 
+   if (pd?.k === 'livetv') {
+-    const { channels, total } = await listChannels(engine, ctx.scope(), {
+-      startIndex,
+-      limit,
+-      genre,
+-    });
+-    send(req, res, await channelListItems(ctx, channels), total, startIndex);
++    const listed = await listStations(
++      await ctx.live(),
++      genre && addonGroup(genre)
++    );
++    send(
++      req,
++      res,
++      await stationItems(ctx, listed.slice(startIndex, startIndex + limit)),
++      listed.length,
++      startIndex
++    );
+     return;
+   }
+ 
+@@ -828,13 +834,13 @@ async function handleItems(
+         ? personResults(ctx, searchTerm, startIndex + limit)
+         : [],
+       types?.has('tvchannel')
+-        ? searchChannels(engine, ctx.scope(), searchTerm, startIndex + limit)
++        ? searchStations(await ctx.live(), searchTerm, startIndex + limit)
+         : [],
+     ]);
+     const items = [
+       ...filterByType(await itemsFromPreviews(ctx, previews), types),
+       ...people,
+-      ...(await channelListItems(ctx, channels)),
++      ...(await stationItems(ctx, channels)),
+     ];
+     send(
+       req,
+diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
+index af61309fa..868cbe0bc 100644
+--- a/packages/server/src/routes/jellyfin/system.ts
++++ b/packages/server/src/routes/jellyfin/system.ts
+@@ -41,6 +41,10 @@ const FEATURES = {
+   history: 1,
+   /** `/AIOStreams/PlayedUpTo/{id}`. */
+   playedUpTo: 1,
++  /** `/AIOStreams/PlayedBefore/{season id}`. */
++  playedBefore: 1,
++  /** `/AIOStreams/YouTube/Account`. */
++  youtube: 1,
+   /** A series rated `Likes=false` is dropped. */
+   dropped: 1,
+   /** `Refresh` in a PlaybackInfo body runs the addons again. */
+@@ -53,6 +57,8 @@ const FEATURES = {
+   fillers: 1,
+   /** SyncPlay, and a watch party relay at `/party/v1`; `aiostreams.parties` says who it admits. */
+   parties: 1,
++  /** `/AIOStreams/LiveTv/*`, and `Group` and `WithHidden` on `/LiveTv/Channels`. */
++  liveLayout: 1,
+   /** CORS lets the `X-AIOStreams-*` headers through. */
+   clientHints: 1,
+ } as const;
+@@ -73,7 +79,11 @@ export async function publicInfo(req: Request) {
+       pinSignIn: appConfig.jellyfin.pinSignIn && !!mountOf(req),
+       /** A user's own sign-in address, which signs in that user alone. */
+       personal: !!req.jfMount?.profile,
+-      features: FEATURES,
++      features: {
++        ...FEATURES,
++        /** `/AIOStreams/Sports/*`. */
++        ...(appConfig.jellyfin.sportsFeedUrl && { sports: 1 }),
++      },
+       // Not Branding's CustomCss, which stock clients apply too.
+       css: appConfig.branding.appCustomCss || null,
+       community: appConfig.community.url,
+diff --git a/packages/web/src/app/home/page.tsx b/packages/web/src/app/home/page.tsx
+index 079416592..d6de4f78e 100644
+--- a/packages/web/src/app/home/page.tsx
++++ b/packages/web/src/app/home/page.tsx
+@@ -38,6 +38,7 @@ import { FollowHero, Hero } from '@/components/media/hero';
+ import { CardPreviewHost } from '@/components/media/card-preview';
+ import { MediaRow } from '@/components/media/media-row';
+ import { ItemsRow, ROW_PAGE } from '@/components/media/items-row';
++import { HomeSportsRow } from '@/features/sports/home-row';
+ import { ChannelCard } from '@/features/live-tv/channel-card';
+ import {
+   FAVOURITES,
+@@ -149,6 +150,7 @@ export function HomePage() {
+ 
+   const rows = (
+     <>
++      <HomeSportsRow />
+       <EpisodeRow
+         id="resume"
+         title={t`Continue watching`}
+diff --git a/packages/web/src/app/settings/browsing.tsx b/packages/web/src/app/settings/browsing.tsx
+index 8f7481dd5..19258c633 100644
+--- a/packages/web/src/app/settings/browsing.tsx
++++ b/packages/web/src/app/settings/browsing.tsx
+@@ -2,6 +2,7 @@ import { t } from '@lingui/core/macro';
+ import { Select } from '@aiostreams/ui/select';
+ import { Combobox } from '@aiostreams/ui/combobox';
+ import { Switch } from '@/components/switch';
++import { useYouTubeOffered } from '@/features/youtube/account';
+ import { touchScreen } from '@/lib/device';
+ import { useLiveTvView, useViews } from '@/lib/jellyfin/queries';
+ import { libraryLabel } from '@/lib/format';
+@@ -39,7 +40,13 @@ function HomeCard() {
+     settings.interface.mergeNextUp
+   );
+   const [liveTv, setLiveTv] = useSetting(settings.interface.liveTv);
++  const [guideCompact, setGuideCompact] = useSetting(
++    settings.interface.guideCompact
++  );
+   const hasLiveTv = !!useLiveTvView().data;
++  const [youTube, setYouTube] = useSetting(settings.interface.youTube);
++  const [music, setMusic] = useSetting(settings.interface.music);
++  const hasYouTube = useYouTubeOffered();
+ 
+   const featuredOptions = [
+     option('resume', t`Continue watching`),
+@@ -116,6 +123,25 @@ function HomeCard() {
+         value={mergeNextUp}
+         onValueChange={setMergeNextUp}
+       />
++      {hasYouTube && (
++        <Switch
++          side="right"
++          // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
++          label="YouTube"
++          help={t`In the navigation, with this profile's own YouTube account.`}
++          value={youTube}
++          onValueChange={setYouTube}
++        />
++      )}
++      {hasYouTube && (
++        <Switch
++          side="right"
++          label={t`Music`}
++          help={t`YouTube Music in the navigation, with the same account as YouTube.`}
++          value={music}
++          onValueChange={setMusic}
++        />
++      )}
+       {hasLiveTv && (
+         <Select
+           label={t`Live TV`}
+@@ -129,6 +155,15 @@ function HomeCard() {
+           onValueChange={(value) => setLiveTv(value as LiveTvPlace)}
+         />
+       )}
++      {hasLiveTv && (
++        <Switch
++          side="right"
++          label={t`Compact TV guide`}
++          help={t`Fits more channels on the screen.`}
++          value={guideCompact}
++          onValueChange={setGuideCompact}
++        />
++      )}
+     </SettingsCard>
+   );
+ }
+diff --git a/packages/web/src/bridge/index.ts b/packages/web/src/bridge/index.ts
+index df0eda1c0..29fb02742 100644
+--- a/packages/web/src/bridge/index.ts
++++ b/packages/web/src/bridge/index.ts
+@@ -35,6 +35,10 @@ export interface AppFacts {
+   gamepadButtons?: boolean;
+   /** The system's 12- or 24-hour clock, where the app can tell. */
+   hours24?: boolean;
++  /** The tallest video the device's own decoders take, where the app can tell. */
++  maxVideoHeight?: number;
++  /** The app takes `youtube-ask`. */
++  youTube?: boolean;
+   /** The device's name. */
+   device: string;
+   /** The app's own id for this device, where it keeps one. */
+diff --git a/packages/web/src/components/shell/layout.tsx b/packages/web/src/components/shell/layout.tsx
+index b9b3c3f21..55e478d22 100644
+--- a/packages/web/src/components/shell/layout.tsx
++++ b/packages/web/src/components/shell/layout.tsx
+@@ -9,6 +9,9 @@ import {
+ import {
+   BiCalendar,
+   BiTv,
++  BiFootball,
++  BiLogoYoutube,
++  BiMusic,
+   BiGroup,
+   BiDownload,
+   BiCompass,
+@@ -31,6 +34,8 @@ import { cn } from '@aiostreams/ui/core/styling';
+ import { tvLayout, useTouchScreen } from '@/lib/device';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { useLiveTvShown } from '@/features/live-tv/live-tv';
++import { useSportsShown } from '@/features/sports/sports';
++import { useMusicShown, useYouTubeShown } from '@/features/youtube/account';
+ import { useCanSwitch } from '@/lib/profiles';
+ import { navigate, to } from '@/lib/paths';
+ import { currentHost } from '@/lib/hosts';
+@@ -41,6 +46,7 @@ import { usePendingStops } from '@/lib/playback/reporter';
+ import {
+   closePlayback,
+   leftPlayback,
++  isMusic,
+   playbackKey,
+   playbackNow,
+   usePlayback,
+@@ -53,6 +59,9 @@ import { VersionPickerProvider } from '@/features/versions/version-picker';
+ import { RemoteTarget } from '@/features/remote/remote-target';
+ import { RemoteSheet } from '@/features/remote/remote-sheet';
+ import { WatchNextSync } from './watch-next';
++import { FindTitleDialog } from '@/features/live-tv/find-and-stream';
++import { LayoutDialogs } from '@/features/live-tv/layout-dialogs';
++import { SportsHost } from '@/features/sports/sports-host';
+ import { ReminderHost } from '@/features/live-tv/live-reminders';
+ import { RandomPick } from '@/components/media/random-pick';
+ import { ItemMenuHost } from '@/components/media/item-menu';
+@@ -202,6 +211,34 @@ export function WebLayout() {
+         onClick: go(to.live()),
+       }
+     : null;
++  const sports: SidebarItem | null = useSportsShown()
++    ? {
++        id: 'sports',
++        name: t`Sports`,
++        iconType: BiFootball,
++        isCurrent: pathname.startsWith('/sports'),
++        onClick: go(to.sports()),
++      }
++    : null;
++  const youTube: SidebarItem | null = useYouTubeShown()
++    ? {
++        id: 'youtube',
++        // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
++        name: 'YouTube',
++        iconType: BiLogoYoutube,
++        isCurrent: pathname.startsWith('/youtube'),
++        onClick: go(to.youTube()),
++      }
++    : null;
++  const music: SidebarItem | null = useMusicShown()
++    ? {
++        id: 'music',
++        name: t`Music`,
++        iconType: BiMusic,
++        isCurrent: pathname.startsWith('/music'),
++        onClick: go(to.music()),
++      }
++    : null;
+   const calendar: SidebarItem = {
+     id: 'calendar',
+     name: t`Calendar`,
+@@ -253,6 +290,9 @@ export function WebLayout() {
+       onClick: go(to.favourites()),
+     },
+     ...(live ? [live] : []),
++    ...(sports ? [sports] : []),
++    ...(youTube ? [youTube] : []),
++    ...(music ? [music] : []),
+     calendar,
+     activity,
+     playlists,
+@@ -405,6 +445,9 @@ export function WebLayout() {
+                 <VersionPickerProvider>
+                   <RemoteTarget />
+                   <ReminderHost />
++                  <SportsHost />
++                  <LayoutDialogs />
++                  <FindTitleDialog />
+                   <RandomPick />
+                   <PlaylistsHost />
+                   {currentHost().watchNext && <WatchNextSync />}
+@@ -422,6 +465,9 @@ export function WebLayout() {
+               items={items}
+               places={[
+                 ...(live ? [live] : []),
++                ...(sports ? [sports] : []),
++                ...(youTube ? [youTube] : []),
++                ...(music ? [music] : []),
+                 ...(downloads ? [downloads] : []),
+                 activity,
+                 calendar,
+@@ -445,6 +491,7 @@ export function WebLayout() {
+             text={playback.link}
+             name={playback.name}
+             startMs={playback.startMs}
++            music={isMusic(playback)}
+             mini={playback.mini}
+           />
+         ) : (
+diff --git a/packages/web/src/lib/hosts/index.ts b/packages/web/src/lib/hosts/index.ts
+index f6fbb4a37..86b835013 100644
+--- a/packages/web/src/lib/hosts/index.ts
++++ b/packages/web/src/lib/hosts/index.ts
+@@ -164,6 +164,18 @@ export type FetchPastCors = (
+   init: { method?: string; headers: Record<string, string>; body?: string }
+ ) => Promise<Response>;
+ 
++/** Asked of youtube.com by the app, as it answers no other site's pages. */
++export interface YouTubeQuestion {
++  path: string;
++  /** JSON to post; without it the path is read. */
++  body?: string;
++  token?: string;
++  /** Asked of YouTube Music's catalogue, which takes no sign-in. */
++  music?: boolean;
++  /** Answers with only the text from each place this is in. */
++  find?: string;
++}
++
+ /**
+  * The app the page runs in, from the bridge it injects. Anything left out
+  * falls back to what a browser does.
+@@ -223,6 +235,8 @@ export interface Host {
+   };
+   /** The system's 12- or 24-hour clock, where the app can tell. */
+   clock24?: boolean;
++  /** The tallest video the device plays, where the app can tell. */
++  maxVideoHeight?: number;
+   /** Controllers' buttons as the app reads them, so the page leaves the gamepad API alone. */
+   gamepad?: {
+     listen(press: (input: string, down: boolean) => void): () => void;
+@@ -263,6 +277,9 @@ export interface Host {
+   fetchFile?: FetchPastCors;
+   /** A YouTube video's stream, which only plays from the address that asked. */
+   resolveYouTube?(id: string): Promise<YouTubeStream | null>;
++  askYouTube?(
++    question: YouTubeQuestion
++  ): Promise<{ status: number; body: string }>;
+   /** Torrents streamed by the app's own engine. */
+   streams?: EngineStreams;
+   /** Shows these above the on-screen keyboard's keys, for the field it types into. */
+diff --git a/packages/web/src/lib/hosts/shell/app-host.ts b/packages/web/src/lib/hosts/shell/app-host.ts
+index 28cafdebe..ca461a77c 100644
+--- a/packages/web/src/lib/hosts/shell/app-host.ts
++++ b/packages/web/src/lib/hosts/shell/app-host.ts
+@@ -1,3 +1,4 @@
++import { askYouTube } from './youtube';
+ import type { Host } from '..';
+ import { appBridge, appPlayer, appRenderer, ask } from './bridge';
+ import { shellDiagnostics } from './reports';
+@@ -43,6 +44,12 @@ export function appHost(own: Host): Host {
+     get clock24() {
+       return appBridge()?.hours24;
+     },
++    get askYouTube() {
++      return appBridge()?.youTube ? askYouTube : undefined;
++    },
++    get maxVideoHeight() {
++      return appBridge()?.maxVideoHeight;
++    },
+     get gamepad() {
+       return appBridge()?.gamepadButtons ? gamepad : undefined;
+     },
+diff --git a/packages/web/src/lib/hosts/shell/bridge.ts b/packages/web/src/lib/hosts/shell/bridge.ts
+index 7717d1725..abe3885df 100644
+--- a/packages/web/src/lib/hosts/shell/bridge.ts
++++ b/packages/web/src/lib/hosts/shell/bridge.ts
+@@ -34,6 +34,13 @@ export type VideoOutput = 'mpv' | 'system' | 'compatibility';
+ 
+ /** `external` marks what the player in its own window sends. */
+ export type ShellMessage =
++  | {
++      type: 'youtube-answer';
++      request: string;
++      /** 0 when YouTube wasn't reached. */
++      status: number;
++      body: string;
++    }
+   | {
+       type: 'youtube-resolved';
+       request: string;
+diff --git a/packages/web/src/lib/hosts/shell/picture.ts b/packages/web/src/lib/hosts/shell/picture.ts
+index 870cf6004..5b0a0c51c 100644
+--- a/packages/web/src/lib/hosts/shell/picture.ts
++++ b/packages/web/src/lib/hosts/shell/picture.ts
+@@ -1,3 +1,4 @@
++import { notePicture } from '@/lib/playback/picture-size';
+ import type { PictureSurface, VideoClock } from '@/lib/subtitles/surface';
+ import type { ShellAnswer } from './bridge';
+ 
+@@ -84,6 +85,7 @@ export function appPicture(): AppPicture {
+         height: m.videoHeight ?? clock.height,
+         frameRate: m.frameRate ?? clock.frameRate,
+       };
++      notePicture(clock.height, clock.frameRate);
+       clockAt = performance.now();
+       clocks.forEach((changed) => changed(clock));
+       if (resized) moves.forEach((moved) => moved());
+diff --git a/packages/web/src/lib/jellyfin/client.ts b/packages/web/src/lib/jellyfin/client.ts
+index 96ed7bfb6..493819460 100644
+--- a/packages/web/src/lib/jellyfin/client.ts
++++ b/packages/web/src/lib/jellyfin/client.ts
+@@ -19,7 +19,7 @@ export function apiBase(): string {
+   return origin + (mount && mount !== pathname ? mount : '/jellyfin');
+ }
+ 
+-function deviceId(): string {
++export function deviceId(): string {
+   const app = currentHost().device?.()?.id;
+   if (app) return app;
+   const stored = storage.get<string>(DEVICE_KEY);
+@@ -165,6 +165,8 @@ export class JellyfinClient {
+     init: {
+       query?: Query;
+       body?: unknown;
++      /** Sent as it is, in place of a body. */
++      blob?: Blob;
+       keepalive?: boolean;
+       purpose?: Purpose;
+       signal?: AbortSignal;
+@@ -174,6 +176,7 @@ export class JellyfinClient {
+       Authorization: this.authorization,
+     };
+     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
++    if (init.blob) headers['Content-Type'] = init.blob.type;
+     if (hinted.has(this.base))
+       Object.assign(headers, hints(this.deviceName, init.purpose));
+     let res: Response;
+@@ -181,7 +184,9 @@ export class JellyfinClient {
+       res = await fetch(this.url(path, init.query), {
+         method,
+         headers,
+-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
++        body:
++          init.blob ??
++          (init.body === undefined ? undefined : JSON.stringify(init.body)),
+         keepalive: init.keepalive,
+         signal: init.signal,
+       });
+diff --git a/packages/web/src/lib/jellyfin/queries.ts b/packages/web/src/lib/jellyfin/queries.ts
+index d8f1faa32..6542c1a59 100644
+--- a/packages/web/src/lib/jellyfin/queries.ts
++++ b/packages/web/src/lib/jellyfin/queries.ts
+@@ -562,6 +562,16 @@ export function useAllEpisodes(seriesId: string, enabled: boolean) {
+   });
+ }
+ 
++/** Every episode of a show, asked for when needed. */
++export function useEpisodesOf() {
++  const queryClient = useQueryClient();
++  const show = useShowOptions();
++  return (seriesId: string) =>
++    queryClient
++      .fetchQuery(show.episodes(seriesId, undefined))
++      .then((res) => res.Items ?? []);
++}
++
+ /** The episode a show continues with. */
+ export function useNextUpFor(seriesId: string, enabled: boolean) {
+   return useQuery({ ...useShowOptions().nextUp(seriesId), enabled });
+diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
+index 78f44aa78..0865ad39e 100644
+--- a/packages/web/src/lib/jellyfin/server-info.ts
++++ b/packages/web/src/lib/jellyfin/server-info.ts
+@@ -12,6 +12,8 @@ export type Feature =
+   | 'users'
+   | 'history'
+   | 'playedUpTo'
++  | 'playedBefore'
++  | 'youtube'
+   | 'dropped'
+   | 'refreshVersions'
+   | 'versions'
+@@ -19,7 +21,9 @@ export type Feature =
+   | 'fillers'
+   | 'parties'
+   | 'reports'
+-  | 'clientHints';
++  | 'clientHints'
++  | 'sports'
++  | 'liveLayout';
+ 
+ /** What a server's public info says about it. */
+ export interface ServerInfo extends Branding {
+diff --git a/packages/web/src/lib/jellyfin/session.tsx b/packages/web/src/lib/jellyfin/session.tsx
+index 8a7f22439..4fd1ca712 100644
+--- a/packages/web/src/lib/jellyfin/session.tsx
++++ b/packages/web/src/lib/jellyfin/session.tsx
+@@ -11,6 +11,7 @@ import {
+ } from './credentials';
+ import { storage } from '@/lib/storage';
+ import { settings, syncPreferences } from '@/lib/settings';
++import { syncKept } from '@/lib/kept';
+ import { useLatest } from '@/hooks/use-latest';
+ import { forgetSavedUser, forgetUser, savedUser, saveUser } from '@/lib/cache';
+ import { watchServer } from './connection';
+@@ -478,6 +479,7 @@ export function SessionProvider({
+     () => syncPreferences(client, user.Id!, everyoneId),
+     [client, user.Id, everyoneId]
+   );
++  React.useEffect(() => syncKept(client, user.Id!), [client, user.Id]);
+ 
+   const clientFor = React.useCallback(
+     (userId: string) => {
+diff --git a/packages/web/src/lib/jellyfin/watch-state.ts b/packages/web/src/lib/jellyfin/watch-state.ts
+index a23c1d037..a79e68c8c 100644
+--- a/packages/web/src/lib/jellyfin/watch-state.ts
++++ b/packages/web/src/lib/jellyfin/watch-state.ts
+@@ -132,6 +132,17 @@ export function useSetPlayedUpTo() {
+   });
+ }
+ 
++/** Marks every aired episode of the seasons before one, specials aside. */
++export function useSetPlayedBefore() {
++  const { client } = useSession();
++  const refresh = useRefreshAll();
++  return useMutation({
++    mutationFn: (season: BaseItemDto) =>
++      client.post<{ marked: number }>(`/AIOStreams/PlayedBefore/${season.Id}`),
++    onSettled: refresh,
++  });
++}
++
+ /**
+  * Only movies, shows and channels are listed as favourites; anything else
+  * already one can still be taken off.
+diff --git a/packages/web/src/lib/paths.ts b/packages/web/src/lib/paths.ts
+index 90a5697fa..2e4c4912d 100644
+--- a/packages/web/src/lib/paths.ts
++++ b/packages/web/src/lib/paths.ts
+@@ -15,6 +15,49 @@ export const to = {
+     month ? `/calendar?month=${month}` : '/calendar',
+   favourites: (kind?: string) =>
+     kind ? `/favourites?kind=${kind}` : '/favourites',
++  /** With `channel`, it opens with that channel picked up to move. */
++  arrangeChannels: (group?: string, channel?: string) => {
++    const params = new URLSearchParams();
++    if (group) params.set('group', group);
++    if (channel) params.set('channel', channel);
++    const query = params.toString();
++    return `/live/arrange${query ? `?${query}` : ''}`;
++  },
++  /** With `league`, on that league's table; with `game`, on that game's page. */
++  sports: (view?: string, opts: { league?: string; game?: string } = {}) => {
++    const params = new URLSearchParams();
++    if (view) params.set('view', view);
++    if (opts.league) params.set('league', opts.league);
++    if (opts.game) params.set('game', opts.game);
++    const query = params.toString();
++    return `/sports${query ? `?${query}` : ''}`;
++  },
++  /** On one of its lists, a channel's or playlist's page, or a search. */
++  youTube: (
++    view?: string,
++    opts: { list?: string; name?: string; search?: string } = {}
++  ) => {
++    const params = new URLSearchParams();
++    if (view) params.set('view', view);
++    if (opts.list) params.set('list', opts.list);
++    if (opts.name) params.set('name', opts.name);
++    if (opts.search) params.set('q', opts.search);
++    const query = params.toString();
++    return `/youtube${query ? `?${query}` : ''}`;
++  },
++  /** On one of its lists, an album's, playlist's or artist's page, or a search. */
++  music: (
++    view?: string,
++    opts: { list?: string; params?: string; search?: string } = {}
++  ) => {
++    const params = new URLSearchParams();
++    if (view) params.set('view', view);
++    if (opts.list) params.set('list', opts.list);
++    if (opts.params) params.set('params', opts.params);
++    if (opts.search) params.set('q', opts.search);
++    const query = params.toString();
++    return `/music${query ? `?${query}` : ''}`;
++  },
+   live: (opts: { group?: string; view?: string } = {}) => {
+     const params = new URLSearchParams();
+     if (opts.group) params.set('group', opts.group);
+diff --git a/packages/web/src/lib/settings/index.ts b/packages/web/src/lib/settings/index.ts
+index 0fe303bff..0313f6258 100644
+--- a/packages/web/src/lib/settings/index.ts
++++ b/packages/web/src/lib/settings/index.ts
+@@ -73,6 +73,10 @@ export type LiveTvPlace = (typeof LIVE_TV_PLACES)[number];
+ export const ART_PAGES = ['item', 'browse', 'other'] as const;
+ export type ArtPage = (typeof ART_PAGES)[number];
+ 
++/** What the time stays on screen over: channels alone, or all that plays. */
++const CLOCK_SPOTS = ['live', 'all', 'off'] as const;
++export type ClockSpot = (typeof CLOCK_SPOTS)[number];
++
+ export const TRAILER_SPOTS = ['cards', 'hero', 'item'] as const;
+ export type TrailerSpot = (typeof TRAILER_SPOTS)[number];
+ 
+@@ -443,6 +447,10 @@ const discord = record(DISCORD_EVENTS, (event) =>
+  * How the user likes to watch follows their account; what suits this device's
+  * screen, input, sound or hardware stays on it.
+  */
++/** The tallest versions listed; `auto` follows what the device says it plays. */
++const RESOLUTION_LIMITS = ['auto', 'any', '1080', '720'] as const;
++export type ResolutionLimit = (typeof RESOLUTION_LIMITS)[number];
++
+ export const settings = {
+   interface: {
+     /** A catalog's locale, or `auto` for the system's language. */
+@@ -486,8 +494,12 @@ export const settings = {
+     mergeNextUp: syncedFlag('mergeNextUp', true),
+     combineSearch: syncedFlag('combineSearch'),
+     blurSpoilers: syncedFlag('blurSpoilers'),
++    youTube: syncedFlag('youTube', true),
++    music: syncedFlag('music', true),
+     heroMode: syncedChoice<HeroMode>('heroMode', HERO_MODES, 'rotate'),
+     heroSeconds: syncedChoice<number>('heroSeconds', HERO_SECONDS, 9),
++    /** Lower guide rows, so more channels fit. */
++    guideCompact: device<boolean>('aiostreams-web-guide-compact', true),
+     liveTv: syncedChoice<LiveTvPlace>('liveTv', LIVE_TV_PLACES, 'home'),
+     episodeLayout: device<EpisodeLayout>(
+       'aiostreams-web-interface-episode-layout',
+@@ -621,6 +633,13 @@ export const settings = {
+     artGlass: device<boolean>('aiostreams-web-theme-art-glass', false),
+   },
+   playback: {
++    resolutionLimit: local(
++      device<ResolutionLimit>(
++        'aiostreams-web-resolution-limit',
++        'auto',
++        RESOLUTION_LIMITS
++      )
++    ),
+     autoPlayFirst: syncedFlag('autoPlayFirst', false, [
+       'aiostreams-web-skip-versions',
+     ]),
+@@ -710,6 +729,12 @@ export const settings = {
+     thumbnails: device<boolean>('aiostreams-web-controls-thumbnails', true),
+     timeLeft: device<boolean>('aiostreams-web-controls-time-left', false),
+     clock: device<boolean>('aiostreams-web-controls-clock', true),
++    /** The time without the controls. */
++    clockStays: device<ClockSpot>(
++      'aiostreams-web-controls-clock-stays',
++      'live',
++      CLOCK_SPOTS
++    ),
+   },
+   player: {
+     /** `app`, a player's id, or `custom` for `link`. */
+diff --git a/packages/web/src/router.tsx b/packages/web/src/router.tsx
+index af1de80da..4e5d5bfb8 100644
+--- a/packages/web/src/router.tsx
++++ b/packages/web/src/router.tsx
+@@ -19,6 +19,10 @@ import { DiscoverIndex, DiscoverPage } from './app/discover/page';
+ import { FavouritesPage } from './app/favourites/page';
+ import { CalendarPage } from './app/calendar/page';
+ import { LiveTvPage } from './app/live-tv/page';
++import { ArrangeChannelsPage } from './app/arrange-channels/page';
++import { SportsPage } from './app/sports/page';
++import { YouTubePage } from './app/youtube/page';
++import { MusicPage } from './app/music/page';
+ import { SearchPage } from './app/search/page';
+ import { ItemPage } from './app/item/page';
+ import { PersonPage } from './app/person/page';
+@@ -89,6 +93,81 @@ const liveRoute = createRoute({
+   },
+ });
+ 
++const arrangeRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/live/arrange',
++  validateSearch: (search: Record<string, unknown>) => ({
++    group: search.group == null ? undefined : String(search.group),
++    channel: search.channel == null ? undefined : String(search.channel),
++  }),
++  staticData: {
++    page: ({ search }) => (
++      <ArrangeChannelsPage group={search.group} channel={search.channel} />
++    ),
++  },
++});
++
++const sportsRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/sports',
++  validateSearch: (search: Record<string, unknown>) => ({
++    view: search.view == null ? undefined : String(search.view),
++    league: search.league == null ? undefined : String(search.league),
++    game: search.game == null ? undefined : String(search.game),
++  }),
++  staticData: {
++    page: ({ search }) => (
++      <SportsPage
++        view={search.view}
++        league={search.league}
++        game={search.game}
++      />
++    ),
++  },
++});
++
++const youTubeRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/youtube',
++  validateSearch: (search: Record<string, unknown>) => ({
++    view: search.view == null ? undefined : String(search.view),
++    list: search.list == null ? undefined : String(search.list),
++    name: search.name == null ? undefined : String(search.name),
++    q: search.q == null ? undefined : String(search.q),
++  }),
++  staticData: {
++    page: ({ search }) => (
++      <YouTubePage
++        view={search.view}
++        list={search.list}
++        name={search.name}
++        term={search.q}
++      />
++    ),
++  },
++});
++
++const musicRoute = createRoute({
++  getParentRoute: () => shellRoute,
++  path: '/music',
++  validateSearch: (search: Record<string, unknown>) => ({
++    view: search.view == null ? undefined : String(search.view),
++    list: search.list == null ? undefined : String(search.list),
++    params: search.params == null ? undefined : String(search.params),
++    q: search.q == null ? undefined : String(search.q),
++  }),
++  staticData: {
++    page: ({ search }) => (
++      <MusicPage
++        view={search.view}
++        list={search.list}
++        params={search.params}
++        term={search.q}
++      />
++    ),
++  },
++});
++
+ const calendarRoute = createRoute({
+   getParentRoute: () => shellRoute,
+   path: '/calendar',
+@@ -265,6 +344,10 @@ const routeTree = rootRoute.addChildren([
+     downloadsRoute,
+     favouritesRoute,
+     liveRoute,
++    arrangeRoute,
++    sportsRoute,
++    youTubeRoute,
++    musicRoute,
+     calendarRoute,
+     settingsRoute,
+     searchRoute,
+-- 
+2.43.0
+

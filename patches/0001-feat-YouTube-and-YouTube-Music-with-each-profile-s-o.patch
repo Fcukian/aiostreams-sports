@@ -1,0 +1,3447 @@
+From 8154fedb2dddc9a9b3f269a25a40b85bca3ad372 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 18:37:52 +0000
+Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
+ account
+
+---
+ .../io/github/viren070/aiostreams/YouTube.kt  |  82 ++-
+ packages/core/src/jellyfin/youtube.ts         |  48 ++
+ packages/desktop/core/src/youtube.rs          | 130 ++++
+ .../server/src/routes/jellyfin/youtube.ts     |  60 ++
+ packages/web/src/app/link/page.tsx            |  89 ++-
+ packages/web/src/app/music/page.tsx           | 585 ++++++++++++++++++
+ packages/web/src/app/youtube/page.tsx         | 454 ++++++++++++++
+ packages/web/src/components/list-end.tsx      |  40 ++
+ packages/web/src/features/music/lists.ts      | 101 +++
+ packages/web/src/features/music/parse.test.ts | 195 ++++++
+ packages/web/src/features/music/parse.ts      | 289 +++++++++
+ packages/web/src/features/music/queue.ts      |  95 +++
+ packages/web/src/features/youtube/account.ts  | 405 ++++++++++++
+ packages/web/src/features/youtube/lists.ts    |  96 +++
+ .../web/src/features/youtube/parse.test.ts    | 192 ++++++
+ packages/web/src/features/youtube/parse.ts    | 301 +++++++++
+ packages/web/src/lib/hosts/shell/youtube.ts   |  12 +-
+ 17 files changed, 3167 insertions(+), 7 deletions(-)
+ create mode 100644 packages/core/src/jellyfin/youtube.ts
+ create mode 100644 packages/server/src/routes/jellyfin/youtube.ts
+ create mode 100644 packages/web/src/app/music/page.tsx
+ create mode 100644 packages/web/src/app/youtube/page.tsx
+ create mode 100644 packages/web/src/components/list-end.tsx
+ create mode 100644 packages/web/src/features/music/lists.ts
+ create mode 100644 packages/web/src/features/music/parse.test.ts
+ create mode 100644 packages/web/src/features/music/parse.ts
+ create mode 100644 packages/web/src/features/music/queue.ts
+ create mode 100644 packages/web/src/features/youtube/account.ts
+ create mode 100644 packages/web/src/features/youtube/lists.ts
+ create mode 100644 packages/web/src/features/youtube/parse.test.ts
+ create mode 100644 packages/web/src/features/youtube/parse.ts
+
+diff --git a/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt b/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
+index 145d2056b..5effb1232 100644
+--- a/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
++++ b/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
+@@ -2,6 +2,7 @@ package io.github.viren070.aiostreams
+ 
+ import io.github.viren070.aiostreams.logs.AppLog
+ import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
+ import kotlinx.serialization.json.Json
+ import kotlinx.serialization.json.JsonArray
+ import kotlinx.serialization.json.JsonObject
+@@ -20,7 +21,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
+ /** A YouTube video's stream for a trailer, asked as the desktop app's `core/src/youtube.rs` asks. */
+ class YouTube(private val send: (JsonObject) -> Unit) {
+     private val worker = Executors.newSingleThreadExecutor { Thread(it, "youtube") }
++    private val asks = Executors.newFixedThreadPool(3) { Thread(it, "youtube-ask") }
+     private val client = OkHttpClient()
++    // Followed, a redirect could carry an account's token to another site.
++    private val asking = client.newBuilder()
++        .followRedirects(false)
++        .followSslRedirects(false)
++        .callTimeout(20, TimeUnit.SECONDS)
++        .build()
+ 
+     private class Client(
+         val name: String,
+@@ -48,7 +56,69 @@ class YouTube(private val send: (JsonObject) -> Unit) {
+         })
+     }
+ 
+-    fun release() = worker.shutdownNow()
++    /** A question the page has for YouTube, which answers no other site's pages. */
++    class Ask(
++        val path: String,
++        /** JSON to post; without it the path is read. */
++        val body: String?,
++        val token: String?,
++        /** Answers with only the text from each place this is in, as scripts run to megabytes. */
++        val find: String?,
++        /** Asked of YouTube Music's catalogue, which turns the TV sign-in's token down. */
++        val music: Boolean = false,
++    ) {
++        val origin get() = if (music) "https://music.youtube.com" else "https://www.youtube.com"
++
++        /** Null for anything but the parts of youtube.com the page may ask. */
++        val url: String?
++            get() = path.takeIf { p -> ASKED.any(p::startsWith) && ".." !in p && p.none { it in "\\@\r\n" } }
++                ?.let { "$origin$it" }
++    }
++
++    fun ask(request: String, ask: Ask) = asks.execute {
++        val (status, body) = runCatching { answer(ask) }
++            .onFailure { AppLog.w(TAG, "ask", it) }
++            .getOrDefault(0 to "")
++        send(buildJsonObject {
++            put("type", "youtube-answer")
++            put("request", request)
++            put("status", status)
++            put("body", body)
++        })
++    }
++
++    private fun answer(ask: Ask): Pair<Int, String> {
++        val url = ask.url ?: return 0 to ""
++        val request = Request.Builder().url(url)
++            .header("User-Agent", if (ask.music) WEB_AGENT else TV_AGENT)
++            .header("Referer", ask.origin + if (ask.music) "/" else "/tv")
++            .header("Accept-Language", "en-US")
++            // Without it Europe is sent to a consent page.
++            .header("Cookie", "SOCS=CAI")
++            .apply {
++                ask.body?.let {
++                    post(it.toRequestBody("application/json".toMediaType()))
++                    header("Origin", ask.origin)
++                    ask.token?.takeUnless { ask.music }?.let { token -> header("Authorization", "Bearer $token") }
++                }
++            }
++            .build()
++        return asking.newCall(request).execute().use { response ->
++            val text = response.body.string()
++            response.code to (ask.find?.let { found(text, it) } ?: text)
++        }
++    }
++
++    private fun found(text: String, find: String): String =
++        generateSequence(text.indexOf(find)) { text.indexOf(find, it + find.length) }
++            .takeWhile { it >= 0 }
++            .take(8)
++            .joinToString("\n") { text.substring(it, minOf(text.length, it + AROUND)) }
++
++    fun release() {
++        worker.shutdownNow()
++        asks.shutdownNow()
++    }
+ 
+     private fun ask(client: Client, videoId: String): Stream? {
+         var visitor: String? = null
+@@ -115,6 +185,16 @@ class YouTube(private val send: (JsonObject) -> Unit) {
+ 
+     private companion object {
+         const val TAG = "youtube"
++
++        /** What YouTube's app for TVs calls itself, whose sign-in with a code this is. */
++        const val TV_AGENT =
++            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
++        const val WEB_AGENT =
++            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
++        val ASKED = listOf("/tv", "/s/", "/o/oauth2/", "/youtubei/v1/")
++
++        /** How much is kept around each `find`. */
++        const val AROUND = 400
+         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+ 
+         val CLIENTS = listOf(
+diff --git a/packages/core/src/jellyfin/youtube.ts b/packages/core/src/jellyfin/youtube.ts
+new file mode 100644
+index 000000000..da40aa935
+--- /dev/null
++++ b/packages/core/src/jellyfin/youtube.ts
+@@ -0,0 +1,48 @@
++import { z } from 'zod';
++import { JellyfinRepository } from '../db/repositories/jellyfin.js';
++import { decryptString, encryptString } from '../utils/crypto.js';
++import type { WatchScope } from '../watch-state/types.js';
++
++/** Kept beside the display preferences, under an id no client asks for. */
++const PREF = 'aiostreams-youtube';
++
++const text = z.string().min(1).max(2048);
++
++export const YouTubeAccountSchema = z.object({
++  refreshToken: text,
++  /** What the token was given to, as only that can renew it. */
++  clientId: text,
++  clientSecret: text,
++  name: z.string().max(200).optional(),
++  picture: z.string().url().max(2048).optional(),
++});
++
++type YouTubeAccount = z.infer<typeof YouTubeAccountSchema>;
++
++export async function youTubeAccount(
++  scope: WatchScope
++): Promise<YouTubeAccount | null> {
++  const stored = await JellyfinRepository.getDisplayPrefs(scope, PREF, PREF);
++  if (typeof stored?.account !== 'string') return null;
++  const opened = decryptString(stored.account);
++  if (!opened.success) return null;
++  try {
++    return YouTubeAccountSchema.safeParse(JSON.parse(opened.data)).data ?? null;
++  } catch {
++    return null;
++  }
++}
++
++export async function keepYouTubeAccount(
++  scope: WatchScope,
++  account: YouTubeAccount
++): Promise<void> {
++  const sealed = encryptString(JSON.stringify(account));
++  if (!sealed.success) throw new Error('The account could not be encrypted');
++  await JellyfinRepository.setDisplayPrefs(scope, PREF, PREF, {
++    account: sealed.data,
++  });
++}
++
++export const forgetYouTubeAccount = (scope: WatchScope): Promise<void> =>
++  JellyfinRepository.setDisplayPrefs(scope, PREF, PREF, {});
+diff --git a/packages/desktop/core/src/youtube.rs b/packages/desktop/core/src/youtube.rs
+index 4c33d343c..d0e97f642 100644
+--- a/packages/desktop/core/src/youtube.rs
++++ b/packages/desktop/core/src/youtube.rs
+@@ -49,6 +49,106 @@ const CLIENTS: &[Client] = &[
+     },
+ ];
+ 
++/// What YouTube's app for TVs calls itself, whose sign-in with a code this is.
++const TV_AGENT: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
++
++const WEB_AGENT: &str =
++    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
++
++/// The only parts of youtube.com the page may ask.
++const ASKED: &[&str] = &["/tv", "/s/", "/o/oauth2/", "/youtubei/v1/"];
++/// How much is kept around each `find`.
++const AROUND: usize = 400;
++
++/// A question the page has for YouTube, which answers no other site's pages.
++#[derive(Debug, Clone, serde::Deserialize)]
++pub struct Ask {
++    path: String,
++    /// JSON to post; without it the path is read.
++    body: Option<String>,
++    token: Option<String>,
++    /// Asked of YouTube Music's catalogue, which turns the TV sign-in's token down.
++    #[serde(default)]
++    music: bool,
++    /// Answers with only the text from each place this is in, as scripts run to megabytes.
++    find: Option<String>,
++}
++
++impl Ask {
++    fn origin(&self) -> &'static str {
++        if self.music {
++            "https://music.youtube.com"
++        } else {
++            "https://www.youtube.com"
++        }
++    }
++
++    fn url(&self) -> Option<String> {
++        let plain = !self.path.contains("..") && !self.path.contains(['\\', '@', '\r', '\n']);
++        (plain && ASKED.iter().any(|p| self.path.starts_with(p)))
++            .then(|| format!("{}{}", self.origin(), self.path))
++    }
++
++    pub fn answer(&self) -> Result<(u16, String), String> {
++        let url = self.url().ok_or("not asked of YouTube")?;
++        let agent: ureq::Agent = ureq::Agent::config_builder()
++            .timeout_global(Some(Duration::from_secs(20)))
++            .http_status_as_error(false)
++            .max_redirects(0)
++            .build()
++            .into();
++        let mut response = match &self.body {
++            Some(body) => {
++                let mut request = agent
++                    .post(&url)
++                    .header("Content-Type", "application/json")
++                    .header("User-Agent", if self.music { WEB_AGENT } else { TV_AGENT })
++                    .header("Origin", self.origin())
++                    .header(
++                        "Referer",
++                        format!("{}{}", self.origin(), if self.music { "/" } else { "/tv" }),
++                    )
++                    .header("Cookie", "SOCS=CAI");
++                if let Some(token) = self.token.as_ref().filter(|_| !self.music) {
++                    request = request.header("Authorization", format!("Bearer {token}"));
++                }
++                request.send(body.as_str())
++            }
++            None => agent
++                .get(&url)
++                .header("User-Agent", TV_AGENT)
++                .header("Referer", "https://www.youtube.com/tv")
++                .header("Accept-Language", "en-US")
++                // Without it Europe is sent to a consent page.
++                .header("Cookie", "SOCS=CAI")
++                .call(),
++        }
++        .map_err(|e| e.to_string())?;
++        let status = response.status().as_u16();
++        let text = response
++            .body_mut()
++            .with_config()
++            .limit(32 * 1024 * 1024)
++            .read_to_string()
++            .map_err(|e| e.to_string())?;
++        Ok((
++            status,
++            match &self.find {
++                Some(find) => found(&text, find),
++                None => text,
++            },
++        ))
++    }
++}
++
++fn found(text: &str, find: &str) -> String {
++    text.match_indices(find)
++        .take(8)
++        .map(|(at, _)| text[at..].chars().take(AROUND).collect::<String>())
++        .collect::<Vec<_>>()
++        .join("\n")
++}
++
+ pub struct Stream {
+     pub url: String,
+     pub original_language: Option<String>,
+@@ -261,3 +361,33 @@ fn player(
+         .map_err(|e| e.to_string())?;
+     serde_json::from_str(&text).map_err(|e| e.to_string())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn asks_only_youtube() {
++        let url = |path: &str| {
++            Ask {
++                path: path.into(),
++                body: None,
++                token: None,
++                music: false,
++                find: None,
++            }
++            .url()
++        };
++        assert_eq!(url("/tv").as_deref(), Some("https://www.youtube.com/tv"));
++        assert!(url("/youtubei/v1/browse?prettyPrint=false").is_some());
++        for path in ["/watch?v=1", "/tv@evil.com", "//evil.com/", "/s/../o", "tv"] {
++            assert_eq!(url(path), None, "{path}");
++        }
++    }
++
++    #[test]
++    fn keeps_only_what_is_looked_for() {
++        assert_eq!(found("aa id:1 bb id:2", "id:"), "id:1 bb id:2\nid:2");
++        assert_eq!(found("nothing", "id:"), "");
++    }
++}
+diff --git a/packages/server/src/routes/jellyfin/youtube.ts b/packages/server/src/routes/jellyfin/youtube.ts
+new file mode 100644
+index 000000000..2d33a6bcd
+--- /dev/null
++++ b/packages/server/src/routes/jellyfin/youtube.ts
+@@ -0,0 +1,60 @@
++import { Router } from 'express';
++import {
++  forgetYouTubeAccount,
++  keepYouTubeAccount,
++  youTubeAccount,
++  YouTubeAccountSchema,
++} from '@aiostreams/core';
++import { jf, type JellyfinRequestContext } from './context.js';
++
++/*
++ * The YouTube account each profile signed in to, so it follows the profile to
++ * every device. The apps talk to YouTube themselves; nothing plays through here.
++ */
++const router: Router = Router({ mergeParams: true });
++
++// By the profile itself, as one that shares the owner's history still has its own account.
++const accountOf = (ctx: JellyfinRequestContext) => ({
++  uuid: ctx.uuid,
++  profile: ctx.profile.id,
++});
++
++router.use('/AIOStreams/YouTube/Account', (_req, res, next) => {
++  res.setHeader('Cache-Control', 'no-store');
++  next();
++});
++
++router.get(
++  '/AIOStreams/YouTube/Account',
++  jf(async (_req, res, ctx) => {
++    // A key goes to a tool, which has no use for someone's account.
++    res.json({
++      account: ctx.apiKey ? null : await youTubeAccount(accountOf(ctx)),
++    });
++  })
++);
++
++router.post(
++  '/AIOStreams/YouTube/Account',
++  jf(async (req, res, ctx) => {
++    const account = YouTubeAccountSchema.safeParse(req.body);
++    if (ctx.apiKey || !account.success) {
++      res
++        .status(ctx.apiKey ? 403 : 400)
++        .json({ Message: 'Not a YouTube account' });
++      return;
++    }
++    await keepYouTubeAccount(accountOf(ctx), account.data);
++    res.status(204).end();
++  })
++);
++
++router.delete(
++  '/AIOStreams/YouTube/Account',
++  jf(async (_req, res, ctx) => {
++    if (!ctx.apiKey) await forgetYouTubeAccount(accountOf(ctx));
++    res.status(204).end();
++  })
++);
++
++export default router;
+diff --git a/packages/web/src/app/link/page.tsx b/packages/web/src/app/link/page.tsx
+index d50473a8d..397df787a 100644
+--- a/packages/web/src/app/link/page.tsx
++++ b/packages/web/src/app/link/page.tsx
+@@ -16,8 +16,10 @@ import { useAction } from '@/lib/input';
+ import { settings, useSetting } from '@/lib/settings';
+ import { navigate, to } from '@/lib/paths';
+ import { endNowPlaying } from '@/lib/playback/now-playing';
++import { clearQueue, useMusicSteps } from '@/features/music/queue';
+ import {
+   canMinimise,
++  canPlayOn,
+   closePlayback,
+   minimisePlayback,
+   stopPlayback,
+@@ -51,6 +53,11 @@ interface LinkView {
+   back(): void;
+   stop(): void;
+   minimise?: () => void;
++  /** Moves among the songs queued. */
++  previous?: () => void;
++  next?: () => void;
++  /** What a song that ended, or never started, does. */
++  over?: (failed: boolean) => boolean;
+ }
+ 
+ /** Plays a pasted link in the app's player, as any player would, outside any title. */
+@@ -58,11 +65,14 @@ export function LinkPage({
+   text,
+   name,
+   startMs,
++  music = false,
+   mini,
+ }: {
+   text: string;
+   name?: string;
+   startMs?: number;
++  /** One of the songs queued, which the next follows. */
++  music?: boolean;
+   mini: boolean;
+ }) {
+   const link = React.useMemo(() => {
+@@ -78,22 +88,29 @@ export function LinkPage({
+   useSessionPage(mini);
+   useFullWindowFor(mini);
+   React.useEffect(() => endNowPlaying, []);
++  const steps = useMusicSteps();
+   const small = useLatest(mini);
+   const stop = React.useCallback(() => {
+     if (small.current) closePlayback();
+     else stopPlayback(to.search());
+   }, [small]);
+-  const minimise = canMinimise()
+-    ? () => minimisePlayback(to.search())
++  const minimise = (music ? canPlayOn() : canMinimise())
++    ? () => minimisePlayback(music ? to.music() : to.search())
+     : undefined;
+   const view: LinkView = {
+     mini,
+     back: () =>
+-      minimise && settings.player.back.read() === 'minimise'
++      minimise && (music || settings.player.back.read() === 'minimise')
+         ? minimise()
+         : stop(),
+-    stop,
++    stop: music
++      ? () => {
++          clearQueue();
++          stop();
++        }
++      : stop,
+     minimise,
++    ...(music && steps),
+   };
+   const problem = linkProblem(link);
+   if (link && !problem) {
+@@ -106,6 +123,8 @@ export function LinkPage({
+           view={view}
+         />
+       );
++    if (link.kind === 'youtube' && !currentHost().resolveYouTube)
++      return <YouTubeEmbed id={link.id} name={link.name} view={view} />;
+     if (link.kind === 'youtube')
+       return <YouTubeLink id={link.id} name={link.name} view={view} />;
+     if (engineSource)
+@@ -193,6 +212,11 @@ function YouTubeLink({
+   view: LinkView;
+ }) {
+   const stream = useYouTubeStream(id);
++  const missing = !stream.isLoading && !stream.data;
++  const over = useLatest(view.over);
++  React.useEffect(() => {
++    if (missing) over.current?.(true);
++  }, [missing, over]);
+   if (stream.isLoading) return <Waiting name={name} view={view} />;
+   if (!stream.data) {
+     const failed = t`This video didn't load.`;
+@@ -205,6 +229,54 @@ function YouTubeLink({
+   return <LinkPlayer name={name} url={stream.data} view={view} />;
+ }
+ 
++/** YouTube's own player, as its streams open for no other page. */
++function YouTubeEmbed({
++  id,
++  name,
++  view,
++}: {
++  id: string;
++  name: string;
++  view: LinkView;
++}) {
++  useAction('back', view.stop);
++  return (
++    <Unplayed name={name} view={view}>
++      <div className="fixed inset-0 z-20 flex flex-col bg-black">
++        <div className="flex flex-none items-center gap-3 p-3">
++          <Button
++            intent="gray-subtle"
++            className="rounded-full"
++            leftIcon={<BiArrowBack className="rtl:-scale-x-100" />}
++            autoFocus
++            onClick={view.stop}
++          >
++            <Trans>Back</Trans>
++          </Button>
++          <p className="min-w-0 flex-1 truncate font-medium">{name}</p>
++          <a
++            href={`https://www.youtube.com/watch?v=${id}`}
++            target="_blank"
++            rel="noreferrer"
++            className="flex-none text-sm text-[--muted] underline hover:text-white"
++          >
++            <Trans>Open on YouTube</Trans>
++          </a>
++        </div>
++        <iframe
++          data-ui="youtube-embed"
++          title={name}
++          src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1`}
++          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
++          allowFullScreen
++          referrerPolicy="strict-origin-when-cross-origin"
++          className="min-h-0 w-full flex-1 border-0"
++        />
++      </div>
++    </Unplayed>
++  );
++}
++
+ const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+ 
+ /** Opens the release in the app's engine, asking which file where it holds several. */
+@@ -416,7 +488,7 @@ function PlayedLink({
+     source,
+     url,
+     startMs,
+-    onEnded: view.stop,
++    onEnded: () => view.over?.(false) || view.stop(),
+     prefs,
+     subtitleStyle,
+     stream,
+@@ -432,6 +504,10 @@ function PlayedLink({
+   const { started, error } = player.state;
+   const pip = useAppPip();
+   const failure = error ?? '';
++  const over = useLatest(view.over);
++  React.useEffect(() => {
++    if (error) over.current?.(true);
++  }, [error, over]);
+   return (
+     <>
+       {!view.mini && <Cover item={item} hidden={started || pip} />}
+@@ -464,6 +540,9 @@ function PlayedLink({
+               player={controls}
+               onBack={view.back}
+               onMinimise={view.minimise}
++              onPrevious={view.previous}
++              onNext={view.next}
++              steps={view.over && 'playlist'}
+             />
+           )
+         }
+diff --git a/packages/web/src/app/music/page.tsx b/packages/web/src/app/music/page.tsx
+new file mode 100644
+index 000000000..9b696ca4e
+--- /dev/null
++++ b/packages/web/src/app/music/page.tsx
+@@ -0,0 +1,585 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiArrowBack,
++  BiExpandAlt,
++  BiListUl,
++  BiMusic,
++  BiPlay,
++  BiSearch,
++  BiShuffle,
++  BiSkipNext,
++  BiSkipPrevious,
++  BiStop,
++  BiUserCircle,
++} from 'react-icons/bi';
++import { Button, IconButton } from '@aiostreams/ui/button';
++import { Skeleton } from '@aiostreams/ui/skeleton';
++import { TextInput } from '@aiostreams/ui/text-input';
++import { cn } from '@aiostreams/ui/core/styling';
++import { BarButton } from '@/components/filter-bar';
++import { ListEnd, NothingHere } from '@/components/list-end';
++import { MediaRow } from '@/components/media/media-row';
++import { PillTabs } from '@/components/pill-tabs';
++import { PageBody, PageHeader } from '@/components/shell/page';
++import {
++  FOR_YOU,
++  MUSIC_VIEWS,
++  OWN_VIEWS,
++  radioOf,
++  RECENT,
++  useMusicList,
++  viewWanted,
++  type MusicView,
++  type Wanted,
++} from '@/features/music/lists';
++import type { MusicItem, MusicRow } from '@/features/music/parse';
++import {
++  addSongs,
++  moveTo,
++  playSongs,
++  shuffled,
++  stopMusic,
++  useQueue,
++} from '@/features/music/queue';
++import { useTubeAccount, useYouTubeOffered } from '@/features/youtube/account';
++import { goBackInApp, navigate, to } from '@/lib/paths';
++import {
++  canPlayOn,
++  expandPlayback,
++  isMusic,
++  usePlayback,
++} from '@/lib/playback/session';
++
++const QUEUE = 'queue';
++/** Songs of a long playlist lined up behind what is loaded. */
++const MOST_QUEUED = 1000;
++
++/** One song on its own, with more like it to follow. */
++function playAlone(song: MusicItem) {
++  const started = playSongs([song]);
++  if (started)
++    radioOf(song)
++      .then((more) => addSongs(started, more))
++      .catch((error) => console.warn('youtube music radio', error));
++}
++
++function open(item: MusicItem) {
++  if (item.kind === 'song') playAlone(item);
++  else navigate(to.music(undefined, { list: item.id, params: item.params }));
++}
++
++function Art({ item, className }: { item: MusicItem; className?: string }) {
++  return (
++    <span
++      className={cn(
++        'flex aspect-square items-center justify-center overflow-hidden bg-white/5',
++        item.kind === 'artist' ? 'rounded-full' : 'rounded-lg',
++        className
++      )}
++    >
++      {item.picture ? (
++        <img
++          src={item.picture}
++          alt=""
++          loading="lazy"
++          decoding="async"
++          referrerPolicy="no-referrer"
++          className="size-full object-cover"
++        />
++      ) : (
++        <BiMusic className="size-1/3 text-[--muted]" />
++      )}
++    </span>
++  );
++}
++
++function MusicCard({ item }: { item: MusicItem }) {
++  return (
++    <button
++      type="button"
++      data-ui="music-card"
++      data-name={item.id}
++      onClick={() => open(item)}
++      className={cn(
++        'block w-full',
++        item.kind === 'artist' ? 'text-center' : 'text-start'
++      )}
++    >
++      <span
++        data-focus-frame
++        className={cn(
++          'block',
++          item.kind === 'artist' ? 'rounded-full' : 'rounded-lg'
++        )}
++      >
++        <Art item={item} />
++      </span>
++      <span className="mt-2 line-clamp-2 text-sm font-medium">
++        {item.title}
++      </span>
++      {item.lines[0] && (
++        <span className="block truncate text-xs text-[--muted]">
++          {item.lines.join(' · ')}
++        </span>
++      )}
++    </button>
++  );
++}
++
++function SongRow({
++  item,
++  playing,
++  start,
++  onPlay,
++}: {
++  item: MusicItem;
++  playing: boolean;
++  start?: boolean;
++  onPlay(): void;
++}) {
++  return (
++    <button
++      type="button"
++      data-ui="song"
++      data-name={item.id}
++      data-nav-start={start || undefined}
++      aria-current={playing || undefined}
++      onClick={onPlay}
++      className={cn(
++        'flex w-full items-center gap-4 rounded-lg p-2 text-start transition-colors hover:bg-white/5 focus-visible:bg-white/10',
++        playing && 'bg-white/10'
++      )}
++    >
++      <Art item={item} className="w-12 flex-none" />
++      <span className="min-w-0 flex-1">
++        <span className="block truncate font-medium">{item.title}</span>
++        <span className="block truncate text-sm text-[--muted]">
++          {item.lines.join(' · ')}
++        </span>
++      </span>
++      {item.length && (
++        <span className="flex-none text-sm tabular-nums text-[--muted]">
++          {item.length}
++        </span>
++      )}
++    </button>
++  );
++}
++
++/** Rows of cards, or of songs where that is what they hold. */
++function Rows({
++  rows,
++  name,
++  songs = false,
++  playing,
++  onSong,
++}: {
++  rows: MusicRow[];
++  name: string;
++  /** Lists songs under each other, as an album or a playlist does. */
++  songs?: boolean;
++  playing?: string;
++  onSong?: (song: MusicItem) => void;
++}) {
++  return rows.map((row, i) =>
++    songs && row.items.every((item) => item.kind === 'song') ? (
++      <section key={i} className="space-y-3">
++        {row.title && <h2 className="text-xl font-semibold">{row.title}</h2>}
++        <div className="max-w-4xl">
++          {row.items.map((item, n) => (
++            <SongRow
++              key={item.id}
++              item={item}
++              playing={item.id === playing}
++              start={!i && !n}
++              onPlay={() => (onSong ?? playAlone)(item)}
++            />
++          ))}
++        </div>
++      </section>
++    ) : row.items.every((item) => item.kind === 'mood') ? (
++      <section key={i} className="space-y-3">
++        {row.title && <h2 className="text-xl font-semibold">{row.title}</h2>}
++        <div className="flex flex-wrap gap-2">
++          {row.items.map((item) => (
++            <Button
++              key={`${item.id}${item.params}`}
++              intent="gray-subtle"
++              className="rounded-full"
++              onClick={() => open(item)}
++            >
++              {item.title}
++            </Button>
++          ))}
++        </div>
++      </section>
++    ) : row.title ? (
++      <MediaRow key={i} id={`${name}-${i}`} title={row.title} shape="square">
++        {row.items.map((item) => (
++          <MusicCard key={item.id} item={item} />
++        ))}
++      </MediaRow>
++    ) : (
++      <div
++        key={i}
++        className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-x-4 gap-y-6"
++      >
++        {row.items.map((item) => (
++          <MusicCard key={item.id} item={item} />
++        ))}
++      </div>
++    )
++  );
++}
++
++/** Rows that carry on across pages, put back together. */
++function joined(rows: MusicRow[]): MusicRow[] {
++  const all: MusicRow[] = [];
++  for (const row of rows) {
++    const last = all.at(-1);
++    if (last && !row.title && last.items[0].kind === row.items[0].kind) {
++      const known = new Set(last.items.map((item) => item.id));
++      all[all.length - 1] = {
++        ...last,
++        items: [...last.items, ...row.items.filter((i) => !known.has(i.id))],
++      };
++    } else all.push(row);
++  }
++  return all;
++}
++
++function List({
++  wanted,
++  name,
++  signedIn,
++  before,
++}: {
++  wanted: Wanted;
++  name: string;
++  signedIn: boolean;
++  before?: React.ReactNode;
++}) {
++  const list = useMusicList(wanted, signedIn);
++  const queue = useQueue();
++  const playing = queue?.songs[queue.at]?.id;
++  const first = list.data?.pages[0];
++  const rows = React.useMemo(
++    () => joined(list.data?.pages.flatMap((page) => page.rows) ?? []),
++    [list.data]
++  );
++  const songs = rows
++    .flatMap((row) => row.items)
++    .filter((item) => item.kind === 'song');
++  // An album or a playlist, whose songs follow one another.
++  const whole =
++    'id' in wanted &&
++    (/^(VL|MPREb)/.test(wanted.id) || wanted.id === RECENT) &&
++    songs.length > 0;
++  /** Plays what is loaded, and lines up the rest of it as it comes. */
++  const play = async (from: MusicItem[], at = 0) => {
++    const started = playSongs(from, at);
++    if (!started || from !== songs) return;
++    let { hasNextPage, fetchNextPage } = list;
++    let count = songs.length;
++    while (hasNextPage && count < MOST_QUEUED) {
++      const next = await fetchNextPage();
++      if (next.isError) return;
++      const all =
++        next.data?.pages.flatMap((p) => p.rows.flatMap((r) => r.items)) ?? [];
++      if (!addSongs(started, all) || all.length <= count) return;
++      count = all.length;
++      ({ hasNextPage, fetchNextPage } = next);
++    }
++  };
++  if (list.isLoading)
++    return (
++      <>
++        {before}
++        <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-4">
++          {Array.from({ length: 10 }, (_, i) => (
++            <Skeleton
++              key={i}
++              className="aspect-square h-auto w-full rounded-lg"
++            />
++          ))}
++        </div>
++      </>
++    );
++  return (
++    <>
++      {before}
++      {(first?.title || whole) && (
++        <div className="flex flex-wrap items-center gap-6">
++          {first?.picture && (
++            <img
++              src={first.picture}
++              alt=""
++              referrerPolicy="no-referrer"
++              className="size-40 flex-none rounded-lg object-cover"
++            />
++          )}
++          <div className="min-w-0 flex-1 space-y-3">
++            {first?.title && (
++              <h2 className="text-2xl font-bold">{first.title}</h2>
++            )}
++            {first?.about && <p className="text-[--muted]">{first.about}</p>}
++            {whole && (
++              <div className="flex flex-wrap gap-2">
++                <Button
++                  intent="white"
++                  className="rounded-full"
++                  leftIcon={<BiPlay className="text-xl" />}
++                  data-nav-start
++                  onClick={() => void play(songs)}
++                >
++                  <Trans>Play</Trans>
++                </Button>
++                <Button
++                  intent="gray-subtle"
++                  className="rounded-full"
++                  leftIcon={<BiShuffle className="text-xl" />}
++                  onClick={() => void play(shuffled(songs))}
++                >
++                  <Trans>Shuffle</Trans>
++                </Button>
++              </div>
++            )}
++          </div>
++        </div>
++      )}
++      {rows.length ? (
++        <>
++          <Rows
++            rows={rows}
++            name={name}
++            songs={'search' in wanted || whole || !!first?.title}
++            playing={playing}
++            onSong={
++              whole
++                ? (song) => void play(songs, songs.indexOf(song))
++                : undefined
++            }
++          />
++          <ListEnd
++            key={rows.reduce((n, row) => n + row.items.length, 0)}
++            onNear={() => {
++              if (list.hasNextPage && !list.isFetching)
++                void list.fetchNextPage();
++            }}
++          />
++        </>
++      ) : (
++        <NothingHere
++          text={
++            list.isError
++              ? t`YouTube Music didn't answer.`
++              : t`There is nothing here yet.`
++          }
++          reason={list.error?.message ?? first?.unread}
++          onRetry={() => void list.refetch()}
++        />
++      )}
++    </>
++  );
++}
++
++/** The account's own mixes, above what everyone gets. */
++function ForYou({ signedIn }: { signedIn: boolean }) {
++  const list = useMusicList(FOR_YOU, signedIn);
++  const rows = list.data?.pages[0]?.rows.filter((row) => row.title) ?? [];
++  return <Rows rows={rows} name="for-you" />;
++}
++
++/** What plays, with what a remote needs to steer it from here. */
++function NowPlaying() {
++  const queue = useQueue();
++  const playback = usePlayback();
++  if (!queue || !isMusic(playback)) return null;
++  const song = queue.songs[queue.at];
++  const buttons: [string, React.ReactElement, () => void, boolean?][] = [
++    [
++      t`Previous song`,
++      <BiSkipPrevious />,
++      () => moveTo(queue.at - 1),
++      !queue.at,
++    ],
++    [
++      t`Next song`,
++      <BiSkipNext />,
++      () => moveTo(queue.at + 1),
++      queue.at + 1 >= queue.songs.length,
++    ],
++    [t`Up next`, <BiListUl />, () => navigate(to.music(QUEUE))],
++    [t`Open the player`, <BiExpandAlt />, expandPlayback],
++    [t`Stop`, <BiStop />, stopMusic],
++  ];
++  return (
++    <div
++      data-ui="music-playing"
++      className="flex max-w-4xl items-center gap-4 rounded-xl bg-gray-900 p-3"
++    >
++      <Art item={song} className="w-14 flex-none" />
++      <div className="min-w-0 flex-1">
++        <p className="truncate font-semibold">{song.title}</p>
++        <p className="truncate text-sm text-[--muted]">{song.lines[0]}</p>
++      </div>
++      {buttons.map(([label, icon, onClick, off]) => (
++        <IconButton
++          key={label}
++          intent="gray-subtle"
++          className="rounded-full"
++          icon={icon}
++          aria-label={label}
++          disabled={off}
++          onClick={onClick}
++        />
++      ))}
++    </div>
++  );
++}
++
++function UpNext() {
++  const queue = useQueue();
++  if (!queue)
++    return (
++      <p className="text-[--muted]">
++        <Trans>Nothing is playing.</Trans>
++      </p>
++    );
++  return (
++    <div className="max-w-4xl">
++      {queue.songs.map((song, i) =>
++        i < queue.at ? null : (
++          <SongRow
++            key={song.id}
++            item={song}
++            playing={i === queue.at}
++            start={i === queue.at}
++            onPlay={() => (i === queue.at ? expandPlayback() : moveTo(i))}
++          />
++        )
++      )}
++    </div>
++  );
++}
++
++const isView = (view: string | undefined): view is MusicView =>
++  MUSIC_VIEWS.includes(view as MusicView);
++
++export function MusicPage({
++  view,
++  list,
++  params,
++  term,
++}: {
++  view?: string;
++  list?: string;
++  params?: string;
++  term?: string;
++}) {
++  const offered = useYouTubeOffered();
++  const account = useTubeAccount();
++  const signedIn = !!account.data;
++  const [typed, setTyped] = React.useState(term ?? '');
++  React.useEffect(() => setTyped(term ?? ''), [term]);
++  const current = isView(view) ? view : 'home';
++  const labels: Record<MusicView, string> = {
++    home: t`Home`,
++    explore: t`Explore`,
++    liked: t`Liked songs`,
++    playlists: t`Playlists`,
++    albums: t`Albums`,
++    recent: t`Recently played`,
++  };
++  const wanted: Wanted = term
++    ? { search: term }
++    : list
++      ? { id: list, params }
++      : viewWanted(current);
++  const inside = !!term || !!list || view === QUEUE;
++  const ownOnly = !inside && OWN_VIEWS.includes(current) && !signedIn;
++  return (
++    <PageBody>
++      <PageHeader
++        title={view === QUEUE ? t`Up next` : t`Music`}
++        bar={
++          <>
++            {inside && (
++              <BarButton
++                icon={<BiArrowBack className="rtl:-scale-x-100" />}
++                onClick={() => goBackInApp(to.music())}
++              >
++                <Trans>Back</Trans>
++              </BarButton>
++            )}
++            {!inside && (
++              <PillTabs
++                name="music-view"
++                pick="press"
++                options={MUSIC_VIEWS.filter(
++                  (value) => signedIn || !OWN_VIEWS.includes(value)
++                ).map((value) => ({ value, label: labels[value] }))}
++                value={current}
++                onChange={(next) => navigate(to.music(next), { replace: true })}
++              />
++            )}
++            {!list && view !== QUEUE && (
++              <TextInput
++                type="search"
++                autoComplete="off"
++                enterKeyHint="search"
++                value={typed}
++                onValueChange={setTyped}
++                onKeyDown={(e) => {
++                  const text = typed.trim();
++                  if (e.key === 'Enter' && text)
++                    navigate(to.music(undefined, { search: text }));
++                }}
++                placeholder={t`Search songs, artists and albums`}
++                leftIcon={<BiSearch className="text-xl" />}
++                data-ui="music-search"
++                fieldClass="w-72"
++              />
++            )}
++            {!inside && account.data === null && (
++              <BarButton
++                icon={<BiUserCircle />}
++                onClick={() => navigate(to.youTube())}
++              >
++                <Trans>Sign in for your library</Trans>
++              </BarButton>
++            )}
++          </>
++        }
++      />
++      {!offered ? (
++        <p className="text-[--muted]">
++          <Trans>Music opens in the TV and desktop apps.</Trans>
++        </p>
++      ) : (
++        <div className="space-y-8">
++          {canPlayOn() && <NowPlaying />}
++          {view === QUEUE ? (
++            <UpNext />
++          ) : account.isLoading || ownOnly ? (
++            <Skeleton className="h-44 max-w-xl" />
++          ) : (
++            <List
++              key={JSON.stringify(wanted)}
++              wanted={wanted}
++              name={current}
++              signedIn={signedIn}
++              before={
++                !inside && current === 'home' && signedIn ? (
++                  <ForYou signedIn />
++                ) : undefined
++              }
++            />
++          )}
++        </div>
++      )}
++    </PageBody>
++  );
++}
+diff --git a/packages/web/src/app/youtube/page.tsx b/packages/web/src/app/youtube/page.tsx
+new file mode 100644
+index 000000000..594421c88
+--- /dev/null
++++ b/packages/web/src/app/youtube/page.tsx
+@@ -0,0 +1,454 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import {
++  BiArrowBack,
++  BiListUl,
++  BiSearch,
++  BiUser,
++  BiUserCircle,
++} from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { Modal } from '@aiostreams/ui/modal';
++import { Skeleton } from '@aiostreams/ui/skeleton';
++import { TextInput } from '@aiostreams/ui/text-input';
++import { cn } from '@aiostreams/ui/core/styling';
++import { BarButton, FilterChip } from '@/components/filter-bar';
++import { ListEnd, NothingHere } from '@/components/list-end';
++import { MediaRow } from '@/components/media/media-row';
++import { PillTabs } from '@/components/pill-tabs';
++import { QrCode } from '@/components/qr-code';
++import { PageBody, PageHeader } from '@/components/shell/page';
++import {
++  useSigningIn,
++  useSignOut,
++  useTubeAccount,
++  useYouTubeOffered,
++} from '@/features/youtube/account';
++import {
++  TUBE_VIEWS,
++  useRowMore,
++  useTubeList,
++  viewList,
++  type TubeList,
++  type TubeView,
++} from '@/features/youtube/lists';
++import type { TubeItem, TubeRow } from '@/features/youtube/parse';
++import { goBackInApp, navigate, to } from '@/lib/paths';
++
++const GRID =
++  'grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-x-4 gap-y-6';
++const WHOLE = 'whole';
++
++function open(item: TubeItem) {
++  if (item.kind === 'video')
++    navigate(
++      to.link(`https://www.youtube.com/watch?v=${item.id}`, {
++        name: item.title,
++      })
++    );
++  else navigate(to.youTube(undefined, { list: item.id, name: item.title }));
++}
++
++function TubeCard({ item }: { item: TubeItem }) {
++  const round = item.kind === 'channel';
++  const mark = item.live ? t`Live` : item.short ? t`Short` : item.length;
++  return (
++    <button
++      type="button"
++      data-ui="tube-card"
++      data-name={item.id}
++      onClick={() => open(item)}
++      className="group block w-full text-start"
++    >
++      <span
++        data-focus-frame
++        className="relative block aspect-video overflow-hidden rounded-xl bg-white/5"
++      >
++        {item.picture ? (
++          <img
++            src={item.picture}
++            alt=""
++            loading="lazy"
++            decoding="async"
++            referrerPolicy="no-referrer"
++            className={cn(
++              'size-full object-cover',
++              round && 'mx-auto aspect-square w-auto rounded-full p-3',
++              item.short && 'object-contain'
++            )}
++          />
++        ) : (
++          <BiListUl className="m-auto mt-[12%] size-12 text-[--muted]" />
++        )}
++        {mark && (
++          <span
++            className={cn(
++              'absolute bottom-2 end-2 rounded px-1.5 py-0.5 text-xs font-semibold text-white',
++              item.live ? 'bg-red-600' : 'bg-black/80'
++            )}
++          >
++            {mark}
++          </span>
++        )}
++        {!!item.watched && (
++          <span className="absolute inset-x-0 bottom-0 h-1 bg-white/30">
++            <span
++              className="block h-full bg-red-600"
++              style={{ width: `${Math.min(100, item.watched)}%` }}
++            />
++          </span>
++        )}
++      </span>
++      <span className="mt-2 line-clamp-2 text-sm font-medium">
++        {item.title}
++      </span>
++      {item.lines.slice(0, 2).map((line) => (
++        <span key={line} className="block truncate text-xs text-[--muted]">
++          {line}
++        </span>
++      ))}
++    </button>
++  );
++}
++
++function Shelf({ row, id }: { row: TubeRow; id: string }) {
++  const [wanted, setWanted] = React.useState(false);
++  const more = useRowMore(row.more, wanted);
++  const items = React.useMemo(() => {
++    const seen = new Set<string>();
++    return [
++      ...row.items,
++      ...(more.data?.pages.flatMap((page) => page.items) ?? []),
++    ].filter((item) => !seen.has(item.id) && seen.add(item.id));
++  }, [row.items, more.data]);
++  return (
++    <MediaRow
++      id={id}
++      title={row.title}
++      shape="wide"
++      loadingMore={more.isFetching}
++      onEndReached={() => {
++        if (!wanted) setWanted(true);
++        else if (more.hasNextPage && !more.isFetching)
++          void more.fetchNextPage();
++      }}
++    >
++      {items.map((item) => (
++        <TubeCard key={item.id} item={item} />
++      ))}
++    </MediaRow>
++  );
++}
++
++function List({ list, name }: { list: TubeList; name: string }) {
++  const [within, setWithin] = React.useState<TubeList>();
++  const whole = useTubeList(list);
++  const part = useTubeList(within);
++  const shown = within ? part : whole;
++  const tabs = whole.data?.pages[0]?.tabs ?? [];
++  const rows = shown.data?.pages.flatMap((page) => page.rows) ?? [];
++  const titled = rows.filter((row) => row.title);
++  const rest: TubeItem[] = [];
++  const seen = new Set<string>();
++  for (const item of rows.filter((r) => !r.title).flatMap((r) => r.items))
++    if (!seen.has(item.id)) {
++      seen.add(item.id);
++      rest.push(item);
++    }
++  // A grid carries on with its own token, where a page of rows has the page's.
++  const gridMore = !titled.length
++    ? rows.findLast((row) => row.more)?.more
++    : undefined;
++  const [gridWanted, setGridWanted] = React.useState(false);
++  const grid = useRowMore(gridMore, gridWanted);
++  for (const item of grid.data?.pages.flatMap((page) => page.items) ?? [])
++    if (!seen.has(item.id)) {
++      seen.add(item.id);
++      rest.push(item);
++    }
++  const more = () => {
++    if (shown.hasNextPage) {
++      if (!shown.isFetching) void shown.fetchNextPage();
++    } else if (gridMore && !gridWanted) setGridWanted(true);
++    else if (grid.hasNextPage && !grid.isFetching) void grid.fetchNextPage();
++  };
++  const picker = tabs.length > 1 && (
++    <FilterChip
++      name="within"
++      label={t`Show`}
++      bare
++      sections={[
++        {
++          options: tabs.map((tab, i) => ({
++            value: i ? String(i) : WHOLE,
++            label: tab.title,
++          })),
++        },
++      ]}
++      value={
++        within && 'id' in within
++          ? String(
++              tabs.findIndex(
++                (tab) => tab.id === within.id && tab.params === within.params
++              )
++            )
++          : WHOLE
++      }
++      onChange={(value: string) => {
++        const tab = value === WHOLE ? undefined : tabs[Number(value)];
++        setGridWanted(false);
++        setWithin(tab && { id: tab.id, params: tab.params });
++      }}
++    />
++  );
++  return (
++    <div className="space-y-8">
++      {picker && <div className="flex">{picker}</div>}
++      {shown.isLoading ? (
++        <div className={GRID}>
++          {Array.from({ length: 8 }, (_, i) => (
++            <Skeleton
++              key={i}
++              className="aspect-video h-auto w-full rounded-xl"
++            />
++          ))}
++        </div>
++      ) : !rows.length ? (
++        <NothingHere
++          text={
++            shown.isError
++              ? t`YouTube didn't answer.`
++              : t`There is nothing here yet.`
++          }
++          reason={shown.error?.message ?? shown.data?.pages[0]?.unread}
++          onRetry={() => void shown.refetch()}
++        />
++      ) : (
++        <>
++          {titled.map((row, i) => (
++            <Shelf key={`${i}-${row.title}`} row={row} id={`${name}-${i}`} />
++          ))}
++          {!!rest.length && (
++            <div className={GRID} data-nav-start={!titled.length || undefined}>
++              {rest.map((item) => (
++                <TubeCard key={item.id} item={item} />
++              ))}
++            </div>
++          )}
++          <ListEnd key={rows.length + rest.length} onNear={more} />
++        </>
++      )}
++    </div>
++  );
++}
++
++function SignIn() {
++  const [started, setStarted] = React.useState(false);
++  const { code, address, failed, detail, again } = useSigningIn(started);
++  const shown = address?.replace(/^https?:\/\/(www\.)?/, '');
++  if (!started)
++    return (
++      <div className="max-w-xl space-y-4">
++        <p>
++          <Trans>
++            Sign in to see your own subscriptions, playlists and history. Only
++            this profile uses the account, on every device it is signed in on.
++          </Trans>
++        </p>
++        <Button
++          intent="white"
++          className="rounded-full"
++          leftIcon={<BiUserCircle className="text-xl" />}
++          data-nav-start
++          onClick={() => setStarted(true)}
++        >
++          <Trans>Sign in to YouTube</Trans>
++        </Button>
++      </div>
++    );
++  if (failed)
++    return (
++      <div className="space-y-4">
++        <p>
++          {failed === 'denied'
++            ? t`The sign-in was turned down on the other device.`
++            : failed === 'expired'
++              ? t`The code ran out before it was used.`
++              : t`YouTube couldn't be reached to sign in.`}
++        </p>
++        {detail && <p className="text-sm text-[--muted]">{detail}</p>}
++        <Button
++          intent="white"
++          className="rounded-full"
++          data-nav-start
++          onClick={again}
++        >
++          <Trans>Try again</Trans>
++        </Button>
++      </div>
++    );
++  if (!code || !address) return <Skeleton className="h-44 max-w-xl" />;
++  return (
++    <div data-ui="tube-code" className="flex max-w-2xl items-center gap-8">
++      <div className="min-w-0 flex-1 space-y-3">
++        <p>
++          <Trans>
++            On your phone, scan this or go to{' '}
++            <span className="font-semibold">{shown}</span>, sign in with this
++            profile's account and enter:
++          </Trans>
++        </p>
++        <p className="font-mono text-4xl font-bold tracking-widest">{code}</p>
++        <p className="text-sm text-[--muted]">
++          <Trans>This page carries on by itself once you approve it.</Trans>
++        </p>
++        <Button
++          intent="gray-subtle"
++          className="rounded-full"
++          data-nav-start
++          onClick={() => setStarted(false)}
++        >
++          <Trans>Cancel</Trans>
++        </Button>
++      </div>
++      <QrCode
++        text={address}
++        label={t`QR code of the address`}
++        className="size-44 flex-none rounded-lg"
++      />
++    </div>
++  );
++}
++
++function AccountButton({ name }: { name?: string }) {
++  const [asking, setAsking] = React.useState(false);
++  const signOut = useSignOut();
++  const who = name ?? t`Your account`;
++  return (
++    <>
++      <BarButton icon={<BiUser />} onClick={() => setAsking(true)}>
++        {who}
++      </BarButton>
++      <Modal
++        data-ui="dialog"
++        data-name="tube-account"
++        open={asking}
++        onOpenChange={setAsking}
++        title={who}
++        description={t`Signs this profile out of YouTube on all its devices. Other profiles stay signed in.`}
++      >
++        <Button
++          intent="alert-subtle"
++          className="rounded-full"
++          onClick={() => {
++            setAsking(false);
++            void signOut();
++          }}
++        >
++          <Trans>Sign out of YouTube</Trans>
++        </Button>
++      </Modal>
++    </>
++  );
++}
++
++const isView = (view: string | undefined): view is TubeView =>
++  TUBE_VIEWS.includes(view as TubeView);
++
++export function YouTubePage({
++  view,
++  list,
++  name,
++  term,
++}: {
++  view?: string;
++  list?: string;
++  name?: string;
++  term?: string;
++}) {
++  const offered = useYouTubeOffered();
++  const account = useTubeAccount();
++  const [typed, setTyped] = React.useState(term ?? '');
++  React.useEffect(() => setTyped(term ?? ''), [term]);
++  const current = isView(view) ? view : 'home';
++  const labels: Record<TubeView, string> = {
++    home: t`Home`,
++    subscriptions: t`Subscriptions`,
++    later: t`Watch later`,
++    playlists: t`Playlists`,
++    history: t`History`,
++  };
++  const search = (text: string) => {
++    const wanted = text.trim();
++    if (wanted) navigate(to.youTube(undefined, { search: wanted }));
++  };
++  const wanted: TubeList = term
++    ? { search: term }
++    : list
++      ? { id: list }
++      : viewList(current);
++  const inside = !!term || !!list;
++  return (
++    <PageBody>
++      <PageHeader
++        // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
++        title={list ? (name ?? 'YouTube') : 'YouTube'}
++        bar={
++          <>
++            {inside && (
++              <BarButton
++                icon={<BiArrowBack className="rtl:-scale-x-100" />}
++                onClick={() => goBackInApp(to.youTube())}
++              >
++                <Trans>Back</Trans>
++              </BarButton>
++            )}
++            {account.data && !inside && (
++              <PillTabs
++                name="tube-view"
++                pick="press"
++                options={TUBE_VIEWS.map((value) => ({
++                  value,
++                  label: labels[value],
++                }))}
++                value={current}
++                onChange={(next) =>
++                  navigate(to.youTube(next), { replace: true })
++                }
++              />
++            )}
++            {!list && (
++              <TextInput
++                type="search"
++                autoComplete="off"
++                enterKeyHint="search"
++                value={typed}
++                onValueChange={setTyped}
++                onKeyDown={(e) => e.key === 'Enter' && search(typed)}
++                placeholder={t`Search YouTube`}
++                leftIcon={<BiSearch className="text-xl" />}
++                data-ui="tube-search"
++                fieldClass="w-64"
++              />
++            )}
++            {account.data && !inside && (
++              <AccountButton name={account.data.name} />
++            )}
++          </>
++        }
++      />
++      {!offered ? (
++        <p className="text-[--muted]">
++          <Trans>YouTube opens in the TV and desktop apps.</Trans>
++        </p>
++      ) : account.isLoading ? (
++        <Skeleton className="h-44 max-w-xl" />
++      ) : account.data || inside ? (
++        <List key={JSON.stringify(wanted)} list={wanted} name={current} />
++      ) : (
++        <SignIn />
++      )}
++    </PageBody>
++  );
++}
+diff --git a/packages/web/src/components/list-end.tsx b/packages/web/src/components/list-end.tsx
+new file mode 100644
+index 000000000..d3386428a
+--- /dev/null
++++ b/packages/web/src/components/list-end.tsx
+@@ -0,0 +1,40 @@
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { Button } from '@aiostreams/ui/button';
++
++/** Asks for the next screen as the end of a list nears. */
++export function ListEnd({ onNear }: { onNear(): void }) {
++  const ref = React.useRef<HTMLDivElement>(null);
++  const near = React.useRef(onNear);
++  near.current = onNear;
++  React.useEffect(() => {
++    const seen = new IntersectionObserver(
++      ([entry]) => entry.isIntersecting && near.current(),
++      { rootMargin: '800px' }
++    );
++    seen.observe(ref.current!);
++    return () => seen.disconnect();
++  }, []);
++  return <div ref={ref} className="h-px" />;
++}
++
++/** In place of a list with nothing to show, and why where that is known. */
++export function NothingHere({
++  text,
++  reason,
++  onRetry,
++}: {
++  text: React.ReactNode;
++  reason?: string;
++  onRetry(): void;
++}) {
++  return (
++    <div className="space-y-4">
++      <p className="text-[--muted]">{text}</p>
++      {reason && <p className="text-sm text-[--muted]">{reason}</p>}
++      <Button intent="gray-outline" className="rounded-full" onClick={onRetry}>
++        <Trans>Try again</Trans>
++      </Button>
++    </div>
++  );
++}
+diff --git a/packages/web/src/features/music/lists.ts b/packages/web/src/features/music/lists.ts
+new file mode 100644
+index 000000000..978a6fe3c
+--- /dev/null
++++ b/packages/web/src/features/music/lists.ts
+@@ -0,0 +1,101 @@
++import { useInfiniteQuery } from '@tanstack/react-query';
++import { useSession } from '@/lib/jellyfin/session';
++import { askMusic, SignedOutError } from '@/features/youtube/account';
++import { useAskTube } from '@/features/youtube/lists';
++import { musicFrom, parseMusic, type MusicItem, type MusicList } from './parse';
++
++export const MUSIC_VIEWS = [
++  'home',
++  'explore',
++  'liked',
++  'playlists',
++  'albums',
++  'recent',
++] as const;
++export type MusicView = (typeof MUSIC_VIEWS)[number];
++/** Those only an account has. */
++export const OWN_VIEWS: MusicView[] = [
++  'liked',
++  'playlists',
++  'albums',
++  'recent',
++];
++
++export type Wanted =
++  { search: string } | { id: string; params?: string; own?: boolean };
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube's names for them */
++export const FOR_YOU: Wanted = { id: 'FEtopics_music', own: true };
++export const RECENT = 'FEmusic_last_played';
++const VIEW_LISTS: Record<MusicView, Wanted> = {
++  home: { id: 'FEmusic_home' },
++  explore: { id: 'FEmusic_explore' },
++  liked: { id: 'VLLM', own: true },
++  playlists: { id: 'FEmusic_liked_playlists', own: true },
++  albums: { id: 'FEmusic_liked_albums', own: true },
++  recent: { id: RECENT, own: true },
++};
++/* eslint-enable lingui/no-unlocalized-strings */
++
++export const viewWanted = (view: MusicView) => VIEW_LISTS[view];
++
++/**
++ * A list a screen at a time: the account's own as the TV app gets them, and
++ * the rest from the catalogue, which knows nobody.
++ */
++export function useMusicList(wanted: Wanted, signedIn: boolean) {
++  const userId = useSession().user.Id!;
++  const askTube = useAskTube();
++  const own = 'id' in wanted && !!wanted.own;
++  return useInfiniteQuery({
++    queryKey: ['youtube', userId, 'list', 'music', wanted, signedIn],
++    enabled: !own || signedIn,
++    initialPageParam: undefined as { token: string; own: boolean } | undefined,
++    queryFn: async ({ pageParam }): Promise<MusicList & { own: boolean }> => {
++      const ours = async (body: object) => ({
++        ...musicFrom(await askTube('browse', body)),
++        own: true,
++      });
++      const catalogue = async (name: string, body: object) => ({
++        ...parseMusic(await askMusic(name, body)),
++        own: false,
++      });
++      if (pageParam) {
++        const body = { continuation: pageParam.token };
++        if (pageParam.own) return ours(body);
++        return catalogue('search' in wanted ? 'search' : 'browse', body);
++      }
++      if ('search' in wanted)
++        return catalogue('search', { query: wanted.search });
++      const body = { browseId: wanted.id, params: wanted.params };
++      if (own) return ours(body);
++      const found = await catalogue('browse', body).catch((error) => {
++        if (signedIn && wanted.id.startsWith('VL')) return undefined;
++        throw error;
++      });
++      // A playlist of the user's own that nobody else may see.
++      if (signedIn && wanted.id.startsWith('VL') && !found?.rows.length)
++        return ours(body);
++      return found!;
++    },
++    getNextPageParam: (last) =>
++      last.more ? { token: last.more, own: last.own } : undefined,
++    staleTime: 5 * 60_000,
++    retry: (count, error) => count < 1 && !(error instanceof SignedOutError),
++  });
++}
++
++/** Songs that go with one, as YouTube Music's radio lines up. */
++export async function radioOf(song: MusicItem): Promise<MusicItem[]> {
++  const list = parseMusic(
++    await askMusic('next', {
++      videoId: song.id,
++      playlistId: `RDAMVM${song.id}`,
++      enablePersistentPlaylistPanel: true,
++      isAudioOnly: true,
++      // eslint-disable-next-line lingui/no-unlocalized-strings -- YouTube's API
++      tunerSettingValue: 'AUTOMIX_SETTING_NORMAL',
++    })
++  );
++  return list.rows.flatMap((row) => row.items);
++}
+diff --git a/packages/web/src/features/music/parse.test.ts b/packages/web/src/features/music/parse.test.ts
+new file mode 100644
+index 000000000..92d7246c8
+--- /dev/null
++++ b/packages/web/src/features/music/parse.test.ts
+@@ -0,0 +1,195 @@
++import { expect, it } from 'vitest';
++import { parsePage } from '../youtube/parse';
++import { musicFrom, parseMusic } from './parse';
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube Music's answers */
++const text = (...parts: string[]) => ({
++  runs: parts.map((t) => ({ text: t })),
++});
++const art = (url: string) => ({
++  musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url, width: 544 }] } },
++});
++const card = (title: string, subtitle: string[], endpoint: object) => ({
++  musicTwoRowItemRenderer: {
++    title: text(title),
++    subtitle: text(...subtitle),
++    thumbnailRenderer: art('https://lh3/a'),
++    navigationEndpoint: endpoint,
++  },
++});
++const song = (id: string, columns: object[], extra: object = {}) => ({
++  musicResponsiveListItemRenderer: {
++    playlistItemData: { videoId: id },
++    flexColumns: columns.map((c) => ({
++      musicResponsiveListItemFlexColumnRenderer: { text: c },
++    })),
++    ...extra,
++  },
++});
++
++it('reads the home page: albums, playlists, artists and songs', () => {
++  const page = parseMusic({
++    contents: {
++      sectionListRenderer: {
++        contents: [
++          {
++            musicCarouselShelfRenderer: {
++              header: {
++                musicCarouselShelfBasicHeaderRenderer: { title: text('New') },
++              },
++              contents: [
++                card('Album', ['Album', ' • ', 'Band'], {
++                  browseEndpoint: { browseId: 'MPREb_1' },
++                }),
++                card('Mix', ['Playlist'], {
++                  browseEndpoint: { browseId: 'VLPL1' },
++                }),
++                card('Band', ['1M subscribers'], {
++                  browseEndpoint: { browseId: 'UC1' },
++                }),
++                card('Podcast', [], {
++                  browseEndpoint: { browseId: 'MPSPPL1' },
++                }),
++              ],
++            },
++          },
++        ],
++        continuations: [{ nextContinuationData: { continuation: 'more' } }],
++      },
++    },
++  });
++  expect(page.more).toBe('more');
++  expect(page.rows[0].title).toBe('New');
++  expect(page.rows[0].items.map((i) => [i.kind, i.id])).toEqual([
++    ['album', 'MPREb_1'],
++    ['playlist', 'VLPL1'],
++    ['artist', 'UC1'],
++  ]);
++});
++
++it("gives an album's songs its cover", () => {
++  const page = parseMusic({
++    contents: {
++      twoColumnBrowseResultsRenderer: {
++        secondaryContents: {
++          musicShelfRenderer: {
++            contents: [
++              song('aaaaaaaaaaa', [text('One'), text('Band')], {
++                fixedColumns: [
++                  {
++                    musicResponsiveListItemFixedColumnRenderer: {
++                      text: text('3:45'),
++                    },
++                  },
++                ],
++              }),
++            ],
++          },
++        },
++        tabs: [
++          {
++            musicResponsiveHeaderRenderer: {
++              title: text('The Album'),
++              straplineTextOne: text('Band'),
++              subtitle: text('Album', ' • ', '2020'),
++              thumbnail: art('https://lh3/cover'),
++            },
++          },
++        ],
++      },
++    },
++  });
++  expect(page.title).toBe('The Album');
++  expect(page.about).toBe('Band · Album • 2020');
++  expect(page.rows[0].items[0]).toEqual({
++    kind: 'song',
++    id: 'aaaaaaaaaaa',
++    title: 'One',
++    lines: ['Band'],
++    picture: 'https://lh3/cover',
++    length: '3:45',
++  });
++});
++
++it('puts the artist first in a search, not what it found', () => {
++  const page = parseMusic({
++    musicShelfRenderer: {
++      title: text('Songs'),
++      contents: [
++        song('bbbbbbbbbbb', [
++          text('Two'),
++          text('Song', ' • ', 'Band', ' • ', 'Album', ' • ', '4:05'),
++        ]),
++      ],
++    },
++  });
++  expect(page.rows[0].title).toBe('Songs');
++  expect(page.rows[0].items[0]).toMatchObject({
++    lines: ['Band', 'Album'],
++    length: '4:05',
++  });
++});
++
++it("reads what a radio lines up, without each song's video", () => {
++  const panel = (id: string) => ({
++    playlistPanelVideoRenderer: {
++      videoId: id,
++      title: text(`Song ${id}`),
++      longBylineText: text('Band', ' • ', 'Album'),
++      lengthText: text('3:00'),
++    },
++  });
++  const { rows } = parseMusic({
++    playlistPanelRenderer: {
++      contents: [
++        panel('ccccccccccc'),
++        {
++          playlistPanelVideoWrapperRenderer: {
++            primaryRenderer: panel('ddddddddddd'),
++            counterpart: [{ counterpartRenderer: panel('videovideov') }],
++          },
++        },
++      ],
++    },
++  });
++  expect(rows[0].items.map((i) => [i.id, i.lines[0]])).toEqual([
++    ['ccccccccccc', 'Band'],
++    ['ddddddddddd', 'Band'],
++  ]);
++});
++
++it("takes the library from the TV app's lists", () => {
++  const page = musicFrom(
++    parsePage({
++      gridRenderer: {
++        items: [
++          {
++            tileRenderer: {
++              header: {
++                trackTileHeaderRenderer: {
++                  title: text('Liked one'),
++                  duration: text('2:10'),
++                },
++              },
++              onSelectCommand: { watchEndpoint: { videoId: 'eeeeeeeeeee' } },
++            },
++          },
++          {
++            tileRenderer: {
++              metadata: {
++                tileMetadataRenderer: { title: text('Liked album') },
++              },
++              onSelectCommand: { browseEndpoint: { browseId: 'MPREb_2' } },
++            },
++          },
++        ],
++        continuations: [{ nextContinuationData: { continuation: 'grid' } }],
++      },
++    })
++  );
++  expect(page.more).toBe('grid');
++  expect(page.rows[0].items.map((i) => [i.kind, i.title, i.length])).toEqual([
++    ['song', 'Liked one', '2:10'],
++    ['album', 'Liked album', undefined],
++  ]);
++});
+diff --git a/packages/web/src/features/music/parse.ts b/packages/web/src/features/music/parse.ts
+new file mode 100644
+index 000000000..7a02b290b
+--- /dev/null
++++ b/packages/web/src/features/music/parse.ts
+@@ -0,0 +1,289 @@
++import {
++  at,
++  isObject,
++  list,
++  moreOf,
++  namesIn,
++  pictureOf,
++  string,
++  textOf,
++  type Json,
++  type TubePage,
++} from '../youtube/parse';
++
++/* YouTube Music's catalogue, read by the names of what it draws, as YouTube's is. */
++
++export interface MusicItem {
++  kind: 'song' | 'album' | 'playlist' | 'artist' | 'mood';
++  id: string;
++  title: string;
++  /** The artist first, for a song. */
++  lines: string[];
++  picture?: string;
++  length?: string;
++  params?: string;
++}
++
++export interface MusicRow {
++  title?: string;
++  items: MusicItem[];
++}
++
++export interface MusicList {
++  /** An album's, playlist's or artist's own. */
++  title?: string;
++  about?: string;
++  picture?: string;
++  rows: MusicRow[];
++  more?: string;
++  /** What the answer was made of, where nothing in it could be read. */
++  unread?: string;
++}
++
++const DOT = /^\s*[•·]\s*$/;
++const LENGTH = /^\d+(:\d\d)+$/;
++
++const runsOf = (value: unknown) =>
++  list(at(value, 'runs'))
++    .map((run) => string(at(run, 'text')) ?? '')
++    .filter((text) => text && !DOT.test(text));
++
++/** `Song • Artist & Artist • 3:45`, in its parts. */
++const partsOf = (value: unknown) =>
++  textOf(value)
++    .split(/\s+[•·]\s+/)
++    .map((part) => part.trim())
++    .filter(Boolean);
++
++function opens(
++  endpoint: unknown
++): Pick<MusicItem, 'kind' | 'id' | 'params'> | undefined {
++  const video = string(at(endpoint, 'watchEndpoint', 'videoId'));
++  if (video) return { kind: 'song', id: video };
++  const mix = string(at(endpoint, 'watchPlaylistEndpoint', 'playlistId'));
++  if (mix) return { kind: 'playlist', id: `VL${mix}` };
++  const browse = at(endpoint, 'browseEndpoint');
++  const id = string(at(browse, 'browseId'));
++  if (!id) return undefined;
++  if (id.startsWith('MPREb')) return { kind: 'album', id };
++  if (id.startsWith('VL')) return { kind: 'playlist', id };
++  if (id.startsWith('UC')) return { kind: 'artist', id };
++  if (id.startsWith('FEmusic_moods_and_genres_category'))
++    return { kind: 'mood', id, params: string(at(browse, 'params')) };
++  return undefined;
++}
++
++const picture = (value: unknown) => {
++  const drawn =
++    at(value, 'musicThumbnailRenderer') ??
++    at(value, 'croppedSquareThumbnailRenderer');
++  return pictureOf(at(drawn, 'thumbnail'));
++};
++
++function cardOf(node: Json): MusicItem | undefined {
++  const title = textOf(node.title);
++  const opened = opens(node.navigationEndpoint);
++  if (!opened || !title) return undefined;
++  return {
++    ...opened,
++    title,
++    lines: [textOf(node.subtitle)].filter(Boolean),
++    picture: picture(node.thumbnailRenderer),
++  };
++}
++
++function rowOf(node: Json): MusicItem | undefined {
++  const columns = list(node.flexColumns).map((column) =>
++    at(column, 'musicResponsiveListItemFlexColumnRenderer', 'text')
++  );
++  const title = textOf(columns[0]);
++  const video =
++    string(at(node, 'playlistItemData', 'videoId')) ??
++    string(
++      at(
++        node,
++        'overlay',
++        'musicItemThumbnailOverlayRenderer',
++        'content',
++        'musicPlayButtonRenderer',
++        'playNavigationEndpoint',
++        'watchEndpoint',
++        'videoId'
++      )
++    );
++  const opened =
++    opens(node.navigationEndpoint) ??
++    (video ? { kind: 'song' as const, id: video } : undefined);
++  if (!opened || !title) return undefined;
++  const parts = columns.slice(1).flatMap(partsOf);
++  const fixed = textOf(
++    at(
++      node,
++      'fixedColumns',
++      0,
++      'musicResponsiveListItemFixedColumnRenderer',
++      'text'
++    )
++  );
++  const length = [fixed, ...parts].find((part) => LENGTH.test(part));
++  // Search names what each is, before whom it is by.
++  const kinds = runsOf(columns[1]);
++  const named = kinds.length > 1 && /^(song|video)$/i.test(kinds[0]);
++  const lines = parts.filter(
++    (part, i) => !LENGTH.test(part) && !(named && i === 0)
++  );
++  return {
++    ...opened,
++    title,
++    lines,
++    picture: picture(node.thumbnail),
++    length,
++  };
++}
++
++function panelOf(node: Json): MusicItem | undefined {
++  const id = string(node.videoId);
++  const title = textOf(node.title);
++  if (!id || !title) return undefined;
++  return {
++    kind: 'song',
++    id,
++    title,
++    lines: partsOf(node.longBylineText).slice(0, 1),
++    picture: pictureOf(node.thumbnail),
++    length: textOf(node.lengthText) || undefined,
++  };
++}
++
++const HEADERS = [
++  'musicResponsiveHeaderRenderer',
++  'musicDetailHeaderRenderer',
++  'musicImmersiveHeaderRenderer',
++  'musicVisualHeaderRenderer',
++  'musicHeaderRenderer',
++];
++const SHELVES = [
++  'musicCarouselShelfRenderer',
++  'musicShelfRenderer',
++  'musicPlaylistShelfRenderer',
++  'gridRenderer',
++  'musicCardShelfRenderer',
++];
++/** Menus and buttons repeat what they belong to; a counterpart is its video. */
++const SKIPPED = new Set([
++  'menu',
++  'overlay',
++  'thumbnailOverlay',
++  'counterpart',
++  'buttons',
++  'navigationEndpoint',
++  'moreContentButton',
++]);
++
++function shelfTitle(node: Json): string | undefined {
++  const header = at(node, 'header');
++  return (
++    textOf(at(header, 'musicCarouselShelfBasicHeaderRenderer', 'title')) ||
++    textOf(at(header, 'gridHeaderRenderer', 'title')) ||
++    textOf(at(header, 'musicCardShelfHeaderBasicRenderer', 'title')) ||
++    // A card's own title is what it opens.
++    ('contents' in node && !node.onTap ? textOf(node.title) : '') ||
++    undefined
++  );
++}
++
++export function parseMusic(answer: unknown): MusicList {
++  const page: MusicList = { rows: [] };
++  const add = (row: MusicRow, item: MusicItem | undefined) => {
++    if (!item || row.items.some((i) => i.id === item.id)) return;
++    if (!row.items.length) page.rows.push(row);
++    row.items.push(item);
++  };
++  const header = (node: Json) => {
++    if (page.title) return;
++    page.title = textOf(node.title) || undefined;
++    page.about =
++      [textOf(node.straplineTextOne), textOf(node.subtitle)]
++        .filter(Boolean)
++        .join(' · ') || undefined;
++    page.picture = picture(node.thumbnail);
++  };
++  const walk = (value: unknown, row: MusicRow): void => {
++    if (Array.isArray(value)) {
++      for (const each of value) walk(each, row);
++      return;
++    }
++    if (!isObject(value)) return;
++    for (const [key, node] of Object.entries(value)) {
++      if (SKIPPED.has(key) || !node || typeof node !== 'object') continue;
++      if (!isObject(node)) walk(node, row);
++      else if (HEADERS.includes(key)) header(node);
++      else if (key === 'musicTwoRowItemRenderer') add(row, cardOf(node));
++      else if (key === 'musicResponsiveListItemRenderer') add(row, rowOf(node));
++      else if (key === 'playlistPanelVideoRenderer') add(row, panelOf(node));
++      else if (key === 'musicNavigationButtonRenderer') {
++        const opened = opens(node.clickCommand);
++        const title = textOf(node.buttonText);
++        if (opened && title) add(row, { ...opened, title, lines: [] });
++      } else if (SHELVES.includes(key)) {
++        const shelf: MusicRow = { title: shelfTitle(node), items: [] };
++        if (key === 'musicCardShelfRenderer') {
++          const opened =
++            opens(node.onTap) ??
++            opens(at(node, 'title', 'runs', 0, 'navigationEndpoint'));
++          if (opened)
++            add(shelf, {
++              ...opened,
++              title: textOf(node.title),
++              lines: partsOf(node.subtitle).slice(1, 2),
++              picture: picture(node.thumbnail),
++            });
++        }
++        walk(node, shelf);
++        // An album or playlist carries on in its shelf.
++        page.more ??= moreOf(node);
++      } else if (key === 'continuationItemRenderer')
++        page.more ??= string(
++          at(node, 'continuationEndpoint', 'continuationCommand', 'token')
++        );
++      else {
++        walk(node, row);
++        if (/^(sectionList|music\w*Shelf|playlistPanel)/.test(key))
++          page.more ??= moreOf(node);
++      }
++    }
++  };
++  walk(answer, { items: [] });
++  // An album's songs leave its cover and artist to its header.
++  if (page.picture)
++    for (const item of page.rows.flatMap((row) => row.items))
++      if (item.kind === 'song') item.picture ??= page.picture;
++  if (!page.rows.length) page.unread = namesIn(answer);
++  return page;
++}
++
++/** The library, which comes as YouTube's lists for TVs do. */
++export function musicFrom(page: TubePage): MusicList {
++  return {
++    rows: page.rows.map((row) => ({
++      title: row.title,
++      items: row.items.map(({ kind, id, title, lines, picture, length }) => ({
++        kind:
++          kind === 'video'
++            ? 'song'
++            : kind === 'channel'
++              ? 'artist'
++              : id.startsWith('MPREb')
++                ? 'album'
++                : 'playlist',
++        id,
++        title,
++        lines,
++        picture,
++        length,
++      })),
++    })),
++    more: page.more ?? page.rows.findLast((row) => row.more)?.more,
++    unread: page.unread,
++  };
++}
+diff --git a/packages/web/src/features/music/queue.ts b/packages/web/src/features/music/queue.ts
+new file mode 100644
+index 000000000..db5ce5a81
+--- /dev/null
++++ b/packages/web/src/features/music/queue.ts
+@@ -0,0 +1,95 @@
++import React from 'react';
++import { closePlayback, playSong } from '@/lib/playback/session';
++import { createLive, useLive } from '@/lib/live-value';
++import type { MusicItem } from './parse';
++
++/** The songs lined up, and which of them plays. */
++export interface Queue {
++  songs: MusicItem[];
++  at: number;
++}
++
++const queue = createLive<Queue | null>(null);
++/** Songs in a row that didn't start; past this it is the connection, not the songs. */
++const MOST_FAILED = 4;
++let failed = 0;
++
++export const useQueue = () => useLive(queue);
++
++const nameOf = ({ title, lines }: MusicItem) =>
++  lines[0] ? `${title} – ${lines[0]}` : title;
++
++function play(next: Queue, open = false) {
++  queue.set(next);
++  const song = next.songs[next.at];
++  playSong(`https://www.youtube.com/watch?v=${song.id}`, nameOf(song), open);
++}
++
++/** Plays `songs` from one of them on, in the player's page. */
++export function playSongs(songs: MusicItem[], at = 0): Queue | undefined {
++  const picked = songs[at];
++  const only = songs.filter((song) => song.kind === 'song');
++  const from = only.indexOf(picked);
++  if (from < 0) return undefined;
++  failed = 0;
++  const started = { songs: only, at: from };
++  play(started, true);
++  return started;
++}
++
++export function shuffled(songs: MusicItem[]): MusicItem[] {
++  const all = songs.filter((song) => song.kind === 'song');
++  for (let i = all.length - 1; i > 0; i--) {
++    const j = Math.floor(Math.random() * (i + 1));
++    [all[i], all[j]] = [all[j], all[i]];
++  }
++  return all;
++}
++
++/** Lines more up behind what `started` lined up, unless something else took over. */
++export function addSongs(started: Queue, more: MusicItem[]): boolean {
++  const now = queue.get();
++  if (!now || now.songs[0] !== started.songs[0]) return false;
++  const known = new Set(now.songs.map((song) => song.id));
++  const fresh = more.filter(
++    (song) => song.kind === 'song' && !known.has(song.id) && known.add(song.id)
++  );
++  if (fresh.length) queue.set({ ...now, songs: [...now.songs, ...fresh] });
++  return true;
++}
++
++export function moveTo(at: number): void {
++  const now = queue.get();
++  if (now?.songs[at]) play({ ...now, at });
++}
++
++export const clearQueue = () => queue.set(null);
++
++export function stopMusic(): void {
++  clearQueue();
++  closePlayback();
++}
++
++/** What a song that ended, or never started, does. Whether another took over. */
++function over(didFail: boolean): boolean {
++  const now = queue.get();
++  failed = didFail ? failed + 1 : 0;
++  if (!now || now.at + 1 >= now.songs.length || failed >= MOST_FAILED)
++    return false;
++  moveTo(now.at + 1);
++  return true;
++}
++
++export function useMusicSteps() {
++  const now = useQueue();
++  const at = now?.at ?? 0;
++  const count = now?.songs.length ?? 0;
++  return React.useMemo(
++    () => ({
++      previous: at > 0 ? () => moveTo(at - 1) : undefined,
++      next: at + 1 < count ? () => moveTo(at + 1) : undefined,
++      over,
++    }),
++    [at, count]
++  );
++}
+diff --git a/packages/web/src/features/youtube/account.ts b/packages/web/src/features/youtube/account.ts
+new file mode 100644
+index 000000000..289676383
+--- /dev/null
++++ b/packages/web/src/features/youtube/account.ts
+@@ -0,0 +1,405 @@
++import React from 'react';
++import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
++import { currentHost } from '@/lib/hosts';
++import type { JellyfinClient } from '@/lib/jellyfin/client';
++import { useFeature } from '@/lib/jellyfin/server-info';
++import { useSession } from '@/lib/jellyfin/session';
++import { settings, useSetting } from '@/lib/settings';
++import { viewerRegion } from '@/features/sports/region';
++import { parseAccount } from './parse';
++
++/*
++ * Each profile's own YouTube account. The server keeps it for the profile, so
++ * signing in once does for every device; the app asks YouTube itself.
++ */
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube's API */
++const DEVICE_GRANT = 'http://oauth.net/grant_type/device/1.0';
++const SCOPE =
++  'http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content';
++const ACCOUNT_PATH = '/AIOStreams/YouTube/Account';
++const CLIENT_VERSION = '7.20260901.15.00';
++/** Renewed this long before it runs out. */
++const SPARE_MS = 5 * 60_000;
++
++interface Account {
++  refreshToken: string;
++  clientId: string;
++  clientSecret: string;
++  name?: string;
++  picture?: string;
++}
++
++/** What the page shows of it. The rest stays out of the query cache, which is saved. */
++type TubeAccount = Pick<Account, 'name' | 'picture'>;
++
++interface Held {
++  account: Account;
++  access?: { token: string; until: number };
++  renewing?: Promise<string>;
++}
++
++/** By user id, for as long as the app is open. */
++const held = new Map<string, Held>();
++
++export class SignedOutError extends Error {}
++
++export function useYouTubeOffered(): boolean {
++  return useFeature('youtube') && !!currentHost().askYouTube;
++}
++
++export function useMusicShown(): boolean {
++  const [on] = useSetting(settings.interface.music);
++  return useYouTubeOffered() && on;
++}
++
++export function useYouTubeShown(): boolean {
++  const [on] = useSetting(settings.interface.youTube);
++  return useYouTubeOffered() && on;
++}
++
++function app() {
++  const { askYouTube } = currentHost();
++  if (!askYouTube) throw new Error('Only the apps can ask YouTube');
++  return askYouTube;
++}
++
++async function postJson(
++  path: string,
++  body: object,
++  token?: string,
++  music?: boolean
++): Promise<{ status: number; json: Record<string, unknown> }> {
++  const answer = await app()({
++    path,
++    body: JSON.stringify(body),
++    token,
++    music,
++  });
++  if (!answer.status) throw new Error('YouTube could not be reached');
++  try {
++    return { status: answer.status, json: JSON.parse(answer.body) };
++  } catch {
++    return { status: answer.status, json: {} };
++  }
++}
++
++/** What YouTube's own TV page signs in as, which changes now and then. */
++async function tvClient(): Promise<{ id: string; secret: string }> {
++  const page = await app()({ path: '/tv', find: 'id="base-js"' });
++  const src = /src="([^"]+)"/.exec(page.body)?.[1];
++  if (!src) throw new Error(`YouTube's TV page has changed (${page.status})`);
++  const script = await app()({
++    path: src.replace(/^(https?:)?\/\/www\.youtube\.com/, ''),
++    find: 'clientId:"',
++  });
++  const found =
++    /clientId:"([-\w]+\.apps\.googleusercontent\.com)",\s*[$\w]+:"([-\w]+)"/.exec(
++      script.body
++    );
++  if (!found) throw new Error(`YouTube's sign-in has changed`);
++  return { id: found[1], secret: found[2] };
++}
++
++async function load(
++  client: JellyfinClient,
++  userId: string
++): Promise<Held | undefined> {
++  const known = held.get(userId);
++  if (known) return known;
++  const { account } = await client.get<{ account: Account | null }>(
++    ACCOUNT_PATH
++  );
++  if (!account) return undefined;
++  const fresh: Held = { account };
++  held.set(userId, fresh);
++  return fresh;
++}
++
++async function forget(client: JellyfinClient, userId: string) {
++  held.delete(userId);
++  await client.delete(ACCOUNT_PATH);
++}
++
++async function renew(
++  client: JellyfinClient,
++  userId: string,
++  mine: Held
++): Promise<string> {
++  const { refreshToken, clientId, clientSecret } = mine.account;
++  const { json } = await postJson('/o/oauth2/token', {
++    client_id: clientId,
++    client_secret: clientSecret,
++    refresh_token: refreshToken,
++    grant_type: 'refresh_token',
++  });
++  if (json.error === 'invalid_grant') {
++    // Signed out at Google, or by a changed password.
++    await forget(client, userId);
++    throw new SignedOutError('Signed out of YouTube');
++  }
++  if (typeof json.access_token !== 'string')
++    throw new Error('YouTube did not renew the sign-in');
++  mine.access = {
++    token: json.access_token,
++    until: Date.now() + Number(json.expires_in ?? 3600) * 1000 - SPARE_MS,
++  };
++  return mine.access.token;
++}
++
++function accessOf(
++  client: JellyfinClient,
++  userId: string,
++  mine: Held
++): Promise<string> | string {
++  if (mine.access && mine.access.until > Date.now()) return mine.access.token;
++  mine.renewing ??= renew(client, userId, mine).finally(
++    () => (mine.renewing = undefined)
++  );
++  return mine.renewing;
++}
++
++const REGIONS: Record<string, string> = { UK: 'GB' };
++
++function context() {
++  const region = viewerRegion();
++  const gl = region === 'OTHER' ? undefined : (REGIONS[region] ?? region);
++  const hl = navigator.language || 'en';
++  return {
++    client: {
++      clientName: 'TVHTML5',
++      clientVersion: CLIENT_VERSION,
++      clientScreen: 'WATCH',
++      hl,
++      ...(gl && { gl }),
++      utcOffsetMinutes: -new Date().getTimezoneOffset(),
++      tvAppInfo: {
++        appQuality: 'TV_APP_QUALITY_FULL_ANIMATION',
++        zylonLeftNav: true,
++      },
++      webpSupport: false,
++      animatedWebpSupport: true,
++    },
++    user: { enableSafetyMode: false, lockedSafetyMode: false },
++  };
++}
++
++const inner = (name: string, body: object, token?: string) =>
++  postJson(
++    `/youtubei/v1/${name}?prettyPrint=false`,
++    { context: context(), racyCheckOk: true, contentCheckOk: true, ...body },
++    token
++  );
++
++/** Whom YouTube Music takes this for, so what it offers stays steady. */
++let visitor: string | undefined;
++
++/**
++ * Asks YouTube Music's catalogue, as nobody: it turns down the sign-in with a
++ * code, whose own library comes from the TV app's lists instead.
++ */
++export async function askMusic(name: string, body: object): Promise<unknown> {
++  const { gl, hl } = context().client;
++  const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
++  const { status, json } = await postJson(
++    `/youtubei/v1/${name}?prettyPrint=false`,
++    {
++      context: {
++        client: {
++          clientName: 'WEB_REMIX',
++          clientVersion: `1.${day}.01.00`,
++          hl,
++          ...(gl && { gl }),
++          ...(visitor && { visitorData: visitor }),
++        },
++        user: {},
++      },
++      ...body,
++    },
++    undefined,
++    true
++  );
++  if (status !== 200) throw new Error(`YouTube Music answered ${status}`);
++  const about = json.responseContext as { visitorData?: string } | undefined;
++  visitor ??= about?.visitorData;
++  return json;
++}
++
++/** Asks as the profile's account, or as nobody where it has none. */
++export async function askTube(
++  client: JellyfinClient,
++  userId: string,
++  name: string,
++  body: object
++): Promise<unknown> {
++  const mine = await load(client, userId);
++  const token = mine && (await accessOf(client, userId, mine));
++  let answer = await inner(name, body, token);
++  if (answer.status === 401 && mine) {
++    mine.access = undefined;
++    answer = await inner(name, body, await accessOf(client, userId, mine));
++  }
++  if (answer.status !== 200)
++    throw new Error(`YouTube answered ${answer.status}`);
++  return answer.json;
++}
++
++export const accountKey = (userId: string) => ['youtube', userId, 'account'];
++
++export function useTubeAccount() {
++  const { client, user } = useSession();
++  const userId = user.Id!;
++  return useQuery(
++    queryOptions({
++      queryKey: accountKey(userId),
++      queryFn: async (): Promise<TubeAccount | null> => {
++        // Asked again, as another device may have signed in or out.
++        const known = held.get(userId);
++        held.delete(userId);
++        const mine = await load(client, userId);
++        if (mine && known?.account.refreshToken === mine.account.refreshToken)
++          mine.access = known.access;
++        return mine
++          ? { name: mine.account.name, picture: mine.account.picture }
++          : null;
++      },
++      staleTime: 60_000,
++    })
++  );
++}
++
++export function useSignOut() {
++  const { client, user } = useSession();
++  const queries = useQueryClient();
++  return async () => {
++    const token = held.get(user.Id!)?.account.refreshToken;
++    await forget(client, user.Id!);
++    // Best effort: it is gone from here either way.
++    if (token)
++      void postJson('/o/oauth2/revoke', { token }).catch(() => undefined);
++    queries.setQueryData(accountKey(user.Id!), null);
++    queries.removeQueries({ queryKey: ['youtube', user.Id!, 'list'] });
++  };
++}
++
++interface SigningIn {
++  /** What is typed at `address`, once YouTube gives one. */
++  code?: string;
++  address?: string;
++  failed?: 'denied' | 'expired' | 'unreached';
++  /** What went wrong, for a report. */
++  detail?: string;
++  again(): void;
++}
++
++const pause = (ms: number, signal: AbortSignal) =>
++  new Promise<void>((resolve) => {
++    const timer = setTimeout(resolve, ms);
++    signal.addEventListener('abort', () => {
++      clearTimeout(timer);
++      resolve();
++    });
++  });
++
++/** Shows a code to approve on a phone, and waits for it, while `on`. */
++export function useSigningIn(on: boolean): SigningIn {
++  const { client, user } = useSession();
++  const queries = useQueryClient();
++  const userId = user.Id!;
++  const [turn, setTurn] = React.useState(0);
++  const [state, setState] = React.useState<Omit<SigningIn, 'again'>>({});
++  React.useEffect(() => {
++    if (!on) return;
++    const stop = new AbortController();
++    const { signal } = stop;
++    setState({});
++    const run = async () => {
++      const tv = await tvClient();
++      const { status, json: asked } = await postJson('/o/oauth2/device/code', {
++        client_id: tv.id,
++        scope: SCOPE,
++        device_id: crypto.randomUUID?.() ?? String(Math.random()).slice(2),
++        device_model: 'ytlr::',
++      });
++      if (signal.aborted) return;
++      if (typeof asked.user_code !== 'string')
++        throw new Error(
++          `YouTube gave no code (${status} ${String(asked.error ?? '')})`
++        );
++      setState({
++        code: asked.user_code,
++        address: String(
++          asked.verification_url ?? 'https://www.google.com/device'
++        ),
++      });
++      const until = Date.now() + Number(asked.expires_in ?? 1800) * 1000;
++      let wait = Number(asked.interval ?? 5) * 1000;
++      while (!signal.aborted) {
++        await pause(wait, signal);
++        if (signal.aborted) return;
++        if (Date.now() > until) return setState({ failed: 'expired' });
++        // One missed answer is no reason to ask for another code.
++        const answer = await postJson('/o/oauth2/token', {
++          client_id: tv.id,
++          client_secret: tv.secret,
++          code: asked.device_code,
++          grant_type: DEVICE_GRANT,
++        }).catch(() => undefined);
++        if (signal.aborted) return;
++        const json = answer?.json ?? {};
++        if (json.error === 'slow_down') wait += 5000;
++        if (json.error === 'access_denied')
++          return setState({ failed: 'denied' });
++        if (json.error === 'expired_token')
++          return setState({ failed: 'expired' });
++        if (
++          typeof json.refresh_token !== 'string' ||
++          typeof json.access_token !== 'string'
++        )
++          continue;
++        const who = await inner(
++          'account/accounts_list',
++          {
++            accountReadMask: {
++              returnOwner: true,
++              returnBrandAccounts: true,
++              returnPersonaAccounts: false,
++            },
++          },
++          json.access_token
++        ).catch(() => undefined);
++        const account: Account = {
++          refreshToken: json.refresh_token,
++          clientId: tv.id,
++          clientSecret: tv.secret,
++          ...parseAccount(who?.json),
++        };
++        await client.post(ACCOUNT_PATH, account);
++        held.set(userId, {
++          account,
++          access: {
++            token: json.access_token,
++            until:
++              Date.now() + Number(json.expires_in ?? 3600) * 1000 - SPARE_MS,
++          },
++        });
++        queries.removeQueries({ queryKey: ['youtube', userId, 'list'] });
++        queries.setQueryData(accountKey(userId), {
++          name: account.name,
++          picture: account.picture,
++        });
++        return;
++      }
++    };
++    run().catch((error) => {
++      console.warn('youtube sign-in', error);
++      if (!signal.aborted)
++        setState({
++          failed: 'unreached',
++          detail: error instanceof Error ? error.message : String(error),
++        });
++    });
++    return () => stop.abort();
++  }, [on, turn, client, userId, queries]);
++  return { ...state, again: () => setTurn((n) => n + 1) };
++}
+diff --git a/packages/web/src/features/youtube/lists.ts b/packages/web/src/features/youtube/lists.ts
+new file mode 100644
+index 000000000..63268fa6a
+--- /dev/null
++++ b/packages/web/src/features/youtube/lists.ts
+@@ -0,0 +1,96 @@
++import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
++import { useSession } from '@/lib/jellyfin/session';
++import { accountKey, askTube, SignedOutError } from './account';
++import { parsePage, type TubePage } from './parse';
++
++export const TUBE_VIEWS = [
++  'home',
++  'subscriptions',
++  'later',
++  'playlists',
++  'history',
++] as const;
++export type TubeView = (typeof TUBE_VIEWS)[number];
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube's names for them */
++const VIEW_IDS: Record<TubeView, string> = {
++  home: 'default',
++  subscriptions: 'FEsubscriptions',
++  later: 'VLWL',
++  playlists: 'FEplaylist_aggregation',
++  history: 'FEhistory',
++};
++/* eslint-enable lingui/no-unlocalized-strings */
++
++export type TubeList =
++  | { search: string }
++  /** A channel, playlist or one of YouTube's own lists. */
++  | { id: string; params?: string };
++
++export const viewList = (view: TubeView): TubeList => ({ id: VIEW_IDS[view] });
++
++/** Asks YouTube, and shows the sign-in again once it has signed the profile out. */
++export function useAskTube() {
++  const { client, user } = useSession();
++  const queries = useQueryClient();
++  const userId = user.Id!;
++  return async (name: string, body: object) => {
++    try {
++      return parsePage(await askTube(client, userId, name, body));
++    } catch (error) {
++      if (error instanceof SignedOutError)
++        queries.setQueryData(accountKey(userId), null);
++      throw error;
++    }
++  };
++}
++
++/** A list a screen at a time. `undefined` asks for nothing. */
++export function useTubeList(list: TubeList | undefined) {
++  const userId = useSession().user.Id!;
++  const askTubePage = useAskTube();
++  return useInfiniteQuery({
++    queryKey: ['youtube', userId, 'list', list],
++    enabled: !!list,
++    initialPageParam: undefined as string | undefined,
++    queryFn: async ({ pageParam }): Promise<TubePage> => {
++      const ask = (body: object) =>
++        askTubePage('search' in list! ? 'search' : 'browse', body);
++      if (pageParam) return ask({ continuation: pageParam });
++      if ('search' in list!) return ask({ query: list.search });
++      const page = await ask({ browseId: list!.id, params: list!.params });
++      // Some lists only name the ones within them, the first of which is all of it.
++      const [first] = page.tabs;
++      if (page.rows.length || !first) return page;
++      return {
++        ...(await ask({ browseId: first.id, params: first.params })),
++        tabs: page.tabs,
++      };
++    },
++    getNextPageParam: (last) => last.more,
++    staleTime: 5 * 60_000,
++    // Asked for again by hand, as a refusal isn't mended by asking at once.
++    retry: (count, error) => count < 1 && !(error instanceof SignedOutError),
++  });
++}
++
++/** What follows a row's first cards, once they are nearly through. */
++export function useRowMore(more: string | undefined, on: boolean) {
++  const userId = useSession().user.Id!;
++  const askTubePage = useAskTube();
++  return useInfiniteQuery({
++    queryKey: ['youtube', userId, 'list', 'row', more],
++    enabled: on && !!more,
++    initialPageParam: more,
++    queryFn: async ({ pageParam }) => {
++      const page = await askTubePage('browse', { continuation: pageParam });
++      return {
++        items: page.rows.flatMap((row) => row.items),
++        more: page.rows.find((row) => row.more)?.more ?? page.more,
++      };
++    },
++    getNextPageParam: (last) => last.more,
++    staleTime: 5 * 60_000,
++    retry: 1,
++  });
++}
+diff --git a/packages/web/src/features/youtube/parse.test.ts b/packages/web/src/features/youtube/parse.test.ts
+new file mode 100644
+index 000000000..118048e2b
+--- /dev/null
++++ b/packages/web/src/features/youtube/parse.test.ts
+@@ -0,0 +1,192 @@
++import { expect, it } from 'vitest';
++import { parseAccount, parsePage } from './parse';
++
++/* eslint-disable lingui/no-unlocalized-strings -- YouTube's answers */
++const text = (t: string) => ({ runs: [{ text: t }] });
++const tile = (id: string, extra: object = {}) => ({
++  tileRenderer: {
++    contentType: 'TILE_CONTENT_TYPE_VIDEO',
++    header: {
++      tileHeaderRenderer: {
++        thumbnail: {
++          thumbnails: [
++            { url: '//i.ytimg.com/s.jpg', width: 168 },
++            { url: '//i.ytimg.com/m.jpg', width: 480 },
++            { url: '//i.ytimg.com/l.jpg', width: 1280 },
++          ],
++        },
++        thumbnailOverlays: [
++          {
++            thumbnailOverlayTimeStatusRenderer: {
++              style: 'DEFAULT',
++              text: { simpleText: '12:34' },
++            },
++          },
++          {
++            thumbnailOverlayResumePlaybackRenderer: {
++              percentDurationWatched: 40,
++            },
++          },
++        ],
++      },
++    },
++    metadata: {
++      tileMetadataRenderer: {
++        title: { simpleText: `Video ${id}` },
++        lines: [
++          {
++            lineRenderer: {
++              items: [{ lineItemRenderer: { text: text('A channel') } }],
++            },
++          },
++        ],
++      },
++    },
++    onSelectCommand: { watchEndpoint: { videoId: id } },
++    // Repeats another video, which must not be listed.
++    onLongPressCommand: {
++      showMenuCommand: {
++        menu: { videoRenderer: { videoId: 'x', title: text('Menu') } },
++      },
++    },
++    ...extra,
++  },
++});
++const shelf = (title: string, items: object[], more?: string) => ({
++  shelfRenderer: {
++    headerRenderer: { shelfHeaderRenderer: { title: text(title) } },
++    content: {
++      horizontalListRenderer: {
++        items,
++        ...(more && {
++          continuations: [{ nextContinuationData: { continuation: more } }],
++        }),
++      },
++    },
++  },
++});
++
++it('reads rows of videos and what asks for more of each', () => {
++  const page = parsePage({
++    contents: {
++      tvBrowseRenderer: {
++        content: {
++          tvSurfaceContentRenderer: {
++            content: {
++              sectionListRenderer: {
++                contents: [
++                  shelf('For you', [tile('aaaaaaaaaaa')], 'row-more'),
++                  { adSlotRenderer: { inner: tile('advertadver') } },
++                  shelf('New', [tile('bbbbbbbbbbb'), tile('bbbbbbbbbbb')]),
++                ],
++                continuations: [
++                  { nextContinuationData: { continuation: 'page-more' } },
++                ],
++              },
++            },
++          },
++        },
++      },
++    },
++  });
++  expect(page.more).toBe('page-more');
++  expect(page.rows.map((r) => [r.title, r.items.length, r.more])).toEqual([
++    ['For you', 1, 'row-more'],
++    ['New', 1, undefined],
++  ]);
++  expect(page.rows[0].items[0]).toEqual({
++    kind: 'video',
++    id: 'aaaaaaaaaaa',
++    title: 'Video aaaaaaaaaaa',
++    lines: ['A channel'],
++    picture: 'https://i.ytimg.com/m.jpg',
++    length: '12:34',
++    watched: 40,
++  });
++});
++
++it('reads the subscriptions, with each channel as a list of its own', () => {
++  const tab = (title: string, id: string, content?: object) => ({
++    tabRenderer: {
++      title,
++      endpoint: { browseEndpoint: { browseId: id, params: 'p' } },
++      ...(content && { content }),
++    },
++  });
++  const page = parsePage({
++    contents: {
++      tvBrowseRenderer: {
++        content: {
++          tvSecondaryNavRenderer: {
++            sections: [
++              {
++                tvSecondaryNavSectionRenderer: {
++                  tabs: [
++                    tab('All', 'FEsubscriptions', {
++                      tvSurfaceContentRenderer: {
++                        content: {
++                          gridRenderer: {
++                            items: [tile('ccccccccccc')],
++                            continuations: [
++                              {
++                                nextContinuationData: { continuation: 'grid' },
++                              },
++                            ],
++                          },
++                        },
++                      },
++                    }),
++                    tab('A channel', 'UCabc'),
++                  ],
++                },
++              },
++            ],
++          },
++        },
++      },
++    },
++  });
++  expect(page.tabs.map((t) => t.title)).toEqual(['All', 'A channel']);
++  expect(page.rows).toHaveLength(1);
++  expect(page.rows[0].more).toBe('grid');
++});
++
++it('tells channels, playlists and Shorts apart, and skips the rest', () => {
++  const opened = (command: object, extra: object = {}) =>
++    tile('ignored', { onSelectCommand: command, ...extra });
++  const { rows } = parsePage({
++    items: [
++      opened({ browseEndpoint: { browseId: 'UC1' } }),
++      opened({ watchPlaylistEndpoint: { playlistId: 'PL1' } }),
++      opened(
++        { reelWatchEndpoint: { videoId: 'ddddddddddd' } },
++        { style: 'TILE_STYLE_YTLR_SHORTS' }
++      ),
++      opened({ searchEndpoint: { query: 'cats' } }),
++    ],
++  });
++  expect(rows[0].items.map((i) => [i.kind, i.id, i.short])).toEqual([
++    ['channel', 'UC1', undefined],
++    ['playlist', 'VLPL1', undefined],
++    ['video', 'ddddddddddd', true],
++  ]);
++});
++
++it('takes the account in use', () => {
++  expect(
++    parseAccount({
++      contents: [
++        { accountItem: { accountName: text('Other'), isSelected: false } },
++        { accountItem: { accountName: text('Mine'), isSelected: true } },
++      ],
++    }).name
++  ).toBe('Mine');
++  expect(parseAccount({}).name).toBeUndefined();
++});
++
++it('gives nothing for an answer it does not know', () => {
++  expect(parsePage({ contents: { brandNew: [1, null, 'x'] } })).toEqual({
++    rows: [],
++    tabs: [],
++  });
++});
+diff --git a/packages/web/src/features/youtube/parse.ts b/packages/web/src/features/youtube/parse.ts
+new file mode 100644
+index 000000000..684d845f8
+--- /dev/null
++++ b/packages/web/src/features/youtube/parse.ts
+@@ -0,0 +1,301 @@
++/*
++ * YouTube's answers to its app for TVs, read by the names of what they draw
++ * rather than where that sits, as the wrapping changes often.
++ */
++
++export type Json = Record<string, unknown>;
++
++export interface TubeItem {
++  kind: 'video' | 'channel' | 'playlist';
++  id: string;
++  title: string;
++  /** Such as the channel, then the views and age. */
++  lines: string[];
++  picture?: string;
++  length?: string;
++  live?: boolean;
++  short?: boolean;
++  /** Percent watched. */
++  watched?: number;
++}
++
++export interface TubeRow {
++  title?: string;
++  items: TubeItem[];
++  /** Asks for more of this row. */
++  more?: string;
++}
++
++/** Another list within this one, such as one channel of the subscriptions. */
++interface TubeTab {
++  title: string;
++  id: string;
++  params?: string;
++}
++
++export interface TubePage {
++  rows: TubeRow[];
++  tabs: TubeTab[];
++  /** Asks for more rows. */
++  more?: string;
++  /** What the answer was made of, where nothing in it could be read. */
++  unread?: string;
++}
++
++export const isObject = (value: unknown): value is Json =>
++  !!value && typeof value === 'object' && !Array.isArray(value);
++
++export function at(value: unknown, ...path: (string | number)[]): unknown {
++  let now = value;
++  for (const key of path) {
++    if (now === null || typeof now !== 'object') return undefined;
++    now = (now as Record<string | number, unknown>)[key];
++  }
++  return now;
++}
++
++export const string = (value: unknown) =>
++  typeof value === 'string' && value ? value : undefined;
++export const list = (value: unknown): unknown[] =>
++  Array.isArray(value) ? value : [];
++
++export function textOf(value: unknown): string {
++  return (
++    string(value) ??
++    string(at(value, 'simpleText')) ??
++    list(at(value, 'runs'))
++      .map((run) => string(at(run, 'text')) ?? '')
++      .join('')
++  );
++}
++
++/** The smallest picture that fills a card on a TV. */
++export function pictureOf(value: unknown): string | undefined {
++  const all = list(at(value, 'thumbnails'));
++  const fits = all.find((t) => Number(at(t, 'width')) >= 400) ?? all.at(-1);
++  const url = string(at(fits, 'url'));
++  return url?.startsWith('//') ? `https:${url}` : url;
++}
++
++function overlaysOf(value: unknown) {
++  const found: Pick<TubeItem, 'length' | 'live' | 'short' | 'watched'> = {};
++  for (const overlay of list(value)) {
++    const status = at(overlay, 'thumbnailOverlayTimeStatusRenderer');
++    if (status) {
++      const style = at(status, 'style');
++      if (style === 'LIVE') found.live = true;
++      else if (style === 'SHORTS') found.short = true;
++      else found.length = textOf(at(status, 'text')) || undefined;
++    }
++    const watched = at(
++      overlay,
++      'thumbnailOverlayResumePlaybackRenderer',
++      'percentDurationWatched'
++    );
++    if (typeof watched === 'number') found.watched = watched;
++  }
++  return found;
++}
++
++/** What pressing it opens. */
++function opens(command: unknown): Pick<TubeItem, 'kind' | 'id'> | undefined {
++  const video =
++    string(at(command, 'watchEndpoint', 'videoId')) ??
++    string(at(command, 'reelWatchEndpoint', 'videoId'));
++  if (video) return { kind: 'video', id: video };
++  const playlist = string(at(command, 'watchPlaylistEndpoint', 'playlistId'));
++  if (playlist) return { kind: 'playlist', id: `VL${playlist}` };
++  const browse = string(at(command, 'browseEndpoint', 'browseId'));
++  if (browse?.startsWith('UC')) return { kind: 'channel', id: browse };
++  // An album, which is a playlist of its songs.
++  if (browse?.startsWith('VL') || browse?.startsWith('MPREb'))
++    return { kind: 'playlist', id: browse };
++  return undefined;
++}
++
++function tileOf(tile: Json): TubeItem | undefined {
++  const opened = opens(tile.onSelectCommand);
++  const meta = at(tile, 'metadata', 'tileMetadataRenderer');
++  const header = at(tile, 'header', 'tileHeaderRenderer');
++  // A song in a list of them.
++  const track = at(tile, 'header', 'trackTileHeaderRenderer');
++  const title = textOf(at(meta, 'title')) || textOf(at(track, 'title'));
++  if (!opened || !title) return undefined;
++  const lines = list(at(meta, 'lines'))
++    .map((line) =>
++      list(at(line, 'lineRenderer', 'items'))
++        .map((item) => textOf(at(item, 'lineItemRenderer', 'text')))
++        .filter(Boolean)
++        .join(' ')
++        .trim()
++    )
++    .filter(Boolean);
++  return {
++    ...opened,
++    title,
++    lines,
++    picture: pictureOf(at(header, 'thumbnail') ?? at(track, 'thumbnail')),
++    length: textOf(at(track, 'duration')) || undefined,
++    ...overlaysOf(at(header, 'thumbnailOverlays')),
++    ...(tile.style === 'TILE_STYLE_YTLR_SHORTS' && { short: true }),
++  };
++}
++
++/** The shapes older lists still come in. */
++function videoOf(video: Json): TubeItem | undefined {
++  const id = string(video.videoId);
++  const title = textOf(video.title) || textOf(video.headline);
++  if (!id || !title) return undefined;
++  const about = [video.shortViewCountText, video.publishedTimeText]
++    .map(textOf)
++    .filter(Boolean)
++    .join(' · ');
++  return {
++    kind: 'video',
++    id,
++    title,
++    lines: [
++      textOf(video.shortBylineText) || textOf(video.longBylineText),
++      about,
++    ].filter(Boolean),
++    picture: pictureOf(video.thumbnail),
++    length: textOf(video.lengthText) || undefined,
++    ...overlaysOf(video.thumbnailOverlays),
++  };
++}
++
++const VIDEOS = [
++  'videoRenderer',
++  'gridVideoRenderer',
++  'compactVideoRenderer',
++  'playlistVideoRenderer',
++  'reelItemRenderer',
++];
++/** Lists that carry on with their own token. */
++const LISTS = [
++  'horizontalListRenderer',
++  'verticalListRenderer',
++  'gridRenderer',
++  'playlistVideoListRenderer',
++  'horizontalListContinuation',
++  'verticalListContinuation',
++  'gridContinuation',
++  'playlistVideoListContinuation',
++];
++const PAGES = [
++  'sectionListRenderer',
++  'sectionListContinuation',
++  'tvSurfaceContentRenderer',
++  'tvSurfaceContentContinuation',
++];
++/** Adverts, and commands and menus that repeat what they belong to. */
++const SKIPPED = new Set([
++  'adSlotRenderer',
++  'promotedVideoRenderer',
++  'onSelectCommand',
++  'onLongPressCommand',
++  'menu',
++]);
++
++export function moreOf(value: unknown): string | undefined {
++  for (const next of list(at(value, 'continuations'))) {
++    const token = string(at(next, 'nextContinuationData', 'continuation'));
++    if (token) return token;
++  }
++  return undefined;
++}
++
++/** The names of what an answer draws, and nothing of what it says. */
++export function namesIn(answer: unknown): string | undefined {
++  const names = new Set<string>();
++  const walk = (value: unknown): void => {
++    if (Array.isArray(value)) value.forEach(walk);
++    else if (isObject(value))
++      for (const [key, inner] of Object.entries(value)) {
++        if (/(Renderer|Model|Continuation)$/.test(key)) names.add(key);
++        walk(inner);
++      }
++  };
++  walk(answer);
++  return names.size ? [...names].slice(0, 12).join(', ') : undefined;
++}
++
++export function parsePage(answer: unknown): TubePage {
++  const page: TubePage = { rows: [], tabs: [] };
++  const newRow = (title?: string): TubeRow => ({
++    ...(title && { title }),
++    items: [],
++  });
++  const add = (row: TubeRow, item: TubeItem | undefined) => {
++    if (!item || row.items.some((i) => i.id === item.id)) return;
++    if (!row.items.length) page.rows.push(row);
++    row.items.push(item);
++  };
++  const walk = (value: unknown, row: TubeRow): void => {
++    if (Array.isArray(value)) {
++      for (const each of value) walk(each, row);
++      return;
++    }
++    if (!isObject(value)) return;
++    for (const [key, node] of Object.entries(value)) {
++      if (SKIPPED.has(key) || !node || typeof node !== 'object') continue;
++      if (!isObject(node)) walk(node, row);
++      else if (key === 'tileRenderer') add(row, tileOf(node));
++      else if (VIDEOS.includes(key)) add(row, videoOf(node));
++      else if (key === 'shelfRenderer') {
++        const header = at(node, 'headerRenderer', 'shelfHeaderRenderer');
++        const title =
++          textOf(at(header, 'title')) ||
++          textOf(at(header, 'avatarLockup', 'avatarLockupRenderer', 'title')) ||
++          textOf(node.title);
++        walk(node.content, newRow(title));
++      } else if (key === 'tabRenderer') {
++        const endpoint = at(node, 'endpoint', 'browseEndpoint');
++        const id = string(at(endpoint, 'browseId'));
++        const title = textOf(node.title);
++        if (id && title)
++          page.tabs.push({
++            title,
++            id,
++            params: string(at(endpoint, 'params')),
++          });
++        walk(node.content, newRow());
++      } else if (LISTS.includes(key)) {
++        walk(node, row);
++        row.more ??= moreOf(node);
++      } else if (PAGES.includes(key)) {
++        walk(node, row);
++        page.more ??= moreOf(node);
++      } else if (key === 'continuationItemRenderer')
++        page.more ??= string(
++          at(node, 'continuationEndpoint', 'continuationCommand', 'token')
++        );
++      else walk(node, row);
++    }
++  };
++  walk(answer, newRow());
++  if (!page.rows.length && !page.tabs.length) page.unread = namesIn(answer);
++  return page;
++}
++
++/** Whose account it is, from the list of the account's channels. */
++export function parseAccount(answer: unknown): {
++  name?: string;
++  picture?: string;
++} {
++  const found: Json[] = [];
++  const walk = (value: unknown): void => {
++    if (Array.isArray(value)) value.forEach(walk);
++    else if (isObject(value))
++      for (const [key, inner] of Object.entries(value)) {
++        if (key === 'accountItem' && isObject(inner)) found.push(inner);
++        else walk(inner);
++      }
++  };
++  walk(answer);
++  const account = found.find((a) => a.isSelected === true) ?? found[0];
++  return {
++    name: textOf(account?.accountName) || undefined,
++    picture: pictureOf(account?.accountPhoto),
++  };
++}
+diff --git a/packages/web/src/lib/hosts/shell/youtube.ts b/packages/web/src/lib/hosts/shell/youtube.ts
+index d8158b23b..4d77f6daa 100644
+--- a/packages/web/src/lib/hosts/shell/youtube.ts
++++ b/packages/web/src/lib/hosts/shell/youtube.ts
+@@ -1,4 +1,4 @@
+-import type { YouTubeStream } from '..';
++import type { YouTubeQuestion, YouTubeStream } from '..';
+ import { ask } from './bridge';
+ 
+ let requests = 0;
+@@ -14,3 +14,13 @@ export function resolveYouTube(id: string): Promise<YouTubeStream | null> {
+     )
+     .catch(() => null);
+ }
++
++export async function askYouTube(question: YouTubeQuestion) {
++  const request = String(++requests);
++  const { status, body } = await ask(
++    { type: 'youtube-ask', request, ...question },
++    'youtube-answer',
++    { timeoutMs: 25_000, matches: (m) => m.request === request }
++  );
++  return { status, body };
++}
+-- 
+2.43.0
+

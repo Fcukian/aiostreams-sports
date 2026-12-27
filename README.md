@@ -1,7 +1,7 @@
 # AIOStreams with a Sports hub and TV guide
 
 An unofficial build of [AIOStreams](https://github.com/Viren070/AIOStreams) that adds a Sports hub, a TV guide
-made for a remote, and channel arranging. Not affiliated with or supported by AIOStreams: report problems with these builds here, not there.
+made for a remote, channel arranging, and YouTube and YouTube Music with each profile's own account. Not affiliated with or supported by AIOStreams: report problems with these builds here, not there.
 
 Every day at 04:23 UTC it takes the newest AIOStreams nightly, puts the changes in `patches/` on top, tests the result
 and publishes it. If something fails, nothing is published, the last good build stays in use, and an issue opens here.

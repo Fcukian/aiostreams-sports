@@ -1,15 +1,13 @@
-From 99ba2072d31259bd2c2bfe44453480d210a257c6 Mon Sep 17 00:00:00 2001
+From 30d160be9af00f875b4086f3f780facbfdad527e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sun, 27 Dec 2026 13:14:10 +0000
-Subject: [PATCH 19/19] feat: mark the seasons before one watched
+Date: Sun, 27 Dec 2026 18:37:53 +0000
+Subject: [PATCH 7/8] feat: mark the seasons before one watched, among the item
+ menus
 
 ---
- .../server/src/routes/jellyfin/playstate.ts   | 26 ++++++++++++++---
- packages/server/src/routes/jellyfin/system.ts |  2 ++
- .../web/src/components/media/item-menu.tsx    | 28 ++++++++++++++++++-
- packages/web/src/lib/jellyfin/server-info.ts  |  1 +
- packages/web/src/lib/jellyfin/watch-state.ts  | 11 ++++++++
- 5 files changed, 63 insertions(+), 5 deletions(-)
+ .../server/src/routes/jellyfin/playstate.ts   | 26 ++++++++++--
+ .../web/src/components/media/item-menu.tsx    | 42 ++++++++++++++++++-
+ 2 files changed, 62 insertions(+), 6 deletions(-)
 
 diff --git a/packages/server/src/routes/jellyfin/playstate.ts b/packages/server/src/routes/jellyfin/playstate.ts
 index 268b8c3f6..027397491 100644
@@ -71,21 +69,8 @@ index 268b8c3f6..027397491 100644
  const PLAYED_PATHS = [
    '/UserPlayedItems/:itemId',
    '/Users/:userId/PlayedItems/:itemId',
-diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
-index b4c72e9f0..a3871ce62 100644
---- a/packages/server/src/routes/jellyfin/system.ts
-+++ b/packages/server/src/routes/jellyfin/system.ts
-@@ -41,6 +41,8 @@ const FEATURES = {
-   history: 1,
-   /** `/AIOStreams/PlayedUpTo/{id}`. */
-   playedUpTo: 1,
-+  /** `/AIOStreams/PlayedBefore/{season id}`. */
-+  playedBefore: 1,
-   /** A series rated `Likes=false` is dropped. */
-   dropped: 1,
-   /** `Refresh` in a PlaybackInfo body runs the addons again. */
 diff --git a/packages/web/src/components/media/item-menu.tsx b/packages/web/src/components/media/item-menu.tsx
-index dd7de45b2..e3155ab9e 100644
+index 167424aad..e3155ab9e 100644
 --- a/packages/web/src/components/media/item-menu.tsx
 +++ b/packages/web/src/components/media/item-menu.tsx
 @@ -1,4 +1,4 @@
@@ -102,8 +87,36 @@ index dd7de45b2..e3155ab9e 100644
    useSetPlayedUpTo,
  } from '@/lib/jellyfin/watch-state';
  import { useRemoteDevices } from '@/lib/jellyfin/history';
-@@ -286,6 +287,8 @@ function ItemMenuContent({
- }: MenuTarget) {
+@@ -59,6 +60,8 @@ import { useArtTarget } from '@/lib/artwork/background';
+ import { openAddToPlaylist } from '@/features/playlists/playlists';
+ import { playable as canPlay } from '@/lib/playlists';
+ import { usingKeys } from '@/lib/input';
++import { FindMenuEntry } from '@/features/live-tv/find-and-stream';
++import { ChannelMenuEntries } from '@/features/live-tv/layout-dialogs';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+ 
+ function PlayEntries({ item }: { item: BaseItemDto }) {
+@@ -135,6 +138,8 @@ function DownloadEntry({
+ 
+ interface MenuTarget {
+   item: BaseItemDto;
++  /** What is on the channel where the menu was opened. */
++  programme?: BaseItemDto;
+   /** Shown on the page the item opens, so it offers no way there. */
+   onPage?: boolean;
+   /** Opens the item's details, from a card that has them. */
+@@ -273,9 +278,17 @@ export function ItemMenu({
+   );
+ }
+ 
+-function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
++function ItemMenuContent({
++  item,
++  programme,
++  onPage,
++  onDetails,
++  offerDrop,
++}: MenuTarget) {
    const setPlayed = useSetPlayed();
    const setPlayedUpTo = useSetPlayedUpTo();
 +  const setPlayedBefore = useSetPlayedBefore();
@@ -111,7 +124,15 @@ index dd7de45b2..e3155ab9e 100644
    const clearResume = useClearResume();
    const setFavorite = useSetFavorite();
    const setDropped = useSetDropped();
-@@ -374,6 +377,29 @@ function ItemMenuContent({
+@@ -305,6 +318,7 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
+       <ContextMenuLabel className="line-clamp-1">
+         {onPage ? item.Name : itemTitle(item)}
+       </ContextMenuLabel>
++      {programme && <FindMenuEntry programme={programme} />}
+       {playable && <PlayEntries item={item} />}
+       {playable && !channel && (
+         <ContextMenuItem
+@@ -363,6 +377,29 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
                <BiCheckDouble /> <Trans>Mark watched up to here</Trans>
              </ContextMenuItem>
            )}
@@ -141,40 +162,14 @@ index dd7de45b2..e3155ab9e 100644
            {resumeMs > 0 && (
              <ContextMenuItem
                data-name="remove-resume"
-diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
-index 085874715..124d74a56 100644
---- a/packages/web/src/lib/jellyfin/server-info.ts
-+++ b/packages/web/src/lib/jellyfin/server-info.ts
-@@ -12,6 +12,7 @@ export type Feature =
-   | 'users'
-   | 'history'
-   | 'playedUpTo'
-+  | 'playedBefore'
-   | 'dropped'
-   | 'refreshVersions'
-   | 'versions'
-diff --git a/packages/web/src/lib/jellyfin/watch-state.ts b/packages/web/src/lib/jellyfin/watch-state.ts
-index a23c1d037..a79e68c8c 100644
---- a/packages/web/src/lib/jellyfin/watch-state.ts
-+++ b/packages/web/src/lib/jellyfin/watch-state.ts
-@@ -132,6 +132,17 @@ export function useSetPlayedUpTo() {
-   });
+@@ -394,6 +431,7 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
+           {favorite ? t`Remove favourite` : t`Add favourite`}
+         </ContextMenuItem>
+       )}
++      {channel && <ChannelMenuEntries channel={item} />}
+     </ContextMenuContent>
+   );
  }
- 
-+/** Marks every aired episode of the seasons before one, specials aside. */
-+export function useSetPlayedBefore() {
-+  const { client } = useSession();
-+  const refresh = useRefreshAll();
-+  return useMutation({
-+    mutationFn: (season: BaseItemDto) =>
-+      client.post<{ marked: number }>(`/AIOStreams/PlayedBefore/${season.Id}`),
-+    onSettled: refresh,
-+  });
-+}
-+
- /**
-  * Only movies, shows and channels are listed as favourites; anything else
-  * already one can still be taken off.
 -- 
 2.43.0
 

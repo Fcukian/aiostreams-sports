@@ -87,8 +87,9 @@ jobs:
           pnpm -F core build
           pnpm -F server build
           pnpm -F web typecheck
-          pnpm -F core exec vitest run src/jellyfin/sports src/jellyfin/live-layout.test.ts src/jellyfin/channel-names.test.ts src/jellyfin/stations.test.ts
-          pnpm exec vitest run packages/web/src/features/live-tv packages/web/src/features/sports
+          # Folders, so what is added to them later is tested too.
+          pnpm -F core exec vitest run src/jellyfin
+          pnpm exec vitest run packages/web/src/features packages/web/src/lib
           node scripts/generateMetadata.cjs --channel=nightly --commit="$(git rev-parse "$TAG")"
       - name: Pack the source
         if: steps.find.outputs.changed == 'true'

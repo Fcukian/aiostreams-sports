@@ -283,6 +283,19 @@ const logos = part(
 );
 
 const data = { leagues, aliases, notLive, clips, networks, logos };
+/** JSON with one entry to a line, so a change of Nuvio's shows as the line it is. */
+const lines = (value, deep = 0) => {
+  if (deep === 2 || !value || typeof value !== "object")
+    return JSON.stringify(value);
+  const pad = "  ".repeat(deep);
+  const rows = Array.isArray(value)
+    ? value.map((v) => lines(v, deep + 1))
+    : Object.entries(value).map(
+        ([k, v]) => `${JSON.stringify(k)}: ${lines(v, deep + 1)}`,
+      );
+  const [open, close] = Array.isArray(value) ? "[]" : "{}";
+  return `${open}\n${pad}  ${rows.join(`,\n${pad}  `)}\n${pad}${close}`;
+};
 fs.writeFileSync(
   to,
   `// Made by scripts/sync-nuvio.mjs from Nuvio + IPTV's sports lists (GPL-3.0),
@@ -311,7 +324,7 @@ export const NUVIO_SPORTS: {
     string,
     { url?: string; from: string; to: string; white?: boolean; disc?: boolean }
   >;
-} = ${JSON.stringify(data, null, 2)};
+} = ${lines(data)};
 `,
 );
 console.log(
