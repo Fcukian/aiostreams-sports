@@ -1,3 +1,5 @@
+import { GameButton } from '@/features/sports/game-button';
+import { PinnedScores } from '@/features/sports/pinned-scores';
 import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
@@ -142,7 +144,11 @@ export function PlayerControls({
   const root = React.useRef<HTMLDivElement>(null);
   const bottomBar = React.useRef<HTMLDivElement>(null);
   // Where no pause screen takes over, the controls stay while paused.
-  const rest = useIdle(IDLE_MS, () => state.paused && !pauseScreenFits);
+  const rest = useIdle(
+    IDLE_MS,
+    () => state.paused && !pauseScreenFits,
+    !tv || showAtOpen
+  );
   const { wake, hide, soon, brief } = rest;
   const [shown] = React.useState(() => createLive(false));
   // Some TVs' web views report a coarse pointer.
@@ -203,10 +209,14 @@ export function PlayerControls({
   // The video appears without the controls, unless it opens paused.
   const [wakeFirst] = React.useState(showAtOpen && ready);
   React.useEffect(() => {
-    if (!ready || latest.current.state.paused) return;
+    if (!ready) return;
+    if (latest.current.state.paused) {
+      if (tv) wake();
+      return;
+    }
     if (wakeFirst) wake();
     else hide();
-  }, [ready, latest, hide, wake, wakeFirst]);
+  }, [ready, latest, hide, wake, wakeFirst, tv]);
   const wasPaused = React.useRef<boolean | null>(null);
   React.useEffect(() => {
     if (!ready) return;
@@ -232,6 +242,11 @@ export function PlayerControls({
 
   const [seekStep] = useSetting(settings.controls.seekStep);
   const [clock] = useSetting(settings.controls.clock);
+  const [clockStays] = useSetting(settings.controls.clockStays);
+  // A channel's programme played back is still TV.
+  const stays =
+    clockStays === 'all' ||
+    (clockStays === 'live' && (live || item.Type === 'Program'));
   const [burstSeek, seekingTo] = useBurstSeek(player);
   const [shownAt] = React.useState(() => createLive<number | null>(null));
   React.useEffect(() => {
@@ -375,6 +390,11 @@ export function PlayerControls({
     notice: showNotice,
     togglePlay,
     seekBy: (deltaMs, held) => {
+      // A channel has nothing to skip through, so Left lists the others.
+      if (tv && channel && live) {
+        if (deltaMs < 0 && !held) setChannels(true);
+        return false;
+      }
       if (tv) return remoteStep(deltaMs, held);
       seekBy(deltaMs, false);
       return false;
@@ -513,6 +533,7 @@ export function PlayerControls({
       player={player}
       item={item}
       paused={state.paused}
+      clock={stays}
       waiting={state.waiting && !state.error}
       onPointerType={(type) => setTouch(!tv && type === 'touch')}
       under={<div className="absolute inset-0 touch-none" {...gestures} />}
@@ -547,7 +568,7 @@ export function PlayerControls({
           data-ui="player-top-end"
           className="ms-auto flex items-center gap-3"
         >
-          {clock && <PlayerClock />}
+          {(clock || stays) && <PlayerClock />}
           {onMinimise && (
             <ControlButton
               name="mini-player"
@@ -739,6 +760,7 @@ export function PlayerControls({
             {barButton(buttons.next)}
           </div>
           {!touch && !tv && <Volume player={player} />}
+          {live && <GameButton />}
           <OptionButtons
             player={player}
             onMenu={onMenu}
@@ -828,6 +850,7 @@ function ControlsLayer({
   player,
   item,
   paused,
+  clock,
   waiting,
   onPointerType,
   under,
@@ -844,6 +867,8 @@ function ControlsLayer({
   player: PlayerController;
   item: BaseItemDto;
   paused: boolean;
+  /** The time stays while the controls are hidden. */
+  clock: boolean;
   waiting: boolean;
   onPointerType(type: string): void;
   under: React.ReactNode;
@@ -873,7 +898,9 @@ function ControlsLayer({
           'player-controls group/controls peer fixed inset-0 z-10 select-none',
           !visible && 'cursor-none'
         )}
-        onFocus={() => {
+        onFocus={(e) => {
+          // A panel opened from them, as the channels are, passes its own on.
+          if (!e.currentTarget.contains(e.target)) return;
           if (!quietTouch.current) rest.wake();
         }}
         onPointerMove={(e) => {
@@ -890,6 +917,8 @@ function ControlsLayer({
       >
         {under}
         {paused && <PauseScreen item={item} shown={pauseScreen} />}
+        <PinnedScores hidden={visible || pauseScreen} />
+        {clock && <StayingClock hidden={visible || pauseScreen} />}
         {children}
       </div>
     </ControlsShown.Provider>
@@ -1055,7 +1084,7 @@ export function PlayerTime({
   );
 }
 
-function PlayerClock() {
+function useMinute(): Date {
   const [now, setNow] = React.useState(() => new Date());
   React.useEffect(() => {
     let timer = 0;
@@ -1066,10 +1095,43 @@ function PlayerClock() {
     timer = window.setTimeout(next, 60_000 - (Date.now() % 60_000));
     return () => window.clearTimeout(timer);
   }, []);
+  return now;
+}
+
+function PlayerClock() {
+  const now = useMinute();
   return (
     <p
       data-ui="player-clock"
       className="ms-auto whitespace-nowrap text-[length:var(--title)] font-semibold tabular-nums"
+    >
+      {clockTime(now)}
+    </p>
+  );
+}
+
+const DRIFT_MINUTES = 5;
+/** Steps round a small square, in pixels. */
+const DRIFT = [
+  [0, 0],
+  [6, 0],
+  [6, 6],
+  [0, 6],
+];
+
+/** The time while the controls are hidden. It moves a little now and then, as a still one can mark a screen. */
+function StayingClock({ hidden }: { hidden: boolean }) {
+  const now = useMinute();
+  const step = Math.floor(now.getTime() / 60_000 / DRIFT_MINUTES);
+  const [x, y] = DRIFT[step % DRIFT.length];
+  return (
+    <p
+      data-ui="staying-clock"
+      style={{ translate: `${-x}px ${y}px` }}
+      className={cn(
+        'pointer-events-none absolute end-[max(1.5rem,env(safe-area-inset-right))] top-[max(1.5rem,env(safe-area-inset-top))] whitespace-nowrap rounded-lg bg-black/60 px-2.5 py-1 text-xl font-semibold leading-tight tabular-nums text-white/90 transition-opacity duration-300',
+        hidden && 'opacity-0'
+      )}
     >
       {clockTime(now)}
     </p>

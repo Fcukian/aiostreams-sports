@@ -24,6 +24,8 @@ data class AppIdentity(
     val torrents: Boolean,
     /** Usenet releases streamed by the app's own engine. */
     val usenet: Boolean,
+    /** The tallest video the device's own decoders take, or null where it can't be told. */
+    val maxVideoHeight: Int?,
 )
 
 /**

@@ -1,3 +1,4 @@
+import { notePicture } from '@/lib/playback/picture-size';
 import { t } from '@lingui/core/macro';
 import type React from 'react';
 import { currentHost } from '@/lib/hosts';
@@ -33,6 +34,7 @@ import {
   onFullscreenChange,
   toggleDocumentFullscreen,
 } from './fullscreen';
+import { HLS, linkType } from './link-type';
 import {
   drawSubtitle,
   ownLines,
@@ -43,14 +45,17 @@ import {
 /** A cue would show `{\an8}`-style tags as text. */
 const cueText = (text: string) => text.replace(/\{\\[^}]*\}/g, '');
 
-/** HLS through a script, for a browser with no player for it, until the next file. */
+/**
+ * HLS through a script, for a browser with no player for it, until the next file.
+ * The whole script, as its light one refuses HEVC, which most FHD and 4K channels are.
+ */
 async function openHls(
   el: HTMLVideoElement,
   file: EngineFile,
   current: () => boolean,
   failed: (error: string) => void
 ): Promise<{ destroy(): void } | null> {
-  const { default: Hls } = await import('hls.js/light');
+  const { default: Hls } = await import('hls.js');
   if (!current()) return null;
   if (!Hls.isSupported()) {
     failed(browserCannot());
@@ -88,19 +93,6 @@ const browserCannot = () =>
     message:
       'this browser cannot play this version. Nothing is converted on the server, so try another version, an external player or the desktop app.',
   });
-
-const HLS = 'application/vnd.apple.mpegurl';
-
-const LINK_TYPES = new Map([
-  ['m3u8', HLS],
-  ['m3u', HLS],
-  ['ts', 'video/mp2t'],
-]);
-
-function linkType(url: string): string | undefined {
-  const name = url.split(/[?#]/)[0].split('/').pop() ?? '';
-  return LINK_TYPES.get(name.slice(name.lastIndexOf('.') + 1).toLowerCase());
-}
 
 /** A failed load from another site hides its cause, but a link's type can be asked about. */
 function declinesLink(el: HTMLVideoElement, url: string): boolean {
@@ -384,7 +376,9 @@ export function videoEngine(
             loaded();
           },
           durationchange: () => set({ durationMs: el.duration * 1000 || 0 }),
+          resize: () => notePicture(el.videoHeight),
           playing: () => {
+            notePicture(el.videoHeight);
             embedded?.setPlaying(true);
             set({ started: true, paused: false, waiting: false });
           },

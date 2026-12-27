@@ -35,6 +35,8 @@ fun pageScript(context: Context, identity: AppIdentity, storage: String?, render
               hours24: ${identity.hours24},
               torrents: ${identity.torrents},
               usenet: ${identity.usenet},
+              youTube: true,
+              maxVideoHeight: ${identity.maxVideoHeight ?: "undefined"},
               device: ${JsonPrimitive(identity.device)},
               deviceId: ${JsonPrimitive(identity.deviceId)},
             },

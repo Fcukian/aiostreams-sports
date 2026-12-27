@@ -8,19 +8,33 @@ import {
   airedShare,
   airingAt,
   caughtUp,
+  lastGroup,
   rememberChannel,
+  rememberGroup,
+  setLineup,
+  useChannelGroups,
+  useChannelPages,
   startOf,
   useChannelByNumber,
   useLineup,
   useNow,
   useSchedules,
 } from '@/features/live-tv/live-tv';
+import { focusOn } from '@/lib/input';
 import { party } from '@/lib/party/party';
 import { lastVersions } from '@/lib/playback/sources';
 import { zapTo } from '@/lib/playback/session';
 import type { PlayerController } from '@/lib/playback/controller';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { ChannelList, useRowSchedules } from '@/features/live-tv/channel-list';
+import { LuChevronDown } from 'react-icons/lu';
+import { findable, useFindAndStream } from '@/features/live-tv/find-and-stream';
+import { GroupPanel } from '@/features/live-tv/group-panel';
+import { tvLayout } from '@/lib/device';
+import {
+  BATCH,
+  ChannelList,
+  useRowSchedules,
+} from '@/features/live-tv/channel-list';
 
 /** The channel zapped away from, which the sheet offers to go back to. */
 let previousChannel: string | null = null;
@@ -150,6 +164,7 @@ export function LiveBar({
 }) {
   const now = useNow();
   const { programme } = channel;
+  const find = useFindAndStream();
   const behind = behindMs >= 1000;
   const from = programme?.StartDate ? airTime(programme.StartDate) : null;
   const to = programme?.EndDate ? airTime(programme.EndDate) : null;
@@ -197,6 +212,16 @@ export function LiveBar({
             <Trans>From the start</Trans>
           </button>
         )}
+        {findable(programme) && (
+          <button
+            type="button"
+            data-ui="find-and-stream"
+            className="flex-none rounded-md bg-white/20 px-2 py-0.5 text-xs font-semibold hover:bg-white/30"
+            onClick={() => void find(programme!)}
+          >
+            <Trans>Find and stream</Trans>
+          </button>
+        )}
         {from && to && (
           <span className="ms-auto flex-none tabular-nums text-gray-300">
             {from} – {to}
@@ -227,9 +252,44 @@ export function ChannelsSheet({
   open: boolean;
   onClose(): void;
 }) {
-  const { lineup } = channel;
+  const { groups } = useChannelGroups();
+  // The lineup the player zaps through, until another group is picked here.
+  const [group, setGroup] = React.useState<string | null>(null);
+  const [choosing, setChoosing] = React.useState(false);
+  const shownGroup = group ?? lastGroup();
+  const groupName =
+    groups.find((g) => g.id === shownGroup)?.name ?? t`All channels`;
+  // On opening, so what it shows stays as it slides away.
+  React.useEffect(() => {
+    if (open) setChoosing(false);
+  }, [open]);
+  // Alone over the video, and read from across the room.
+  const big = tvLayout();
+  const pages = useChannelPages(group ?? '', { enabled: open && !!group });
+  const picked = React.useMemo(
+    () => pages.data?.pages.flatMap((p) => p.Items ?? []) ?? [],
+    [pages.data]
+  );
+  const lineup = group ? picked : channel.lineup;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = pages;
   const now = useNow();
-  const { schedules, onRange } = useRowSchedules(lineup);
+  const { schedules, onRange, range } = useRowSchedules(lineup);
+  React.useEffect(() => {
+    if (
+      group &&
+      hasNextPage &&
+      !isFetchingNextPage &&
+      range.last >= picked.length - BATCH
+    )
+      void fetchNextPage();
+  }, [
+    group,
+    range.last,
+    picked.length,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  ]);
   const playingAt = Math.max(
     0,
     lineup.findIndex((c) => c.Id === item.Id)
@@ -243,20 +303,51 @@ export function ChannelsSheet({
       onOpenChange={(next) => !next && onClose()}
       title={t`Channels`}
       headerClass="sr-only"
-      side="right"
+      side={tvLayout() ? 'left' : 'right'}
       size="md"
-      contentClass="flex flex-col gap-0 overflow-hidden p-0"
+      contentClass={cn(
+        'flex flex-col gap-0 overflow-hidden p-0',
+        big && 'sm:max-w-lg'
+      )}
       closeClass="end-2 top-[calc(0.75rem+env(safe-area-inset-top))]"
+      onOpenAutoFocus={(e) => {
+        // The keys start on the playing channel rather than the buttons above.
+        const list = (
+          e.currentTarget as HTMLElement
+        ).querySelector<HTMLElement>('[data-ui=channel-list]');
+        if (!list) return;
+        e.preventDefault();
+        focusOn(list);
+      }}
     >
       <div className="flex items-center gap-3 px-4 pb-3 pe-12 pt-[calc(0.75rem+env(safe-area-inset-top))]">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[--muted]">
-          <Trans>Channels</Trans>
-        </p>
+        {groups.length > 1 ? (
+          <button
+            type="button"
+            data-ui="sheet-group"
+            aria-expanded={choosing}
+            className={cn(
+              'flex min-w-0 items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 font-semibold hover:bg-white/20',
+              big ? 'px-4 py-1.5 text-base' : 'text-sm'
+            )}
+            onClick={() => setChoosing(!choosing)}
+          >
+            <span className="truncate">{groupName}</span>
+            <LuChevronDown className="size-4 flex-none" aria-hidden />
+          </button>
+        ) : (
+          <p className="text-xs font-semibold uppercase tracking-wider text-[--muted]">
+            <Trans>Channels</Trans>
+          </p>
+        )}
         {channel.previous && (
           <button
             type="button"
             data-ui="previous-channel"
-            className="ms-auto rounded-full bg-white/10 px-3 py-1 text-xs font-semibold hover:bg-white/20"
+            className={cn(
+              'ms-auto rounded-full bg-white/10 px-3 py-1 font-semibold hover:bg-white/20',
+              big ? 'px-4 py-1.5 text-sm' : 'text-xs'
+            )}
             onClick={() => {
               onClose();
               channel.previous?.();
@@ -266,8 +357,23 @@ export function ChannelsSheet({
           </button>
         )}
       </div>
-      {open && (
+      {choosing && (
+        <GroupPanel
+          className="mx-2 mb-2 min-h-0 flex-1"
+          groups={groups}
+          value={shownGroup}
+          big={big}
+          onPick={(id) => {
+            setGroup(id);
+            setChoosing(false);
+          }}
+          onClose={() => setChoosing(false)}
+        />
+      )}
+      {!choosing && (
         <ChannelList
+          key={shownGroup}
+          autoFocus={!!group}
           className="min-h-0 flex-1 px-2 pb-[env(safe-area-inset-bottom)]"
           channels={lineup}
           total={lineup.length}
@@ -275,11 +381,18 @@ export function ChannelsSheet({
           now={now}
           placed={placed}
           playingId={item.Id}
-          onPlay={(picked) => {
+          big={big}
+          onPlay={(next) => {
             onClose();
-            channel.play(picked);
+            // Up and Down go through the group it was picked from.
+            if (group) {
+              setLineup(lineup);
+              rememberGroup(group);
+            }
+            channel.play(next);
           }}
           onRange={onRange}
+          onLeft={groups.length > 1 ? () => setChoosing(true) : undefined}
         />
       )}
     </Drawer>

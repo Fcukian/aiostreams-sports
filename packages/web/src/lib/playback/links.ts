@@ -120,7 +120,8 @@ export function linkProblem(link: PlayLink | null): LinkProblem | null {
     case 'url':
       return null;
     case 'youtube':
-      return host.resolveYouTube
+      // A page on the web shows YouTube's own player instead.
+      return host.resolveYouTube || location.protocol.startsWith('http')
         ? null
         : { reason: t`This device can't play YouTube links.` };
     case 'torrent':

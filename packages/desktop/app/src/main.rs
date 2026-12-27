@@ -741,6 +741,11 @@ pub fn handle(
                 p.resolve_youtube(request, id);
             }
         }
+        Inbound::YoutubeAsk { request, ask } => {
+            if let Some(p) = player.as_ref() {
+                p.ask_youtube(request, ask);
+            }
+        }
         Inbound::AudioDevices => {
             if let Some(p) = player.as_ref() {
                 p.audio_devices();
