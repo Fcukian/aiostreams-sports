@@ -1,9 +1,12 @@
-From c6f2c7064a64850256e23e5c44eb74da5ad2c5b3 Mon Sep 17 00:00:00 2001
+From 37379dc1543f34e79b65f416307ace49ea732136 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:54 +0000
 Subject: [PATCH 8/8] feat: the settings, pages and labels these need
 
 ---
+ packages/android/renderer/consumer-rules.pro  |  7 ++
+ .../viren070/aiostreams/renderer/PageWidth.kt | 52 ++++++++++++
+ .../aiostreams/renderer/RendererPage.kt       | 13 ++-
  packages/core/src/config/schema/jellyfin.ts   | 10 +++
  packages/core/src/jellyfin/index.ts           |  6 ++
  packages/core/src/jellyfin/types.ts           |  2 +
@@ -18,7 +21,8 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/bridge/index.ts              |  4 +
  packages/web/src/components/shell/layout.tsx  | 51 ++++++++++++
  packages/web/src/lib/artwork/urls.ts          |  2 +-
- packages/web/src/lib/hosts/index.ts           | 17 ++++
+ packages/web/src/lib/hosts/index.ts           | 19 +++++
+ packages/web/src/lib/hosts/shell/android.ts   |  5 ++
  packages/web/src/lib/hosts/shell/app-host.ts  |  7 ++
  packages/web/src/lib/hosts/shell/bridge.ts    |  7 ++
  packages/web/src/lib/hosts/shell/picture.ts   |  2 +
@@ -30,10 +34,126 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/lib/paths.ts                 | 43 ++++++++++
  packages/web/src/lib/playback/now-playing.ts  | 12 ++-
  packages/web/src/lib/settings/index.ts        | 34 ++++++++
- packages/web/src/lib/tv.ts                    | 18 ++--
+ packages/web/src/lib/tv.ts                    | 19 +++--
  packages/web/src/router.tsx                   | 83 +++++++++++++++++++
- 28 files changed, 450 insertions(+), 26 deletions(-)
+ 32 files changed, 529 insertions(+), 27 deletions(-)
+ create mode 100644 packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/PageWidth.kt
 
+diff --git a/packages/android/renderer/consumer-rules.pro b/packages/android/renderer/consumer-rules.pro
+index 77bc38059..bc300c250 100644
+--- a/packages/android/renderer/consumer-rules.pro
++++ b/packages/android/renderer/consumer-rules.pro
+@@ -1,2 +1,9 @@
+ # The renderer's native side finds these by name.
+ -keep class io.github.aiostreams.renderer.Renderer { *; }
++
++# How wide a TV's page is, which PageWidth finds by name.
++-keepclassmembers class io.github.aiostreams.renderer.RendererView {
++    float scale;
++    android.util.Size drawn;
++    void resize();
++}
+diff --git a/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/PageWidth.kt b/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/PageWidth.kt
+new file mode 100644
+index 000000000..c5d147fdb
+--- /dev/null
++++ b/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/PageWidth.kt
+@@ -0,0 +1,52 @@
++package io.github.viren070.aiostreams.renderer
++
++import android.content.Context
++import android.util.Log
++import android.util.Size
++import androidx.core.content.edit
++import io.github.aiostreams.renderer.RendererView
++
++/**
++ * How wide a TV's page is laid out. The renderer fixes that at 1280 and takes no notice of the
++ * page's viewport tag, so this sets its scale by name. Where a later renderer has none, pages
++ * stay as large as it draws them.
++ */
++internal class PageWidth(context: Context, private val view: RendererView) {
++    private val saved = context.getSharedPreferences("page-width", Context.MODE_PRIVATE)
++
++    /** What the last page asked for, so this one is laid out right from its first moment. */
++    fun restore() = saved.getInt(WIDTH, 0).let { if (it in SANE) set(it) }
++
++    /** On the main thread, as the view is. */
++    fun choose(width: Int) {
++        if (width !in SANE) return
++        if (width != saved.getInt(WIDTH, 0)) saved.edit { putInt(WIDTH, width) }
++        if (set(width)) apply()
++    }
++
++    /** False where it is that already. */
++    private fun set(width: Int): Boolean = reach {
++        val scale = field("scale")
++        val next = (field("drawn").get(view) as Size).width / width.toFloat()
++        if (scale.getFloat(view) == next) return@reach false
++        scale.setFloat(view, next)
++        true
++    }
++
++    private fun apply() = reach {
++        RendererView::class.java.getDeclaredMethod("resize").apply { isAccessible = true }.invoke(view)
++        true
++    }
++
++    private fun field(name: String) = RendererView::class.java.getDeclaredField(name).apply { isAccessible = true }
++
++    private fun reach(work: () -> Boolean): Boolean = runCatching(work).getOrElse {
++        Log.w("page-width", "the renderer keeps its own page size", it)
++        false
++    }
++
++    private companion object {
++        const val WIDTH = "width"
++        val SANE = 960..2560
++    }
++}
+diff --git a/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/RendererPage.kt b/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/RendererPage.kt
+index de7462283..6452f304b 100644
+--- a/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/RendererPage.kt
++++ b/packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/RendererPage.kt
+@@ -16,6 +16,8 @@ import io.github.viren070.aiostreams.bridge.displayName
+ import io.github.viren070.aiostreams.bridge.pageScript
+ import io.github.viren070.aiostreams.bridge.readMessage
+ import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.intOrNull
++import kotlinx.serialization.json.jsonPrimitive
+ import kotlin.concurrent.thread
+ 
+ class RendererPage(
+@@ -28,6 +30,7 @@ class RendererPage(
+     private var onMessage: (String, JsonObject) -> Unit = { _, _ -> }
+ 
+     override val view = RendererView(context)
++    private val width = PageWidth(context, view)
+     override var connected = false
+         private set
+     override val pixelRatio get() = view.pixelRatio
+@@ -42,12 +45,20 @@ class RendererPage(
+             startScript = pageScript(context, identity, storage, renderer = true),
+             files = { path -> thumbnail("/$path") },
+         )
++        width.restore()
+         view.start(page, this)
+     }
+ 
+     override fun onMessage(message: String) {
+         connected = true
+-        readMessage(message, onMessage)
++        readMessage(message) { type, json ->
++            if (type == "page-fit") fit(json) else onMessage(type, json)
++        }
++    }
++
++    private fun fit(message: JsonObject) {
++        val asked = message["least"] as? JsonObject ?: return
++        asked["width"]?.jsonPrimitive?.intOrNull?.let(width::choose)
+     }
+ 
+     override fun onLink(url: String) = WebApp.openLink(context, Uri.parse(url), openIntent)
 diff --git a/packages/core/src/config/schema/jellyfin.ts b/packages/core/src/config/schema/jellyfin.ts
 index 738d69323..94b8499f0 100644
 --- a/packages/core/src/config/schema/jellyfin.ts
@@ -609,7 +729,7 @@ index 1f45bf956..1a31b17a1 100644
          ? Math.min(TV_MAX_RATIO, (screen.width * dppx) / innerWidth || dppx)
          : dppx,
 diff --git a/packages/web/src/lib/hosts/index.ts b/packages/web/src/lib/hosts/index.ts
-index f6fbb4a37..86b835013 100644
+index f6fbb4a37..db8b5b069 100644
 --- a/packages/web/src/lib/hosts/index.ts
 +++ b/packages/web/src/lib/hosts/index.ts
 @@ -164,6 +164,18 @@ export type FetchPastCors = (
@@ -631,7 +751,16 @@ index f6fbb4a37..86b835013 100644
  /**
   * The app the page runs in, from the bridge it injects. Anything left out
   * falls back to what a browser does.
-@@ -223,6 +235,8 @@ export interface Host {
+@@ -211,6 +223,8 @@ export interface Host {
+     /** Where the app offers the switch; choosing restarts the app. */
+     choose?(own: boolean): void;
+   };
++  /** Lays a TV's page out at this size, where the app draws it itself and reads no viewport tag. */
++  layOut?(size: { width: number; height: number }): void;
+   discord?: AppDiscord;
+   /** A window without a title bar, so the page moves it and draws its buttons. */
+   window?: AppWindow;
+@@ -223,6 +237,8 @@ export interface Host {
    };
    /** The system's 12- or 24-hour clock, where the app can tell. */
    clock24?: boolean;
@@ -640,7 +769,7 @@ index f6fbb4a37..86b835013 100644
    /** Controllers' buttons as the app reads them, so the page leaves the gamepad API alone. */
    gamepad?: {
      listen(press: (input: string, down: boolean) => void): () => void;
-@@ -263,6 +277,9 @@ export interface Host {
+@@ -263,6 +279,9 @@ export interface Host {
    fetchFile?: FetchPastCors;
    /** A YouTube video's stream, which only plays from the address that asked. */
    resolveYouTube?(id: string): Promise<YouTubeStream | null>;
@@ -650,6 +779,22 @@ index f6fbb4a37..86b835013 100644
    /** Torrents streamed by the app's own engine. */
    streams?: EngineStreams;
    /** Shows these above the on-screen keyboard's keys, for the field it types into. */
+diff --git a/packages/web/src/lib/hosts/shell/android.ts b/packages/web/src/lib/hosts/shell/android.ts
+index 914c7632f..ee0cd7ae4 100644
+--- a/packages/web/src/lib/hosts/shell/android.ts
++++ b/packages/web/src/lib/hosts/shell/android.ts
+@@ -120,6 +120,11 @@ export const androidHost = appHost({
+   crashReports: shellCrashReports,
+   nowPlaying: appNowPlaying,
+   returnLinks: true,
++  layOut: (least) => {
++    const bridge = appBridge();
++    if (bridge?.tv && appRenderer().active)
++      bridge.send({ type: 'page-fit', least });
++  },
+   // Our renderer opens its keyboard only on OK, and lays the page out above it.
+   get focusOpensKeyboard() {
+     return !appRenderer().active;
 diff --git a/packages/web/src/lib/hosts/shell/app-host.ts b/packages/web/src/lib/hosts/shell/app-host.ts
 index 28cafdebe..ca461a77c 100644
 --- a/packages/web/src/lib/hosts/shell/app-host.ts
@@ -1013,10 +1158,10 @@ index 0fe303bff..eea719176 100644
    player: {
      /** `app`, a player's id, or `custom` for `link`. */
 diff --git a/packages/web/src/lib/tv.ts b/packages/web/src/lib/tv.ts
-index 0aa1f6fce..9516a3249 100644
+index 0aa1f6fce..0e567512a 100644
 --- a/packages/web/src/lib/tv.ts
 +++ b/packages/web/src/lib/tv.ts
-@@ -1,21 +1,29 @@
+@@ -1,21 +1,30 @@
  import { tvLayout } from './device';
  import { currentHost } from './hosts';
  import { isTextField } from './input/focus';
@@ -1048,6 +1193,7 @@ index 0aa1f6fce..9516a3249 100644
        .querySelector('meta[name="viewport"]')
 -      ?.setAttribute('content', `width=${LAID_OUT.width}, viewport-fit=cover`);
 +      ?.setAttribute('content', `width=${size.width}, viewport-fit=cover`);
++    currentHost().layOut?.(size);
    }
    if (currentHost().tv && currentHost().focusOpensKeyboard) keyboardOnSelect();
  }
