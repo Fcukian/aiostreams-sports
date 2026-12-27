@@ -132,6 +132,17 @@ export function useSetPlayedUpTo() {
   });
 }
 
+/** Marks every aired episode of the seasons before one, specials aside. */
+export function useSetPlayedBefore() {
+  const { client } = useSession();
+  const refresh = useRefreshAll();
+  return useMutation({
+    mutationFn: (season: BaseItemDto) =>
+      client.post<{ marked: number }>(`/AIOStreams/PlayedBefore/${season.Id}`),
+    onSettled: refresh,
+  });
+}
+
 /**
  * Only movies, shows and channels are listed as favourites; anything else
  * already one can still be taken off.

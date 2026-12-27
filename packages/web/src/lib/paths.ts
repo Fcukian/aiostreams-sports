@@ -15,6 +15,49 @@ export const to = {
     month ? `/calendar?month=${month}` : '/calendar',
   favourites: (kind?: string) =>
     kind ? `/favourites?kind=${kind}` : '/favourites',
+  /** With `channel`, it opens with that channel picked up to move. */
+  arrangeChannels: (group?: string, channel?: string) => {
+    const params = new URLSearchParams();
+    if (group) params.set('group', group);
+    if (channel) params.set('channel', channel);
+    const query = params.toString();
+    return `/live/arrange${query ? `?${query}` : ''}`;
+  },
+  /** With `league`, on that league's table; with `game`, on that game's page. */
+  sports: (view?: string, opts: { league?: string; game?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (view) params.set('view', view);
+    if (opts.league) params.set('league', opts.league);
+    if (opts.game) params.set('game', opts.game);
+    const query = params.toString();
+    return `/sports${query ? `?${query}` : ''}`;
+  },
+  /** On one of its lists, a channel's or playlist's page, or a search. */
+  youTube: (
+    view?: string,
+    opts: { list?: string; name?: string; search?: string } = {}
+  ) => {
+    const params = new URLSearchParams();
+    if (view) params.set('view', view);
+    if (opts.list) params.set('list', opts.list);
+    if (opts.name) params.set('name', opts.name);
+    if (opts.search) params.set('q', opts.search);
+    const query = params.toString();
+    return `/youtube${query ? `?${query}` : ''}`;
+  },
+  /** On one of its lists, an album's, playlist's or artist's page, or a search. */
+  music: (
+    view?: string,
+    opts: { list?: string; params?: string; search?: string } = {}
+  ) => {
+    const params = new URLSearchParams();
+    if (view) params.set('view', view);
+    if (opts.list) params.set('list', opts.list);
+    if (opts.params) params.set('params', opts.params);
+    if (opts.search) params.set('q', opts.search);
+    const query = params.toString();
+    return `/music${query ? `?${query}` : ''}`;
+  },
   live: (opts: { group?: string; view?: string } = {}) => {
     const params = new URLSearchParams();
     if (opts.group) params.set('group', opts.group);

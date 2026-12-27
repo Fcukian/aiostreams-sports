@@ -34,6 +34,8 @@ interface Actions {
   onStop(): void;
   onNext?: () => void;
   onPrevious?: () => void;
+  /** A song says who sings, keeps no window, and plays on behind other apps. */
+  song?: { artist: string; artwork: string | null };
 }
 
 /**
@@ -48,14 +50,20 @@ export function useNowPlaying(
   actions: Actions
 ) {
   const { client } = useSession();
-  const [discord] = useSetting(settings.app.discord['playing']);
-  const [pip] = useSetting(settings.app.pip);
-  const [background] = useSetting(settings.app.background);
+  const [onDiscord] = useSetting(settings.app.discord['playing']);
+  // A link is nobody else's business.
+  const discord = onDiscord && item.Type !== 'Video';
+  const [ownPip] = useSetting(settings.app.pip);
+  const [ownBackground] = useSetting(settings.app.background);
+  const pip = ownPip && !actions.song;
+  const background = ownBackground || !!actions.song;
   const show = useItem(item.SeriesId ?? item.Id!);
   const imdb = (item.Type === 'Episode' ? show.data : item)?.ProviderIds?.Imdb;
   const title = itemTitle(item);
-  const subtitle = itemSubtitle(item) || null;
+  const { song } = actions;
+  const subtitle = (song ? song.artist : itemSubtitle(item)) || null;
   const artwork =
+    song?.artwork ??
     backdropUrl(client, item, { maxWidth: 960 }) ??
     landscapeUrl(client, item, { maxWidth: 320 }) ??
     posterUrl(client, item, { maxWidth: 200 });

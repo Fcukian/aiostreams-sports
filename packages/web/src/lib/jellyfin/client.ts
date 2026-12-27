@@ -19,7 +19,7 @@ export function apiBase(): string {
   return origin + (mount && mount !== pathname ? mount : '/jellyfin');
 }
 
-function deviceId(): string {
+export function deviceId(): string {
   const app = currentHost().device?.()?.id;
   if (app) return app;
   const stored = storage.get<string>(DEVICE_KEY);
@@ -165,6 +165,8 @@ export class JellyfinClient {
     init: {
       query?: Query;
       body?: unknown;
+      /** Sent as it is, in place of a body. */
+      blob?: Blob;
       keepalive?: boolean;
       purpose?: Purpose;
       signal?: AbortSignal;
@@ -174,6 +176,7 @@ export class JellyfinClient {
       Authorization: this.authorization,
     };
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (init.blob) headers['Content-Type'] = init.blob.type;
     if (hinted.has(this.base))
       Object.assign(headers, hints(this.deviceName, init.purpose));
     let res: Response;
@@ -181,7 +184,9 @@ export class JellyfinClient {
       res = await fetch(this.url(path, init.query), {
         method,
         headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        body:
+          init.blob ??
+          (init.body === undefined ? undefined : JSON.stringify(init.body)),
         keepalive: init.keepalive,
         signal: init.signal,
       });

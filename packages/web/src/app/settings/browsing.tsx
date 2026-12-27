@@ -2,6 +2,7 @@ import { t } from '@lingui/core/macro';
 import { Select } from '@aiostreams/ui/select';
 import { Combobox } from '@aiostreams/ui/combobox';
 import { Switch } from '@/components/switch';
+import { useYouTubeOffered } from '@/features/youtube/account';
 import { phone, touchScreen } from '@/lib/device';
 import { useLiveTvView, useViews } from '@/lib/jellyfin/queries';
 import { libraryLabel } from '@/lib/format';
@@ -17,7 +18,10 @@ import {
   type LiveTvPlace,
   type PosterLine,
   type PosterSize,
+  type GuideLayout,
+  type GuideSize,
 } from '@/lib/settings';
+import { tvLayout } from '@/lib/device';
 import { SettingsCard } from './_components/settings-card';
 import { seconds, deviceOnly, DeviceOnly } from './_components/common';
 
@@ -41,7 +45,17 @@ function HomeCard() {
   );
   const [liveTv, setLiveTv] = useSetting(settings.interface.liveTv);
   const [rowLength, setRowLength] = useSetting(settings.interface.rowLength);
+  const [guideCompact, setGuideCompact] = useSetting(
+    settings.interface.guideCompact
+  );
+  const [guideLayout, setGuideLayout] = useSetting(
+    settings.interface.guideLayout
+  );
+  const [guideSize, setGuideSize] = useSetting(settings.interface.guideSize);
   const hasLiveTv = !!useLiveTvView().data;
+  const [youTube, setYouTube] = useSetting(settings.interface.youTube);
+  const [music, setMusic] = useSetting(settings.interface.music);
+  const hasYouTube = useYouTubeOffered();
 
   const featuredOptions = [
     option('resume', t`Continue watching`),
@@ -132,6 +146,25 @@ function HomeCard() {
         value={mergeNextUp}
         onValueChange={setMergeNextUp}
       />
+      {hasYouTube && (
+        <Switch
+          side="right"
+          // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
+          label="YouTube"
+          help={t`In the navigation, with this profile's own YouTube account.`}
+          value={youTube}
+          onValueChange={setYouTube}
+        />
+      )}
+      {hasYouTube && (
+        <Switch
+          side="right"
+          label={t`Music`}
+          help={t`YouTube Music in the navigation, with the same account as YouTube.`}
+          value={music}
+          onValueChange={setMusic}
+        />
+      )}
       {hasLiveTv && (
         <Select
           label={t`Live TV`}
@@ -143,6 +176,43 @@ function HomeCard() {
           ]}
           value={liveTv}
           onValueChange={(value) => setLiveTv(value as LiveTvPlace)}
+        />
+      )}
+      {hasLiveTv && (
+        <Select
+          label={t`TV guide layout`}
+          help={t`Where the picture and what is on go. Slim strip and Side panel show the most channels.`}
+          options={[
+            option('slim', t`Slim strip`),
+            option('picture', t`Picture first`),
+            option('wide', t`Wide picture`),
+            option('next', t`Now and next`),
+            option('side', t`Side panel`),
+          ]}
+          value={guideLayout}
+          onValueChange={(value) => setGuideLayout(value as GuideLayout)}
+        />
+      )}
+      {hasLiveTv && tvLayout() && (
+        <Select
+          label={t`TV guide size`}
+          help={t`Smaller sizes show more channels at once. Only Live TV changes, nothing else.`}
+          options={[
+            option('large', t`Large`),
+            option('medium', t`Medium`),
+            option('compact', t`Compact`),
+          ]}
+          value={guideSize}
+          onValueChange={(value) => setGuideSize(value as GuideSize)}
+        />
+      )}
+      {hasLiveTv && (
+        <Switch
+          side="right"
+          label={t`Compact TV guide`}
+          help={t`Fits more channels on the screen.`}
+          value={guideCompact}
+          onValueChange={setGuideCompact}
         />
       )}
     </SettingsCard>

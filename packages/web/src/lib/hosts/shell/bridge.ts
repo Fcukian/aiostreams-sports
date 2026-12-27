@@ -36,6 +36,13 @@ export type VideoOutput = 'mpv' | 'system' | 'compatibility';
 /** `external` marks what the player in its own window sends. */
 export type ShellMessage =
   | {
+      type: 'youtube-answer';
+      request: string;
+      /** 0 when YouTube wasn't reached. */
+      status: number;
+      body: string;
+    }
+  | {
       type: 'youtube-resolved';
       request: string;
       url: string | null;

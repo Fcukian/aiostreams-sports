@@ -562,6 +562,16 @@ export function useAllEpisodes(seriesId: string, enabled: boolean) {
   });
 }
 
+/** Every episode of a show, asked for when needed. */
+export function useEpisodesOf() {
+  const queryClient = useQueryClient();
+  const show = useShowOptions();
+  return (seriesId: string) =>
+    queryClient
+      .fetchQuery(show.episodes(seriesId, undefined))
+      .then((res) => res.Items ?? []);
+}
+
 /** The episode a show continues with. */
 export function useNextUpFor(seriesId: string, enabled: boolean) {
   return useQuery({ ...useShowOptions().nextUp(seriesId), enabled });

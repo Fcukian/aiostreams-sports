@@ -107,6 +107,13 @@ async function imageUrlFor(
  * Artwork is usually requested without a credential, which leaves the client
  * name unknown, so the user-agent is checked too.
  */
+/** A page on https can't show a picture from plain http, as many channel logos are. */
+const mixed = (req: Request, url: string): boolean =>
+  /^http:/i.test(url) &&
+  (req.secure ||
+    req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https' ||
+    /^https:/i.test(appConfig.bootstrap.baseUrl ?? ''));
+
 function shouldRelay(req: Request): boolean {
   if (appConfig.jellyfin.imageDelivery === 'never-relay') return false;
   if (appConfig.jellyfin.imageDelivery === 'relay') return true;
@@ -264,7 +271,7 @@ async function itemImage(req: Request, res: Response) {
     res.status(404).end();
     return;
   }
-  const relaying = shouldRelay(req);
+  const relaying = shouldRelay(req) || mixed(req, url);
   if (req.method === 'HEAD' && !relaying) {
     res.status(200).end();
     return;

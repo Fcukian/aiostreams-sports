@@ -41,6 +41,10 @@ const FEATURES = {
   history: 1,
   /** `/AIOStreams/PlayedUpTo/{id}`. */
   playedUpTo: 1,
+  /** `/AIOStreams/PlayedBefore/{season id}`. */
+  playedBefore: 1,
+  /** `/AIOStreams/YouTube/Account`. */
+  youtube: 1,
   /** A series rated `Likes=false` is dropped. */
   dropped: 1,
   /** `Refresh` in a PlaybackInfo body runs the addons again. */
@@ -53,6 +57,9 @@ const FEATURES = {
   fillers: 1,
   /** SyncPlay, and a watch party relay at `/party/v1`; `aiostreams.parties` says who it admits. */
   parties: 1,
+  /** `/AIOStreams/LiveTv/*`, and `Group` and `WithHidden` on `/LiveTv/Channels`. */
+  liveLayout: 1,
+  liveAlike: 1,
   /** CORS lets the `X-AIOStreams-*` headers through. */
   clientHints: 1,
 } as const;
@@ -73,7 +80,11 @@ export async function publicInfo(req: Request) {
       pinSignIn: appConfig.jellyfin.pinSignIn && !!mountOf(req),
       /** A user's own sign-in address, which signs in that user alone. */
       personal: !!req.jfMount?.profile,
-      features: FEATURES,
+      features: {
+        ...FEATURES,
+        /** `/AIOStreams/Sports/*`. */
+        ...(appConfig.jellyfin.sportsFeedUrl && { sports: 1 }),
+      },
       // Not Branding's CustomCss, which stock clients apply too.
       css: appConfig.branding.appCustomCss || null,
       community: appConfig.community.url,
