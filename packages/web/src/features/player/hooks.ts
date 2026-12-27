@@ -28,10 +28,15 @@ export interface Rest {
 }
 
 /** `pinned` keeps the controls up past their wait, until it no longer holds. */
-export function useIdle(ms: number, pinned: () => boolean): Rest {
+export function useIdle(
+  ms: number,
+  pinned: () => boolean,
+  /** False to open with the controls hidden, until something calls for them. */
+  awake = true
+): Rest {
   const keep = useLatest(pinned);
   const [rest] = React.useState(() => {
-    const shown = createLive(true);
+    const shown = createLive(awake);
     const idle = createLive(false);
     let away: ReturnType<typeof setTimeout> | undefined;
     let quiet: ReturnType<typeof setTimeout> | undefined;
@@ -80,8 +85,10 @@ export function useIdle(ms: number, pinned: () => boolean): Rest {
     };
   });
   React.useEffect(() => {
-    rest.wake();
+    if (awake) rest.wake();
+    else rest.stir();
     return rest.stop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- as it opens
   }, [rest]);
   return rest;
 }

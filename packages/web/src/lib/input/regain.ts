@@ -72,6 +72,9 @@ export function regainFocus(): () => void {
     if (!under || !shown(under)) return;
     const spot = last.get(under);
     if (!spot) return;
+    // A player's controls come up with focus, and stay hidden where they were.
+    if (under.querySelector('[data-ui=player-controls]:not([data-visible])'))
+      return;
     const dy = pageScroll() - spot.scrolled;
     const { x, y, width, height } = spot.at;
     const to =

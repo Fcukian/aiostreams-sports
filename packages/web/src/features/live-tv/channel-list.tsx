@@ -5,13 +5,16 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { useSession } from '@/lib/jellyfin/session';
 import { posterUrl } from '@/lib/artwork/urls';
 import { airTime } from '@/lib/format';
-import { move, runAction } from '@/lib/input';
+import { focusOn, move, runAction } from '@/lib/input';
 import { airedShare, airingAt, startOf, useSchedules } from './live-tv';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { CachedImage } from '@/components/cached-image';
+import { ChannelLogo } from './channel-logo';
+import { ChannelMarks } from './channel-marks';
 import { useOpenItemMenu } from '@/components/media/item-menu';
 
-export const ROW_HEIGHT = 76;
+const ROW_HEIGHT = 76;
+/** Over the video on a TV, read from across the room with nothing beside it. */
+const BIG_ROW_HEIGHT = 88;
 /** Rows drawn past each edge, so a quick scroll shows no gap. */
 export const OVERSCAN = 6;
 /** Rows of programmes asked for together. */
@@ -79,11 +82,16 @@ export function useKeyFocus<T extends { row: number }>(
   return [focus, go] as const;
 }
 
-function visibleRows(scrollTop: number, height: number, total: number) {
-  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+function visibleRows(
+  scrollTop: number,
+  height: number,
+  total: number,
+  rowHeight: number
+) {
+  const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
   const last = Math.min(
     total - 1,
-    Math.ceil((scrollTop + height) / ROW_HEIGHT) + OVERSCAN
+    Math.ceil((scrollTop + height) / rowHeight) + OVERSCAN
   );
   return { first, last };
 }
@@ -103,7 +111,10 @@ export function ChannelList({
   onActive,
   onPlay,
   onRange,
+  autoFocus = false,
+  big = false,
   onLeaveUp = () => void move('up'),
+  onLeft = () => void move('left'),
   className,
 }: {
   channels: BaseItemDto[];
@@ -116,11 +127,17 @@ export function ChannelList({
   onActive?(index: number): void;
   onPlay(channel: BaseItemDto): void;
   onRange(first: number, last: number): void;
+  /** Takes the keys as it shows, in place of what had them. */
+  autoFocus?: boolean;
+  big?: boolean;
   /** Up from the first row, which goes to what is above where not given. */
   onLeaveUp?: () => void;
+  /** Left, which goes to what is beside where not given. */
+  onLeft?: () => void;
   className?: string;
 }) {
   const scroller = React.useRef<HTMLDivElement>(null);
+  const rowHeight = big ? BIG_ROW_HEIGHT : ROW_HEIGHT;
   const [view, setView] = React.useState({ top: 0, height: 0 });
   const openMenu = useOpenItemMenu();
   const [focus, setFocus] = useKeyFocus(placed, (next) => onActive?.(next.row));
@@ -145,7 +162,12 @@ export function ChannelList({
     };
   }, []);
 
-  const { first, last } = visibleRows(view.top, view.height, total);
+  React.useEffect(() => {
+    if (autoFocus && scroller.current) focusOn(scroller.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it shows
+  }, []);
+
+  const { first, last } = visibleRows(view.top, view.height, total, rowHeight);
   const latestRange = React.useRef(onRange);
   latestRange.current = onRange;
   React.useEffect(() => {
@@ -155,14 +177,14 @@ export function ChannelList({
   React.useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !el.clientHeight) return;
-    const top = active * ROW_HEIGHT;
-    const margin = EDGE_ROWS * ROW_HEIGHT;
+    const top = active * rowHeight;
+    const margin = EDGE_ROWS * rowHeight;
     if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
-    else if (top + ROW_HEIGHT + margin > el.scrollTop + el.clientHeight)
-      el.scrollTop = top + ROW_HEIGHT + margin - el.clientHeight;
-  }, [active]);
+    else if (top + rowHeight + margin > el.scrollTop + el.clientHeight)
+      el.scrollTop = top + rowHeight + margin - el.clientHeight;
+  }, [active, rowHeight]);
 
-  const pageRows = Math.max(1, Math.floor(view.height / ROW_HEIGHT) - 1);
+  const pageRows = Math.max(1, Math.floor(view.height / rowHeight) - 1);
   const go = (index: number) =>
     setFocus({ row: Math.max(0, Math.min(total - 1, index)) });
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -178,7 +200,9 @@ export function ChannelList({
         break;
       case 'ArrowLeft':
       case 'ArrowRight':
-        move(e.key === 'ArrowLeft' ? 'left' : 'right');
+        if (e.key === 'ArrowRight') move('right');
+        // The key that opened the list, still held, stays in it.
+        else if (!e.repeat) onLeft();
         break;
       case 'PageDown':
         go(active + pageRows);
@@ -224,13 +248,14 @@ export function ChannelList({
           now={now}
           active={i === active}
           playing={channel.Id === playingId}
+          big={big}
         />
       ) : (
         <div
           key={`loading-${i}`}
           aria-hidden
           className="absolute inset-x-0 px-2 py-2"
-          style={{ top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
+          style={{ top: i * rowHeight, height: rowHeight }}
         >
           <div className="h-full animate-pulse rounded-xl bg-white/5" />
         </div>
@@ -245,6 +270,7 @@ export function ChannelList({
       role="listbox"
       tabIndex={0}
       data-focus="own"
+      data-holds
       aria-label={t`Channels`}
       aria-activedescendant={
         channels[active] ? `channel-${channels[active].Id}` : undefined
@@ -275,10 +301,15 @@ export function ChannelList({
           e.clientX || e.clientY || !box
             ? e
             : { clientX: box.left + 24, clientY: box.bottom };
-        openMenu({ item: channel }, at);
+        const programme = airingAt(
+          schedules.get(channel.Id!) ??
+            (channel.CurrentProgram ? [channel.CurrentProgram] : []),
+          now
+        );
+        openMenu({ item: channel, programme }, at);
       }}
     >
-      <div className="relative" style={{ height: total * ROW_HEIGHT }}>
+      <div className="relative" style={{ height: total * rowHeight }}>
         {rows}
       </div>
     </div>
@@ -292,6 +323,7 @@ const ChannelRow = React.memo(function ChannelRow({
   now,
   active,
   playing,
+  big,
 }: {
   index: number;
   channel: BaseItemDto;
@@ -299,8 +331,11 @@ const ChannelRow = React.memo(function ChannelRow({
   now: number;
   active: boolean;
   playing: boolean;
+  big: boolean;
 }) {
   const { client } = useSession();
+  const rowHeight = big ? BIG_ROW_HEIGHT : ROW_HEIGHT;
+  const small = big ? 'text-sm' : 'text-xs';
   const logo = posterUrl(client, channel, { maxWidth: 96 });
   const current =
     (programmes && airingAt(programmes, now)) ??
@@ -317,7 +352,7 @@ const ChannelRow = React.memo(function ChannelRow({
       data-active={active || undefined}
       data-playing={playing || undefined}
       className="absolute inset-x-0 cursor-pointer px-1 py-1"
-      style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}
+      style={{ top: index * rowHeight, height: rowHeight }}
     >
       <div
         data-focus-frame={active || undefined}
@@ -326,24 +361,20 @@ const ChannelRow = React.memo(function ChannelRow({
           active ? 'bg-white/10' : 'hover:bg-white/5'
         )}
       >
-        <span
-          data-name="number"
-          className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]"
-        >
-          {channel.ChannelNumber}
-        </span>
-        <div className="relative flex h-11 w-[4.5rem] flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5">
-          {logo ? (
-            <CachedImage
-              src={logo}
-              alt=""
-              className="h-full w-full object-contain p-1"
-            />
-          ) : (
-            <span className="text-xs font-semibold text-[--muted]">
-              {(channel.Name ?? '').slice(0, 3)}
-            </span>
+        <div
+          className={cn(
+            'relative flex flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5',
+            big ? 'h-14 w-[5.5rem]' : 'h-11 w-[4.5rem]'
           )}
+        >
+          <ChannelLogo
+            src={logo}
+            fallback={
+              <span className="text-xs font-semibold text-[--muted]">
+                {(channel.Name ?? '').slice(0, 3)}
+              </span>
+            }
+          />
           {playing && (
             <span
               data-name="playing"
@@ -352,7 +383,12 @@ const ChannelRow = React.memo(function ChannelRow({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="flex items-center gap-1.5 truncate text-sm font-semibold">
+          <p
+            className={cn(
+              'flex items-center gap-1.5 truncate font-semibold',
+              big ? 'text-lg leading-tight' : 'text-sm'
+            )}
+          >
             <span className="truncate">{channel.Name}</span>
             {channel.UserData?.IsFavorite && (
               <BiSolidHeart
@@ -360,10 +396,14 @@ const ChannelRow = React.memo(function ChannelRow({
                 className="flex-none text-xs text-[--muted]"
               />
             )}
+            <ChannelMarks channel={channel} />
           </p>
           {current ? (
             <>
-              <p data-name="now" className="truncate text-xs text-gray-300">
+              <p
+                data-name="now"
+                className={cn('truncate text-gray-300', small)}
+              >
                 {current.Name}
               </p>
               <div className="mt-1 h-0.5 overflow-hidden rounded-full bg-white/10">
@@ -377,7 +417,7 @@ const ChannelRow = React.memo(function ChannelRow({
           {next && (
             <p
               data-name="next"
-              className="mt-0.5 truncate text-xs text-[--muted]"
+              className={cn('mt-0.5 truncate text-[--muted]', small)}
             >
               {nextAt && <span className="tabular-nums">{nextAt} </span>}
               {next.Name}

@@ -13,7 +13,12 @@ import {
   buildProgramItem,
   channelNumberOf,
   isChannel,
-  programmesFor,
+  liveChannelKey,
+  marksOf,
+  stationGuides,
+  stationMeta,
+  stationName,
+  type Station,
   programmesOf,
   buildPlaylistsFolder,
   JellyfinPlaylistRepository,
@@ -160,6 +165,15 @@ export async function caughtUpOn(
   return aired.every((ref) => rows.get(itemKeyFor(ref))?.played);
 }
 
+/** A channel's marks, for the app to draw as badges. */
+const marked = (item: JellyfinItem, station: Station | undefined) =>
+  station
+    ? {
+        ...item,
+        aiostreams: { ...(item.aiostreams as object), ...marksOf(station) },
+      }
+    : item;
+
 /** A channel with its number and what airs on it now, from its own schedule or its guide page. */
 export async function channelItem(
   ctx: JellyfinRequestContext,
@@ -167,48 +181,57 @@ export async function channelItem(
   playstate?: WatchStateRow
 ): Promise<JellyfinItem> {
   const now = Date.now();
-  const scope = ctx.scope();
+  const { engine, scope, layout, stations } = await ctx.live();
+  const station = stations.get(liveChannelKey(meta));
   const airing =
     airingAt(programmesOf(meta), now) ??
     airingAt(
-      (
-        await programmesFor(await ctx.engine(), scope, [meta], now, now + 1)
-      ).get(`${meta.type}|${meta.id}`)?.programmes ?? [],
+      (await stationGuides(engine, scope, stations, [meta], now, now + 1)).get(
+        liveChannelKey(meta)
+      )?.programmes ?? [],
       now
     );
-  return buildChannelItem(ctx.build, meta, {
-    number: await channelNumberOf(scope, meta),
-    airing,
-    playstate,
-  });
+  const named = station
+    ? { ...meta, name: stationName(layout, station) }
+    : meta;
+  return marked(
+    buildChannelItem(ctx.build, named, {
+      number: await channelNumberOf(scope, meta),
+      airing,
+      playstate,
+    }),
+    station
+  );
 }
 
-/** Listed channels with what is on each now, read from their guide pages together. */
-export async function channelListItems(
+/** Listed stations with what is on each now, read from their guide pages together. */
+export async function stationItems(
   ctx: JellyfinRequestContext,
-  channels: { meta: MetaPreview; number?: string }[],
+  listed: Station[],
   current = true
 ): Promise<JellyfinItem[]> {
   const now = Date.now();
+  const { engine, scope, layout, stations } = await ctx.live();
   const guide = current
-    ? await programmesFor(
-        await ctx.engine(),
-        ctx.scope(),
-        channels.map((c) => c.meta),
+    ? await stationGuides(
+        engine,
+        scope,
+        stations,
+        listed.map((s) => s.listed.meta),
         now,
         now + 1
       )
     : undefined;
   return attachUserData(
     ctx,
-    channels.map(({ meta, number }) =>
-      buildChannelItem(ctx.build, meta, {
-        number,
-        airing: airingAt(
-          guide?.get(`${meta.type}|${meta.id}`)?.programmes ?? [],
-          now
-        ),
-      })
+    listed.map((station) =>
+      marked(
+        buildChannelItem(ctx.build, stationMeta(layout, station), {
+          number: station.listed.number,
+          airing: airingAt(guide?.get(station.key)?.programmes ?? [], now),
+        }),
+        station
+      )
     )
   );
 }
@@ -225,9 +248,10 @@ async function programItem(
   const programme =
     own ??
     (
-      await programmesFor(
+      await stationGuides(
         await ctx.engine(),
         ctx.scope(),
+        (await ctx.live()).stations,
         [channelMeta],
         d.at,
         d.at + 1

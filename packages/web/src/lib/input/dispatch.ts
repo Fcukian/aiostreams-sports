@@ -212,8 +212,9 @@ function takesHold(e: KeyboardEvent, input: string): boolean {
     holding = null;
   }
   const target = e.target instanceof Element ? e.target : null;
-  if (!holdable(input) || isTextField(target) || inKeyedList(target))
-    return false;
+  // A list that says so opens a menu for what is held, as a page's own do.
+  const popup = inKeyedList(target) && !target?.matches('[data-holds]');
+  if (!holdable(input) || isTextField(target) || popup) return false;
   swallow(e);
   holding = {
     key: e.key,
