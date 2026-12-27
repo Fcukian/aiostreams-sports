@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import type { JellyfinClient } from '@/lib/jellyfin/client';
-import { currentHost } from '@/lib/hosts';
+import { currentHost, type YouTubeStream } from '@/lib/hosts';
 import type { SourceInfo } from '@/lib/jellyfin/types';
 
 /**
@@ -61,8 +61,8 @@ export const needsAppPlayer = (source: SourceInfo) =>
   !!source.aiostreams?.torrent ||
   !!requiredHeaders(source);
 
-async function youTubeStream(id: string): Promise<string | null> {
-  return (await currentHost().resolveYouTube?.(id))?.url ?? null;
+async function youTubeStream(id: string): Promise<YouTubeStream | null> {
+  return (await currentHost().resolveYouTube?.(id)) ?? null;
 }
 
 export async function playerUrl(
@@ -71,7 +71,9 @@ export async function playerUrl(
   source: SourceInfo
 ): Promise<string | null> {
   const id = source.aiostreams?.ytId;
-  return id ? youTubeStream(id) : directUrl(client, itemId, source);
+  return id
+    ? ((await youTubeStream(id))?.url ?? null)
+    : directUrl(client, itemId, source);
 }
 
 /** Asked for on every play, as YouTube's links expire. */
