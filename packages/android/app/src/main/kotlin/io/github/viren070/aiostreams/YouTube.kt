@@ -2,6 +2,7 @@ package io.github.viren070.aiostreams
 
 import io.github.viren070.aiostreams.logs.AppLog
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -20,7 +21,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /** A YouTube video's stream for a trailer, asked as the desktop app's `core/src/youtube.rs` asks. */
 class YouTube(private val send: (JsonObject) -> Unit) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "youtube") }
+    private val asks = Executors.newFixedThreadPool(3) { Thread(it, "youtube-ask") }
     private val client = OkHttpClient()
+    // Followed, a redirect could carry an account's token to another site.
+    private val asking = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
 
     private class Client(
         val name: String,
@@ -48,7 +56,69 @@ class YouTube(private val send: (JsonObject) -> Unit) {
         })
     }
 
-    fun release() = worker.shutdownNow()
+    /** A question the page has for YouTube, which answers no other site's pages. */
+    class Ask(
+        val path: String,
+        /** JSON to post; without it the path is read. */
+        val body: String?,
+        val token: String?,
+        /** Answers with only the text from each place this is in, as scripts run to megabytes. */
+        val find: String?,
+        /** Asked of YouTube Music's catalogue, which turns the TV sign-in's token down. */
+        val music: Boolean = false,
+    ) {
+        val origin get() = if (music) "https://music.youtube.com" else "https://www.youtube.com"
+
+        /** Null for anything but the parts of youtube.com the page may ask. */
+        val url: String?
+            get() = path.takeIf { p -> ASKED.any(p::startsWith) && ".." !in p && p.none { it in "\\@\r\n" } }
+                ?.let { "$origin$it" }
+    }
+
+    fun ask(request: String, ask: Ask) = asks.execute {
+        val (status, body) = runCatching { answer(ask) }
+            .onFailure { AppLog.w(TAG, "ask", it) }
+            .getOrDefault(0 to "")
+        send(buildJsonObject {
+            put("type", "youtube-answer")
+            put("request", request)
+            put("status", status)
+            put("body", body)
+        })
+    }
+
+    private fun answer(ask: Ask): Pair<Int, String> {
+        val url = ask.url ?: return 0 to ""
+        val request = Request.Builder().url(url)
+            .header("User-Agent", if (ask.music) WEB_AGENT else TV_AGENT)
+            .header("Referer", ask.origin + if (ask.music) "/" else "/tv")
+            .header("Accept-Language", "en-US")
+            // Without it Europe is sent to a consent page.
+            .header("Cookie", "SOCS=CAI")
+            .apply {
+                ask.body?.let {
+                    post(it.toRequestBody("application/json".toMediaType()))
+                    header("Origin", ask.origin)
+                    ask.token?.takeUnless { ask.music }?.let { token -> header("Authorization", "Bearer $token") }
+                }
+            }
+            .build()
+        return asking.newCall(request).execute().use { response ->
+            val text = response.body.string()
+            response.code to (ask.find?.let { found(text, it) } ?: text)
+        }
+    }
+
+    private fun found(text: String, find: String): String =
+        generateSequence(text.indexOf(find)) { text.indexOf(find, it + find.length) }
+            .takeWhile { it >= 0 }
+            .take(8)
+            .joinToString("\n") { text.substring(it, minOf(text.length, it + AROUND)) }
+
+    fun release() {
+        worker.shutdownNow()
+        asks.shutdownNow()
+    }
 
     private fun ask(client: Client, videoId: String): Stream? {
         var visitor: String? = null
@@ -72,13 +142,15 @@ class YouTube(private val send: (JsonObject) -> Unit) {
     }
 
     /** The original audio's language, which a manifest with dubs doesn't mark. */
-    private fun originalLanguage(streaming: JsonObject): String? =
-        (streaming["adaptiveFormats"] as? JsonArray)?.firstNotNullOfOrNull { format ->
-            val track = (format as? JsonObject)?.get("audioTrack") as? JsonObject
-            // Such as `en-US.4`.
-            track?.takeIf { it["audioIsDefault"]?.jsonPrimitive?.booleanOrNull == true }
-                ?.get("id")?.jsonPrimitive?.contentOrNull?.substringBefore('.')
-        }
+    private fun originalLanguage(streaming: JsonObject): String? {
+        val tracks = (streaming["adaptiveFormats"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("audioTrack") as? JsonObject }
+        // The default can be a dub, where YouTube takes the viewer to want one.
+        val track = tracks.find { it["displayName"]?.jsonPrimitive?.contentOrNull?.contains("original", ignoreCase = true) == true }
+            ?: tracks.find { it["audioIsDefault"]?.jsonPrimitive?.booleanOrNull == true }
+        // Such as `en-US.4`.
+        return track?.get("id")?.jsonPrimitive?.contentOrNull?.substringBefore('.')
+    }
 
     private fun player(client: Client, videoId: String, visitor: String?): JsonObject {
         val body = buildJsonObject {
@@ -115,6 +187,16 @@ class YouTube(private val send: (JsonObject) -> Unit) {
 
     private companion object {
         const val TAG = "youtube"
+
+        /** What YouTube's app for TVs calls itself, whose sign-in with a code this is. */
+        const val TV_AGENT =
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
+        const val WEB_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+        val ASKED = listOf("/tv", "/s/", "/o/oauth2/", "/youtubei/v1/")
+
+        /** How much is kept around each `find`. */
+        const val AROUND = 400
         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
 
         val CLIENTS = listOf(

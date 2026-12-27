@@ -1,4 +1,4 @@
-import type { YouTubeStream } from '..';
+import type { YouTubeQuestion, YouTubeStream } from '..';
 import { ask } from './bridge';
 
 let requests = 0;
@@ -13,4 +13,14 @@ export function resolveYouTube(id: string): Promise<YouTubeStream | null> {
       url ? { url, originalLanguage } : null
     )
     .catch(() => null);
+}
+
+export async function askYouTube(question: YouTubeQuestion) {
+  const request = String(++requests);
+  const { status, body } = await ask(
+    { type: 'youtube-ask', request, ...question },
+    'youtube-answer',
+    { timeoutMs: 25_000, matches: (m) => m.request === request }
+  );
+  return { status, body };
 }

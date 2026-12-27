@@ -49,6 +49,106 @@ const CLIENTS: &[Client] = &[
     },
 ];
 
+/// What YouTube's app for TVs calls itself, whose sign-in with a code this is.
+const TV_AGENT: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+
+const WEB_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+
+/// The only parts of youtube.com the page may ask.
+const ASKED: &[&str] = &["/tv", "/s/", "/o/oauth2/", "/youtubei/v1/"];
+/// How much is kept around each `find`.
+const AROUND: usize = 400;
+
+/// A question the page has for YouTube, which answers no other site's pages.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Ask {
+    path: String,
+    /// JSON to post; without it the path is read.
+    body: Option<String>,
+    token: Option<String>,
+    /// Asked of YouTube Music's catalogue, which turns the TV sign-in's token down.
+    #[serde(default)]
+    music: bool,
+    /// Answers with only the text from each place this is in, as scripts run to megabytes.
+    find: Option<String>,
+}
+
+impl Ask {
+    fn origin(&self) -> &'static str {
+        if self.music {
+            "https://music.youtube.com"
+        } else {
+            "https://www.youtube.com"
+        }
+    }
+
+    fn url(&self) -> Option<String> {
+        let plain = !self.path.contains("..") && !self.path.contains(['\\', '@', '\r', '\n']);
+        (plain && ASKED.iter().any(|p| self.path.starts_with(p)))
+            .then(|| format!("{}{}", self.origin(), self.path))
+    }
+
+    pub fn answer(&self) -> Result<(u16, String), String> {
+        let url = self.url().ok_or("not asked of YouTube")?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .into();
+        let mut response = match &self.body {
+            Some(body) => {
+                let mut request = agent
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", if self.music { WEB_AGENT } else { TV_AGENT })
+                    .header("Origin", self.origin())
+                    .header(
+                        "Referer",
+                        format!("{}{}", self.origin(), if self.music { "/" } else { "/tv" }),
+                    )
+                    .header("Cookie", "SOCS=CAI");
+                if let Some(token) = self.token.as_ref().filter(|_| !self.music) {
+                    request = request.header("Authorization", format!("Bearer {token}"));
+                }
+                request.send(body.as_str())
+            }
+            None => agent
+                .get(&url)
+                .header("User-Agent", TV_AGENT)
+                .header("Referer", "https://www.youtube.com/tv")
+                .header("Accept-Language", "en-US")
+                // Without it Europe is sent to a consent page.
+                .header("Cookie", "SOCS=CAI")
+                .call(),
+        }
+        .map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(32 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        Ok((
+            status,
+            match &self.find {
+                Some(find) => found(&text, find),
+                None => text,
+            },
+        ))
+    }
+}
+
+fn found(text: &str, find: &str) -> String {
+    text.match_indices(find)
+        .take(8)
+        .map(|(at, _)| text[at..].chars().take(AROUND).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub struct Stream {
     pub url: String,
     pub original_language: Option<String>,
@@ -112,11 +212,20 @@ fn ask(agent: &ureq::Agent, client: &Client, video_id: &str) -> Result<Option<St
 
 /// The original audio's id, such as `en-US.4`, which a manifest with dubs doesn't mark.
 fn original_audio(streaming: &Value) -> Option<&str> {
-    streaming["adaptiveFormats"]
-        .as_array()?
-        .iter()
-        .map(|format| &format["audioTrack"])
-        .find(|track| track["audioIsDefault"] == true)?["id"]
+    let formats = streaming["adaptiveFormats"].as_array()?;
+    let track = |fits: fn(&Value) -> bool| {
+        formats
+            .iter()
+            .map(|format| &format["audioTrack"])
+            .find(|track| fits(track))
+    };
+    // The default can be a dub, where YouTube takes the viewer to want one.
+    track(|t| {
+        t["displayName"]
+            .as_str()
+            .is_some_and(|name| name.to_lowercase().contains("original"))
+    })
+    .or_else(|| track(|t| t["audioIsDefault"] == true))?["id"]
         .as_str()
 }
 
@@ -260,4 +369,52 @@ fn player(
         .read_to_string()
         .map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_only_youtube() {
+        let url = |path: &str| {
+            Ask {
+                path: path.into(),
+                body: None,
+                token: None,
+                music: false,
+                find: None,
+            }
+            .url()
+        };
+        assert_eq!(url("/tv").as_deref(), Some("https://www.youtube.com/tv"));
+        assert!(url("/youtubei/v1/browse?prettyPrint=false").is_some());
+        for path in ["/watch?v=1", "/tv@evil.com", "//evil.com/", "/s/../o", "tv"] {
+            assert_eq!(url(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn finds_the_original_audio_among_dubs() {
+        let track = |id: &str, name: &str, default: bool| json!({ "audioTrack": { "id": id, "displayName": name, "audioIsDefault": default } });
+        let formats = |tracks: Vec<Value>| json!({ "adaptiveFormats": tracks });
+        let dubbed = formats(vec![
+            json!({ "itag": 137 }),
+            track("hi.10", "Hindi", true),
+            track("en.4", "English original", false),
+        ]);
+        assert_eq!(original_audio(&dubbed), Some("en.4"));
+        let unnamed = formats(vec![
+            track("hi.10", "Hindi", false),
+            track("en.4", "English", true),
+        ]);
+        assert_eq!(original_audio(&unnamed), Some("en.4"));
+        assert_eq!(original_audio(&json!({})), None);
+    }
+
+    #[test]
+    fn keeps_only_what_is_looked_for() {
+        assert_eq!(found("aa id:1 bb id:2", "id:"), "id:1 bb id:2\nid:2");
+        assert_eq!(found("nothing", "id:"), "");
+    }
 }

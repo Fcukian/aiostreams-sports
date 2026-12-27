@@ -10,18 +10,19 @@ import {
   type PlaybackPrefs,
 } from '@/lib/jellyfin/user-config';
 import type { BaseItemDto, SourceInfo } from '@/lib/jellyfin/types';
-import { currentHost } from '@/lib/hosts';
+import { currentHost, type YouTubeStream } from '@/lib/hosts';
 import { useAppPip } from '@/lib/hosts/shell/pip';
 import { useAction } from '@/lib/input';
 import { settings, useSetting } from '@/lib/settings';
 import { navigate, to } from '@/lib/paths';
-import { endNowPlaying } from '@/lib/playback/now-playing';
+import { endNowPlaying, useNowPlaying } from '@/lib/playback/now-playing';
 import {
   canMinimise,
   closePlayback,
   minimisePlayback,
   stopPlayback,
 } from '@/lib/playback/session';
+import { asMade } from '@/lib/playback/original-audio';
 import { useYouTubeStream } from '@/lib/playback/stream';
 import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory } from '@/lib/playback/engine';
@@ -106,6 +107,8 @@ export function LinkPage({
           view={view}
         />
       );
+    if (link.kind === 'youtube' && !currentHost().resolveYouTube)
+      return <YouTubeEmbed id={link.id} name={link.name} view={view} />;
     if (link.kind === 'youtube')
       return <YouTubeLink id={link.id} name={link.name} view={view} />;
     if (engineSource)
@@ -202,7 +205,62 @@ function YouTubeLink({
       </Unplayed>
     );
   }
-  return <LinkPlayer name={name} url={stream.data} view={view} />;
+  return (
+    <LinkPlayer
+      name={name}
+      url={stream.data.url}
+      youTube={stream.data}
+      view={view}
+    />
+  );
+}
+
+/** YouTube's own player, as its streams open for no other page. */
+function YouTubeEmbed({
+  id,
+  name,
+  view,
+}: {
+  id: string;
+  name: string;
+  view: LinkView;
+}) {
+  useAction('back', view.stop);
+  return (
+    <Unplayed name={name} view={view}>
+      <div className="fixed inset-0 z-20 flex flex-col bg-black">
+        <div className="flex flex-none items-center gap-3 p-3">
+          <Button
+            intent="gray-subtle"
+            className="rounded-full"
+            leftIcon={<BiArrowBack className="rtl:-scale-x-100" />}
+            autoFocus
+            onClick={view.stop}
+          >
+            <Trans>Back</Trans>
+          </Button>
+          <p className="min-w-0 flex-1 truncate font-medium">{name}</p>
+          <a
+            href={`https://www.youtube.com/watch?v=${id}`}
+            target="_blank"
+            rel="noreferrer"
+            className="flex-none text-sm text-[--muted] underline hover:text-white"
+          >
+            <Trans>Open on YouTube</Trans>
+          </a>
+        </div>
+        <iframe
+          data-ui="youtube-embed"
+          title={name}
+          src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1`}
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+          className="min-h-0 w-full flex-1 border-0"
+        />
+      </div>
+    </Unplayed>
+  );
 }
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
@@ -373,15 +431,25 @@ interface LinkPlayerProps {
   /** The app's engine serving it, whose stats get a page. */
   stream?: EngineStream;
   startMs?: number;
+  /** Where it is a YouTube video, which can come dubbed. */
+  youTube?: YouTubeStream;
   view: LinkView;
   /** Loads it again from there. */
   onReload?(positionMs: number): void;
 }
 
 function LinkPlayer(props: LinkPlayerProps) {
-  const prefs = usePlaybackPrefs();
-  if (prefs.isLoading) return <Waiting name={props.name} view={props.view} />;
-  return <PlayedLink {...props} prefs={prefs.prefs} />;
+  const { prefs, isLoading } = usePlaybackPrefs();
+  const { youTube } = props;
+  const played = React.useMemo(
+    () =>
+      youTube
+        ? asMade(prefs, youTube.originalLanguage, navigator.language)
+        : prefs,
+    [prefs, youTube]
+  );
+  if (isLoading) return <Waiting name={props.name} view={props.view} />;
+  return <PlayedLink {...props} prefs={played} />;
 }
 
 /** The host's player beneath the page, else the page's own video, behind the title until the first frame. */
@@ -429,6 +497,10 @@ function PlayedLink({
     [stream, onReload, position]
   );
   useKeepAwake(player, !hostPlayer);
+  // Without being told, a TV takes it that nothing plays, and its screensaver
+  // comes over the video. It has no id, being nothing of the server's.
+  const told = React.useMemo(() => ({ ...item, Id: '' }), [item]);
+  useNowPlaying(told, player, { onStop: view.stop });
   const { started, error } = player.state;
   const pip = useAppPip();
   const failure = error ?? '';
