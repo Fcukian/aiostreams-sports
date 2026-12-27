@@ -3,6 +3,7 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { useSession } from '@/lib/jellyfin/session';
 import { backdropUrl, logoUrl } from '@/lib/artwork/urls';
 import { itemSubtitle, itemTitle } from '@/lib/format';
+import { tvLayout } from '@/lib/device';
 import { CachedImage } from '@/components/cached-image';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 
@@ -29,7 +30,8 @@ export function Cover({
   React.useEffect(() => {
     if (!hidden) setGone(false);
   }, [hidden]);
-  if (gone) return null;
+  // A TV can leave the fade unfinished, with the cover over the video.
+  if (gone || (hidden && tvLayout())) return null;
 
   const backdrop = item ? backdropUrl(client, item, { maxWidth: 1920 }) : null;
   const logoSrc = item ? logoUrl(client, item, { maxWidth: 640 }) : null;

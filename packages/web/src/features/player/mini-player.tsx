@@ -17,7 +17,7 @@ import {
   expandPlayback,
 } from '@/lib/playback/session';
 import { setDockedVideoShown, useDock } from '@/lib/playback/dock';
-import { useVideoHole, type Box } from '@/lib/playback/video-hole';
+import { fadeMask, useVideoHole, type Box } from '@/lib/playback/video-hole';
 import { useDocumentPip } from '@/lib/playback/document-pip';
 import { settings, useSetting, type MiniCorner } from '@/lib/settings';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
@@ -691,9 +691,14 @@ function DockedPlayer({
   const loading = useLoading(player);
   const shown = !error && !loading && box.width > 0;
   const radius = React.useMemo(
-    () => parseFloat(getComputedStyle(dock).borderTopLeftRadius) || 0,
-    [dock]
+    () =>
+      (parseFloat(getComputedStyle(dock).borderTopLeftRadius) || 0) *
+      // The page it is in can be drawn smaller than it is laid out.
+      (dock.offsetWidth ? box.width / dock.offsetWidth : 1),
+    [dock, box.width]
   );
+  /** The share of it that fades into the page, which draws that itself over an app's video. */
+  const fade = Number(dock.dataset.fade ?? 0);
   const setFrame = player?.setFrame;
   const latestSetFrame = React.useRef(setFrame);
   latestSetFrame.current = setFrame;
@@ -732,8 +737,9 @@ function DockedPlayer({
       transform: `translate(${box.x}px, ${box.y}px)`,
       borderRadius: `${radius}px`,
       opacity: shown ? undefined : 0,
+      ...(fade ? fadeMask(box, box, fade) : undefined),
     });
-  }, [onVideoPlace, box, radius, shown]);
+  }, [onVideoPlace, box, radius, shown, fade]);
   return (
     <div
       data-ui="docked-player"

@@ -8,13 +8,21 @@ import { airTime, clockTime } from '@/lib/format';
 import { move, runAction } from '@/lib/input';
 import { caughtUp, endOf, startOf } from '@/features/live-tv/live-tv';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { CachedImage } from '@/components/cached-image';
+import { ChannelLogo } from '@/features/live-tv/channel-logo';
+import { ChannelMarks } from '@/features/live-tv/channel-marks';
 import { OVERSCAN, useKeyFocus } from '@/features/live-tv/channel-list';
 import { useOpenItemMenu } from '@/components/media/item-menu';
 
+/** A row's height, and in the compact guide. */
 const ROW = 64;
+const COMPACT_ROW = 48;
+const guideRow = (compact: boolean) => (compact ? COMPACT_ROW : ROW);
+/** Left held this long goes back in time rather than to the groups. */
+const HOLD_MS = 600;
 const RULER = 32;
-const CHANNEL_COLUMN = 264;
+/** A phone's width, where the programmes need the room more. */
+const NARROW = window.innerWidth < 700;
+const CHANNEL_COLUMN = NARROW ? 216 : 352;
 const PX_PER_MINUTE = 5;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -47,7 +55,14 @@ const PLACEHOLDER_ROWS = [
   [2, 2, 1, 2, 3],
 ];
 
-export function GuidePlaceholder({ className }: { className?: string }) {
+export function GuidePlaceholder({
+  compact,
+  className,
+}: {
+  compact: boolean;
+  className?: string;
+}) {
+  const row = guideRow(compact);
   const halfHour = 30 * PX_PER_MINUTE;
   return (
     <div
@@ -57,12 +72,11 @@ export function GuidePlaceholder({ className }: { className?: string }) {
     >
       <div style={{ height: RULER }} />
       {Array.from({ length: 12 }, (_, i) => (
-        <div key={i} className="flex" style={{ height: ROW }}>
+        <div key={i} className="flex" style={{ height: row }}>
           <div
             className="flex flex-none items-center gap-2 pe-2"
             style={{ width: CHANNEL_COLUMN }}
           >
-            <span className="w-8 flex-none" />
             <div className="h-10 w-16 flex-none rounded-md bg-white/5" />
             <div className="h-3 flex-1 rounded-full bg-white/5" />
           </div>
@@ -139,6 +153,9 @@ export function Guide({
   onPlay,
   onRange,
   onLeaveUp,
+  onGroups,
+  onDay,
+  compact,
   reminded,
   className,
 }: {
@@ -154,9 +171,15 @@ export function Guide({
   onRange(first: number, last: number): void;
   /** Up from the first row, which the page sends on to what is above. */
   onLeaveUp(): void;
+  /** Left from what is on now. */
+  onGroups?: () => void;
+  /** Past either end of the day, to the next one. */
+  onDay(sign: number): void;
+  compact: boolean;
   reminded: ReadonlySet<string>;
   className?: string;
 }) {
+  const rowHeight = guideRow(compact);
   const scroller = React.useRef<HTMLDivElement>(null);
   const [view, setView] = React.useState({
     top: 0,
@@ -200,10 +223,10 @@ export function Guide({
     };
   }, []);
 
-  const first = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
+  const first = Math.max(0, Math.floor(view.top / rowHeight) - OVERSCAN);
   const last = Math.min(
     total - 1,
-    Math.ceil((view.top + view.height) / ROW) + OVERSCAN
+    Math.ceil((view.top + view.height) / rowHeight) + OVERSCAN
   );
   const latestRange = React.useRef(onRange);
   latestRange.current = onRange;
@@ -236,12 +259,13 @@ export function Guide({
   React.useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !el.clientHeight) return;
-    const top = focus.row * ROW;
-    const margin = EDGE_ROWS * ROW;
+    const top = focus.row * rowHeight;
+    const margin = EDGE_ROWS * rowHeight;
     const visible = el.clientHeight - RULER;
     if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
-    else if (top + ROW + margin > el.scrollTop + visible)
-      el.scrollTop = Math.ceil((top + ROW + margin - visible) / ROW) * ROW;
+    else if (top + rowHeight + margin > el.scrollTop + visible)
+      el.scrollTop =
+        Math.ceil((top + rowHeight + margin - visible) / rowHeight) * rowHeight;
     // Only a programme out of sight moves the time, so up and down keep it.
     const from = xOf(focusSpan.current.start, dayStart);
     const to = xOf(focusSpan.current.end, dayStart);
@@ -255,11 +279,39 @@ export function Guide({
   const step = (sign: number) => {
     const next = slot && focusSlots[focusSlots.indexOf(slot) + sign];
     if (next) go(focus.row, next.start);
-    else if (sign < 0) move('left');
+    else onDay(sign);
+  };
+  // Left from what is on now opens the groups; held on a channel with
+  // catch-up, it goes back through what has been on.
+  const holding = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  React.useEffect(() => () => clearTimeout(holding.current), []);
+  const openGroups = () => {
+    clearTimeout(holding.current);
+    holding.current = undefined;
+    if (onGroups) onGroups();
+    else move('left');
+  };
+  const goLeft = (repeat: boolean) => {
+    const onNow = focusStart <= now && now < focusEnd;
+    if (!onNow) return step(-1);
+    const before = slot && focusSlots[focusSlots.indexOf(slot) - 1]?.programme;
+    if (!before || !caughtUp(before)) {
+      if (!repeat) openGroups();
+      return;
+    }
+    // Some remotes send a held key as presses, without a release between.
+    if (repeat || holding.current) {
+      clearTimeout(holding.current);
+      holding.current = undefined;
+      step(-1);
+    } else holding.current = setTimeout(openGroups, HOLD_MS);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const pageRows = Math.max(1, Math.floor((view.height - RULER) / ROW) - 1);
+    const pageRows = Math.max(
+      1,
+      Math.floor((view.height - RULER) / rowHeight) - 1
+    );
     switch (e.key) {
       case 'ArrowDown':
         if (focus.row < total - 1) go(focus.row + 1);
@@ -269,7 +321,7 @@ export function Guide({
         else onLeaveUp();
         break;
       case 'ArrowLeft':
-        step(-1);
+        goLeft(e.repeat);
         break;
       case 'ArrowRight':
         step(1);
@@ -319,6 +371,7 @@ export function Guide({
         focusAt={i === focus.row ? focusStart : undefined}
         playing={!!channel && channel.Id === playingId}
         reminded={reminded}
+        compact={compact}
       />
     );
   }
@@ -333,6 +386,7 @@ export function Guide({
       role="grid"
       tabIndex={0}
       data-focus="own"
+      data-holds
       aria-label={t`Guide`}
       aria-rowcount={total}
       // One surface with the sticky channels and times that hide what scrolls under them.
@@ -341,6 +395,9 @@ export function Guide({
         className
       )}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => {
+        if (e.key === 'ArrowLeft' && holding.current) openGroups();
+      }}
       onClick={(e) => {
         const at = pointed(e.target);
         const channel = at && channels[at.row];
@@ -353,13 +410,17 @@ export function Guide({
         const channel = channels[at?.row ?? focus.row];
         if (!channel || !openMenu) return;
         e.preventDefault();
-        openMenu({ item: channel }, e);
+        // By key it is the programme the keys are on, wherever the menu opens.
+        const programme = at
+          ? programmeAt(schedules.get(channel.Id!), at.at)
+          : focused;
+        openMenu({ item: channel, programme }, e);
       }}
     >
       <div
         className="relative"
         // A row's room past the last, so the last rows can scroll to a whole row too.
-        style={{ width, height: RULER + (total + 1) * ROW }}
+        style={{ width, height: RULER + (total + 1) * rowHeight }}
       >
         <Ruler
           dayStart={dayStart}
@@ -377,7 +438,7 @@ export function Guide({
             style={{
               left: CHANNEL_COLUMN + nowX,
               top: RULER,
-              height: total * ROW,
+              height: total * rowHeight,
             }}
           />
         )}
@@ -452,6 +513,7 @@ const GuideRow = React.memo(function GuideRow({
   focusAt,
   playing,
   reminded,
+  compact,
 }: {
   index: number;
   channel: BaseItemDto | undefined;
@@ -464,7 +526,9 @@ const GuideRow = React.memo(function GuideRow({
   focusAt?: number;
   playing: boolean;
   reminded: ReadonlySet<string>;
+  compact: boolean;
 }) {
+  const rowHeight = guideRow(compact);
   const { client } = useSession();
   const dayEnd = dayStart + DAY;
   const logo = channel && posterUrl(client, channel, { maxWidth: 96 });
@@ -495,8 +559,9 @@ const GuideRow = React.memo(function GuideRow({
         data-active={focused || undefined}
         data-focus-frame={focused || undefined}
         className={cn(
-          'absolute inset-y-1 overflow-hidden rounded-lg text-start',
-          p ? 'py-1.5' : 'flex items-center text-sm',
+          'absolute overflow-hidden rounded-lg text-start',
+          compact ? 'inset-y-0.5' : 'inset-y-1',
+          p ? (compact ? 'py-1' : 'py-1.5') : 'flex items-center text-sm',
           focused
             ? 'bg-white text-black'
             : !p
@@ -546,7 +611,7 @@ const GuideRow = React.memo(function GuideRow({
       data-ui="guide-row"
       data-playing={playing || undefined}
       className="absolute inset-x-0"
-      style={{ top: RULER + index * ROW, height: ROW }}
+      style={{ top: RULER + index * rowHeight, height: rowHeight }}
     >
       <div
         data-ui="guide-channel"
@@ -556,17 +621,13 @@ const GuideRow = React.memo(function GuideRow({
       >
         {channel ? (
           <>
-            <span className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]">
-              {channel.ChannelNumber}
-            </span>
-            <div className="relative flex h-10 w-16 flex-none items-center justify-center overflow-hidden rounded-md bg-white/5">
-              {logo && (
-                <CachedImage
-                  src={logo}
-                  alt=""
-                  className="h-full w-full object-contain p-1"
-                />
+            <div
+              className={cn(
+                'relative flex w-16 flex-none items-center justify-center overflow-hidden rounded-md bg-white/5',
+                compact ? 'h-9' : 'h-10'
               )}
+            >
+              <ChannelLogo src={logo} />
               {playing && (
                 <span className="absolute end-1 top-1 size-2 rounded-full bg-brand-500" />
               )}
@@ -574,6 +635,7 @@ const GuideRow = React.memo(function GuideRow({
             <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
               {channel.Name}
             </span>
+            <ChannelMarks channel={channel} brief={NARROW} />
           </>
         ) : (
           <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
