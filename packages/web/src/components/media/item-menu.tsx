@@ -1,4 +1,4 @@
-import { t } from '@lingui/core/macro';
+import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
 import { flushSync } from 'react-dom';
@@ -33,6 +33,7 @@ import {
   useSetDropped,
   useSetFavorite,
   useSetPlayed,
+  useSetPlayedBefore,
   useSetPlayedUpTo,
 } from '@/lib/jellyfin/watch-state';
 import { useRemoteDevices } from '@/lib/jellyfin/history';
@@ -59,6 +60,8 @@ import { useArtTarget } from '@/lib/artwork/background';
 import { openAddToPlaylist } from '@/features/playlists/playlists';
 import { playable as canPlay } from '@/lib/playlists';
 import { usingKeys } from '@/lib/input';
+import { FindMenuEntry } from '@/features/live-tv/find-and-stream';
+import { ChannelMenuEntries } from '@/features/live-tv/layout-dialogs';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 
 function PlayEntries({ item }: { item: BaseItemDto }) {
@@ -135,6 +138,8 @@ function DownloadEntry({
 
 interface MenuTarget {
   item: BaseItemDto;
+  /** What is on the channel where the menu was opened. */
+  programme?: BaseItemDto;
   /** Shown on the page the item opens, so it offers no way there. */
   onPage?: boolean;
   /** Opens the item's details, from a card that has them. */
@@ -273,9 +278,17 @@ export function ItemMenu({
   );
 }
 
-function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
+function ItemMenuContent({
+  item,
+  programme,
+  onPage,
+  onDetails,
+  offerDrop,
+}: MenuTarget) {
   const setPlayed = useSetPlayed();
   const setPlayedUpTo = useSetPlayedUpTo();
+  const setPlayedBefore = useSetPlayedBefore();
+  const marksBefore = useFeature('playedBefore');
   const clearResume = useClearResume();
   const setFavorite = useSetFavorite();
   const setDropped = useSetDropped();
@@ -305,6 +318,7 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
       <ContextMenuLabel className="line-clamp-1">
         {onPage ? item.Name : itemTitle(item)}
       </ContextMenuLabel>
+      {programme && <FindMenuEntry programme={programme} />}
       {playable && <PlayEntries item={item} />}
       {playable && !channel && (
         <ContextMenuItem
@@ -363,6 +377,29 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
               <BiCheckDouble /> <Trans>Mark watched up to here</Trans>
             </ContextMenuItem>
           )}
+          {marksBefore &&
+            item.Type === 'Season' &&
+            (item.IndexNumber ?? 0) > 1 && (
+              <ContextMenuItem
+                data-name="watched-before"
+                // A long show takes a moment, so it says when it is done.
+                onSelect={() =>
+                  toast.promise(setPlayedBefore.mutateAsync(item), {
+                    loading: t`Marking previous seasons watched…`,
+                    success: ({ marked }) =>
+                      marked
+                        ? plural(marked, {
+                            one: 'Marked # episode watched',
+                            other: 'Marked # episodes watched',
+                          })
+                        : t`Previous seasons were already watched`,
+                    error: t`Could not mark the previous seasons`,
+                  })
+                }
+              >
+                <BiCheckDouble /> <Trans>Mark previous seasons watched</Trans>
+              </ContextMenuItem>
+            )}
           {resumeMs > 0 && (
             <ContextMenuItem
               data-name="remove-resume"
@@ -394,6 +431,7 @@ function ItemMenuContent({ item, onPage, onDetails, offerDrop }: MenuTarget) {
           {favorite ? t`Remove favourite` : t`Add favourite`}
         </ContextMenuItem>
       )}
+      {channel && <ChannelMenuEntries channel={item} />}
     </ContextMenuContent>
   );
 }
