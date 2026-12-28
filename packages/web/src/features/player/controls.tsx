@@ -10,7 +10,10 @@ import {
   LuLoaderCircle,
   LuLock,
   LuPause,
+  LuFastForward,
   LuPlay,
+  LuRadio,
+  LuRewind,
   LuRotateCcw,
   LuRotateCw,
   LuSkipBack,
@@ -32,6 +35,7 @@ import {
   MiddleButton,
   PlayerAction,
   useControlsShown,
+  NamedButton,
 } from './buttons';
 import {
   BarWindowButtons,
@@ -46,8 +50,12 @@ import {
   LiveBar,
   LiveTitle,
   useBehindLive,
+  takeRewound,
   useLiveChannel,
+  useRewind,
+  useZap,
 } from './live';
+import { focusOn } from '@/lib/input';
 import { useSleepWarning } from '@/lib/playback/sleep';
 import { PlaylistSheet } from '@/features/playlists/playlists';
 import {
@@ -174,6 +182,11 @@ export function PlayerControls({
   const [listing, setListing] = React.useState(false);
   const [channels, setChannels] = React.useState(false);
   const channel = useLiveChannel(item, live);
+  // A programme gone back in is still its channel's, to change from.
+  const replayed = useZap(
+    item.ChannelId ?? '',
+    tv && item.Type === 'Program' && !!item.ChannelId
+  );
   const behind = useBehindLive(player);
   const [scrub] = React.useState(() =>
     createLive<{
@@ -215,7 +228,8 @@ export function PlayerControls({
     return { visible, pauseScreen };
   };
   // The video appears without the controls, unless it opens paused.
-  const [wakeFirst] = React.useState(showAtOpen && ready);
+  const [again] = React.useState(() => takeRewound(item.Id!));
+  const [wakeFirst] = React.useState(again || (showAtOpen && ready));
   React.useEffect(() => {
     if (!ready) return;
     if (latest.current.state.paused) {
@@ -224,7 +238,9 @@ export function PlayerControls({
     }
     if (wakeFirst) wake();
     else hide();
-  }, [ready, latest, hide, wake, wakeFirst, tv]);
+    const back = again && root.current?.querySelector('[data-name=rewind]');
+    if (back instanceof HTMLElement) requestAnimationFrame(() => focusOn(back));
+  }, [ready, latest, hide, wake, wakeFirst, again, tv]);
   const wasPaused = React.useRef<boolean | null>(null);
   React.useEffect(() => {
     if (!ready) return;
@@ -237,7 +253,7 @@ export function PlayerControls({
   const [flash, showFlash] = useToggleFlash();
   const [seekFlash, showSeekFlash] = useSeekFlash();
   const [notice, showNotice] = useNotice();
-  const numbers = useNumberEntry(channel?.toNumber, showNotice);
+  const numbers = useNumberEntry((channel ?? replayed)?.toNumber, showNotice);
   useSleepWarning(() =>
     showNotice(t`Sleep timer: stopping in 1 minute`, 10_000)
   );
@@ -272,6 +288,14 @@ export function PlayerControls({
     burstSeek(deltaMs);
     showSeekFlash(deltaMs);
   };
+  const rewind = useRewind({
+    item,
+    channel,
+    behindMs: behind.behindMs,
+    positionMs: () => seekingTo.get() ?? latest.current.playhead.positionMs,
+    seekBy: (deltaMs) => seekBy(deltaMs),
+    moved: showSeekFlash,
+  });
   // A remote's press skips. Held, or pressed while paused, it scrubs paused
   // through pictures until Select plays from one or Back drops it.
   const held = React.useRef({ at: 0, repeats: 0 });
@@ -421,6 +445,10 @@ export function PlayerControls({
       type: numbers.type,
       previous: channel.previous,
     },
+    // Select held still speeds up what isn't live.
+    ...(replayed && {
+      zap: { step: replayed.step, type: numbers.type },
+    }),
   });
 
   const fade =
@@ -777,6 +805,15 @@ export function PlayerControls({
           <div
             className={cn('hidden items-center gap-1', inBar, tv && 'gap-2')}
           >
+            {rewind && (tv || live) && (
+              <ControlButton
+                name="rewind"
+                label={t`Back 30 seconds`}
+                onClick={rewind.back}
+              >
+                <LuRewind />
+              </ControlButton>
+            )}
             <ControlButton
               name="play"
               label={state.paused ? t`Play` : t`Pause`}
@@ -784,6 +821,25 @@ export function PlayerControls({
             >
               {state.paused ? <LuPlay /> : <LuPause />}
             </ControlButton>
+            {rewind && (tv || live) && (
+              <ControlButton
+                name="fast-forward"
+                label={t`Forward 30 seconds`}
+                disabled={!rewind.forward}
+                onClick={rewind.forward}
+              >
+                <LuFastForward />
+              </ControlButton>
+            )}
+            {rewind?.goLive && (
+              <NamedButton
+                name="go-live"
+                label={t`Go live`}
+                onClick={rewind.goLive}
+              >
+                <LuRadio />
+              </NamedButton>
+            )}
             {barButton(buttons.back)}
             {barButton(buttons.forward)}
             {/* A remote's Up and Down change channel. */}
