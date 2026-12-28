@@ -1,23 +1,18 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiBell, BiExpand, BiPlay, BiReset, BiSolidBell } from 'react-icons/bi';
-import { Button } from '@aiostreams/ui/button';
+import { BiSolidStar } from 'react-icons/bi';
 import { cn } from '@aiostreams/ui/core/styling';
 import { FilterBar } from '@/components/filter-bar';
 import { ChannelMarks } from '@/features/live-tv/channel-marks';
 import { RollingText } from '@/features/live-tv/rolling-text';
-import { FindButton } from '@/features/live-tv/find-and-stream';
-import {
-  airedShare,
-  caughtUp,
-  endOf,
-  startOf,
-} from '@/features/live-tv/live-tv';
+import { useTitleOf } from '@/features/live-tv/find-and-stream';
+import { airedShare, endOf, startOf } from '@/features/live-tv/live-tv';
 import { airTime, dayLabel, duration, episodeCode } from '@/lib/format';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 import type { GuideLayout } from '@/lib/settings';
 import { Preview, timeRange } from './channel-details';
+import { GuideGames, ProgrammeArt, useFollowsSport } from './guide-extras';
 
 const LATER = 3;
 
@@ -31,12 +26,6 @@ export interface GuideFocus {
   /** All the channel has that day. */
   programmes: BaseItemDto[] | undefined;
   now: number;
-  playing: boolean;
-  onWatch(): void;
-  /** Plays the programme from its start, where the channel keeps it. */
-  onFromStart(): void;
-  reminded: boolean;
-  onRemind(): void;
 }
 
 function ChannelLine({ channel }: GuideFocus) {
@@ -69,7 +58,11 @@ function Name({
 const onAir = ({ programme, now }: GuideFocus) =>
   !programme || (startOf(programme) <= now && now < endOf(programme));
 
-function Times({ programme, now }: GuideFocus) {
+function Times({
+  programme,
+  now,
+  children,
+}: GuideFocus & { children?: React.ReactNode }) {
   if (!programme) return null;
   const code = programme.IsSeries
     ? episodeCode(programme.ParentIndexNumber, programme.IndexNumber)
@@ -85,6 +78,7 @@ function Times({ programme, now }: GuideFocus) {
       {[code, day, timeRange(programme), left && t`${left} left`]
         .filter(Boolean)
         .join(' · ')}
+      {children}
     </p>
   );
 }
@@ -119,50 +113,6 @@ function Overview({
       lines={lines}
       className={className}
     />
-  );
-}
-
-function Buttons({ className, ...on }: GuideFocus & { className?: string }) {
-  const { programme, now, playing, reminded } = on;
-  const airing = onAir(on);
-  return (
-    <div className={cn('flex flex-none gap-2', className)}>
-      {programme && startOf(programme) > now && (
-        <Button
-          data-ui="live-remind"
-          data-active={reminded || undefined}
-          intent={reminded ? 'white' : 'gray-subtle'}
-          className="rounded-full"
-          leftIcon={reminded ? <BiSolidBell /> : <BiBell />}
-          onClick={on.onRemind}
-        >
-          {reminded ? <Trans>Reminder set</Trans> : <Trans>Remind me</Trans>}
-        </Button>
-      )}
-      {airing && (
-        <Button
-          data-ui="live-watch"
-          intent="white"
-          className="rounded-full"
-          leftIcon={playing ? <BiExpand /> : <BiPlay />}
-          onClick={on.onWatch}
-        >
-          {playing ? <Trans>Full screen</Trans> : <Trans>Watch</Trans>}
-        </Button>
-      )}
-      {caughtUp(programme) && (
-        <Button
-          data-ui="live-from-start"
-          intent={airing ? 'gray-subtle' : 'white'}
-          className="rounded-full"
-          leftIcon={airing ? <BiReset /> : <BiPlay />}
-          onClick={on.onFromStart}
-        >
-          {airing ? <Trans>From the start</Trans> : <Trans>Play</Trans>}
-        </Button>
-      )}
-      {programme && <FindButton programme={programme} />}
-    </div>
   );
 }
 
@@ -217,6 +167,59 @@ function Details({
   );
 }
 
+/** Lines of what it is about, beside a title on one line. */
+const SLIM_LINES = 3;
+
+function SlimDetails(on: GuideFocus) {
+  const title = useTitleOf(on.programme);
+  const heading = React.useRef<HTMLHeadingElement>(null);
+  const name = on.programme?.Name ?? on.channel.Name;
+  // A name too long for its line takes a second one, in smaller letters.
+  const [long, setLong] = React.useState<string | null>();
+  React.useLayoutEffect(() => {
+    const el = heading.current;
+    if (el && el.scrollWidth > el.clientWidth + 1) setLong(name);
+  }, [name]);
+  const wraps = long === name;
+  const facts = [title?.ProductionYear, title?.Genres?.[0]].filter(Boolean);
+  const rating = title?.CommunityRating;
+  return (
+    <>
+      <ProgrammeArt
+        channel={on.channel}
+        programme={on.programme}
+        title={title}
+      />
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 px-5">
+        <h2
+          ref={heading}
+          data-name="programme"
+          className={cn(
+            'flex-none font-bold leading-tight',
+            wraps ? 'line-clamp-2 text-xl' : 'truncate text-2xl'
+          )}
+        >
+          {name}
+        </h2>
+        <Times {...on}>
+          {facts.map((fact) => ` · ${fact}`)}
+          {!!rating && (
+            <>
+              {' · '}
+              <BiSolidStar
+                aria-label={t`Rating`}
+                className="-mt-0.5 inline text-amber-300"
+              />{' '}
+              {rating.toFixed(1)}
+            </>
+          )}
+        </Times>
+        <Overview {...on} lines={wraps ? SLIM_LINES - 1 : SLIM_LINES} />
+      </div>
+    </>
+  );
+}
+
 const BOX = 'rounded-2xl bg-gray-900';
 /** By the window, so a short one keeps its room for channels. */
 const ROW = 'h-[clamp(11.5rem,calc(var(--live-vh)*24),15.5rem)]';
@@ -247,6 +250,7 @@ export function GuideTop({
   /** The guide. */
   children: React.ReactNode;
 }) {
+  const follows = useFollowsSport();
   const tight = roomy ? undefined : 'hidden';
   const header = (
     <div
@@ -299,7 +303,6 @@ export function GuideTop({
                   />
                   <Times {...on} />
                   <Aired {...on} />
-                  <Buttons {...on} className="flex-wrap py-1" />
                   <Overview {...on} lines={roomy ? 8 : 5} />
                   <UpNext {...on} className={tight} />
                 </>
@@ -314,27 +317,17 @@ export function GuideTop({
     return (
       <>
         {header}
-        <div data-ui="live-top" className="flex h-[8rem] flex-none gap-3">
-          <Details
-            on={on}
-            className={cn(BOX, 'flex-1 flex-row items-center gap-6 px-6')}
-          >
-            {(on) => (
-              <>
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="flex min-w-0 items-center gap-4">
-                    <Name {...on} className="text-2xl" />
-                    <div className="min-w-0 max-w-[50%] flex-none">
-                      <ChannelLine {...on} />
-                    </div>
-                  </div>
-                  {times(on)}
-                  <Overview {...on} lines={2} />
-                </div>
-                <Buttons {...on} />
-              </>
-            )}
+        <div data-ui="live-top" className="flex h-[9rem] flex-none gap-3">
+          <Details on={on} className={cn(BOX, 'flex-1 flex-row')}>
+            {(on) => <SlimDetails {...on} />}
           </Details>
+          {on && follows && (
+            <GuideGames
+              channel={on.channel}
+              programme={on.programme}
+              now={on.now}
+            />
+          )}
           {picture('h-full w-auto')}
         </div>
         {children}
@@ -367,7 +360,6 @@ export function GuideTop({
                 />
                 {times(on)}
                 <Overview {...on} lines={roomy ? 3 : 1} />
-                <Buttons {...on} className="mt-auto" />
               </>
             )}
           </Details>
@@ -398,7 +390,6 @@ export function GuideTop({
                 <Name {...on} className="flex-none text-2xl" />
                 <Aired {...on} />
                 <Overview {...on} lines={roomy ? 2 : 1} />
-                <Buttons {...on} className="mt-auto" />
               </>
             )}
           </Details>
@@ -422,7 +413,6 @@ export function GuideTop({
               <Name {...on} className="flex-none text-3xl" />
               {times(on)}
               <Overview {...on} lines={roomy ? 3 : 1} className="max-w-4xl" />
-              <Buttons {...on} className="mt-auto" />
             </>
           )}
         </Details>
