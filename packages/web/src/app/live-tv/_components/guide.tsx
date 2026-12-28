@@ -152,6 +152,7 @@ export function Guide({
   onFocus,
   onPlay,
   onRange,
+  onFromStart,
   onLeaveUp,
   onGroups,
   onDay,
@@ -170,6 +171,8 @@ export function Guide({
   onPlay(channel: BaseItemDto, programme?: BaseItemDto): void;
   onRange(first: number, last: number): void;
   /** Up from the first row, which the page sends on to what is above. */
+  /** Plays a programme its channel keeps from its start. */
+  onFromStart(programme: BaseItemDto): void;
   onLeaveUp(): void;
   /** Left from what is on now. */
   onGroups?: () => void;
@@ -414,7 +417,17 @@ export function Guide({
         const programme = at
           ? programmeAt(schedules.get(channel.Id!), at.at)
           : focused;
-        openMenu({ item: channel, programme }, e);
+        openMenu(
+          {
+            item: channel,
+            programme,
+            onFromStart:
+              programme && caughtUp(programme)
+                ? () => onFromStart(programme)
+                : undefined,
+          },
+          e
+        );
       }}
     >
       <div

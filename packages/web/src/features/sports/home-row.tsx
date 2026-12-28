@@ -13,28 +13,18 @@ import { useVersionPicker } from '@/features/versions/version-picker';
 import { GameTile } from '@/app/sports/_components/game-card';
 import { useLiveTvView } from '@/lib/jellyfin/queries';
 import { navigate, to } from '@/lib/paths';
-import { dayAt, dayName, dayOffset, DAYS_AHEAD, DAYS_BACK } from './days';
-import { NEXT, useFilled, useLaterGames } from './later';
+import { dayName, dayOffset } from './days';
+import { useFollowedGames } from './followed';
+import { NEXT } from './later';
 import { useSportsPrefs } from './prefs';
-import { soonest } from './soonest';
 import {
   gameReminder,
-  useFollowedLeagues,
   useFollows,
-  useGameChannels,
-  useGames,
-  useLeagues,
   useSportsShown,
   watchable,
   type SportsGame,
 } from './sports';
 import { noteWatching } from './watching';
-
-const HOUR_MS = 3_600_000;
-/** Guides are read at most this much at a time. */
-const PART_MS = 26 * HOUR_MS;
-/** A game that began this long ago can still be on. */
-const BEGAN_MS = 4 * HOUR_MS;
 
 /** Home's row of what the user follows that is on now or soon. */
 export function HomeSportsRow() {
@@ -47,83 +37,16 @@ export function HomeSportsRow() {
   return any && prefs.homeHours ? <FollowedGames /> : null;
 }
 
-const NONE: string[] = [];
-
 function FollowedGames() {
   const shown = useSportsShown();
   // Its place is kept from the start, or a remote would land on the row under it.
   const deciding = useLiveTvView().isLoading;
-  const { follows, followsGame: mine } = useFollows();
-  const { prefs } = useSportsPrefs();
   const picker = useVersionPicker();
   const reminders = useReminders();
   const now = useNow();
-  const leaguesQuery = useLeagues();
-  const leagues = shown ? leaguesQuery.data : undefined;
-  const names = (shown && follows.names) || NONE;
-  const asked = useFollowedLeagues(leagues);
-  // By the hour, so what was read is asked for again no more often.
-  const hour = Math.floor(now / HOUR_MS) * HOUR_MS;
-  const from = hour - BEGAN_MS;
-  const middle = from + PART_MS;
-  const end = middle + PART_MS;
-  // As My sports asks for it, so either has it ready for the other.
-  const week = useGames(asked, dayAt(-DAYS_BACK), dayAt(DAYS_AHEAD), names);
-  // Names are only found a day of guides at a time.
-  const tomorrow = useGames(NONE, middle, end, names);
-  const later = useLaterGames([asked], !!week.data);
-  const games = soonest(
-    [
-      ...(week.data?.games ?? []),
-      ...(tomorrow.data?.games ?? []),
-      ...later.games,
-    ].filter(
-      (game) =>
-        mine(game) ||
-        follows.leagues.includes(game.league) ||
-        !leagues?.some((l) => l.id === game.league)
-    ),
-    now
-  );
-  // Only the leagues that play, as reading guides is the slow part.
-  const playing = (after: number, before: number) => [
-    ...new Set(
-      games.flatMap((g) =>
-        g.start >= after && g.start < before ? [g.league] : []
-      )
-    ),
-  ];
-  const near = playing(0, middle);
-  const far = playing(middle, end);
-  const known = (ids: string[]) =>
-    ids.filter((id) => leagues?.some((l) => l.id === id));
-  const today = useGameChannels(
-    known(near),
-    from,
-    middle,
-    near.length ? names : NONE
-  );
-  const next = useGameChannels(
-    known(far),
-    middle,
-    end,
-    far.length ? names : NONE
-  );
-  // Beyond those two days no guide is read yet.
-  const foundFor = (game: SportsGame) =>
-    game.start < middle ? today : game.start < end ? next : undefined;
-  const channelsOf = (game: SportsGame) =>
-    foundFor(game)?.data?.matches[game.id];
-  const looking = (game: SportsGame) => !!foundFor(game)?.isLoading;
-  const listed = games.filter(
-    (game) =>
-      !prefs.onlyOnMine ||
-      mine(game) ||
-      !foundFor(game) ||
-      looking(game) ||
-      !!channelsOf(game)
-  );
-  useFilled([{ leagues: asked, ahead: listed.length }], later);
+  const { prefs } = useSportsPrefs();
+  const { games, leagues, logos, channelsOf, hideScores, ...found } =
+    useFollowedGames(shown, now);
   const open = (game: SportsGame) =>
     navigate(to.sports('mine', { game: game.id }));
   const press = (game: SportsGame) => {
@@ -140,14 +63,8 @@ function FollowedGames() {
       id="sports"
       title={t`Your games`}
       shape="wide"
-      loading={
-        deciding ||
-        leaguesQuery.isLoading ||
-        week.isLoading ||
-        // Nothing this week, but there may be after it.
-        (!listed.length && later.busy(asked))
-      }
-      loadingMore={listed.length < NEXT && later.busy(asked)}
+      loading={deciding || found.loading}
+      loadingMore={found.loadingMore}
       action={
         <Button
           size="sm"
@@ -160,15 +77,15 @@ function FollowedGames() {
         </Button>
       }
     >
-      {listed.slice(0, NEXT).map((game) => (
+      {games.slice(0, NEXT).map((game) => (
         <GameTile
           key={game.id}
           game={game}
           league={leagues?.find((l) => l.id === game.league)}
-          leagueLogo={week.data?.logos[game.league]}
+          leagueLogo={logos?.[game.league]}
           day={dayName(dayOffset(game.start))}
           channels={channelsOf(game)}
-          hideScores={!!follows.hideScores}
+          hideScores={hideScores}
           reminded={reminders.has(gameReminder(game))}
           onOpen={() => press(game)}
           onHold={() => open(game)}

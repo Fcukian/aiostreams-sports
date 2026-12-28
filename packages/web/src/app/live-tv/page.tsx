@@ -318,7 +318,6 @@ export function LiveTvPage({
   // The guide and the list keep their keys, so they hand Up on themselves.
   const leaveUp = () => {
     const target =
-      find('[data-ui=programme-details] button') ??
       find('[data-ui=filter-bar] [aria-checked=true]') ??
       find('[data-ui=filter-bar] button') ??
       find('[data-ui=title-picker]');
@@ -562,11 +561,6 @@ export function LiveTvPage({
                 programme,
                 programmes: shownProgrammes,
                 now,
-                playing: docked && playingId === shown.Id,
-                onWatch: () => watch(shown),
-                onFromStart: () => programme && fromStart(programme),
-                reminded: reminders.has(programme?.Id),
-                onRemind: () => programme && remind(programme),
               }
             }
             docked={docked}
@@ -619,6 +613,7 @@ export function LiveTvPage({
                     playingId={playingId}
                     onFocus={(next) => follow(next.row, next.at)}
                     onPlay={playFromGuide}
+                    onFromStart={fromStart}
                     onRange={onRange}
                     onLeaveUp={leaveUp}
                     reminded={reminded}
