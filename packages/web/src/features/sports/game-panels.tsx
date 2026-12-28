@@ -726,10 +726,14 @@ export function GamePanels({
         />
       )}
       <div
+        key={shown.value}
         data-ui="game-panel"
         data-name={shown.value}
         // Arrow keys scroll a panel that has nothing to press.
-        tabIndex={/channels|videos/.test(shown.value) ? undefined : 0}
+        {...(!/channels|videos/.test(shown.value) && {
+          tabIndex: 0,
+          'data-nav-scrolls': true,
+        })}
         className="max-h-[42dvh] overflow-y-auto pe-1"
       >
         {shown.value === 'channels' ? (
