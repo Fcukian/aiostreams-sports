@@ -140,6 +140,8 @@ interface MenuTarget {
   item: BaseItemDto;
   /** What is on the channel where the menu was opened. */
   programme?: BaseItemDto;
+  /** Plays that programme from its start, where its channel keeps it. */
+  onFromStart?: () => void;
   /** Shown on the page the item opens, so it offers no way there. */
   onPage?: boolean;
   /** Opens the item's details, from a card that has them. */
@@ -281,6 +283,7 @@ export function ItemMenu({
 function ItemMenuContent({
   item,
   programme,
+  onFromStart,
   onPage,
   onDetails,
   offerDrop,
@@ -318,6 +321,11 @@ function ItemMenuContent({
       <ContextMenuLabel className="line-clamp-1">
         {onPage ? item.Name : itemTitle(item)}
       </ContextMenuLabel>
+      {onFromStart && (
+        <ContextMenuItem data-name="from-start" onSelect={onFromStart}>
+          <BiReset /> <Trans>From the start</Trans>
+        </ContextMenuItem>
+      )}
       {programme && <FindMenuEntry programme={programme} />}
       {playable && <PlayEntries item={item} />}
       {playable && !channel && (

@@ -96,10 +96,11 @@ export function useLaterGames(groups: string[][], on: boolean) {
 /** Looks further for the rows that are still short of games. */
 export function useFilled(
   rows: LaterRow[],
-  { further }: ReturnType<typeof useLaterGames>
+  { further }: ReturnType<typeof useLaterGames>,
+  most = NEXT
 ) {
   React.useEffect(() => {
-    for (const { leagues, ahead } of rows) if (ahead < NEXT) further(leagues);
+    for (const { leagues, ahead } of rows) if (ahead < most) further(leagues);
   });
 }
 
