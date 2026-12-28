@@ -75,7 +75,11 @@ interface PlayerKeys {
   skipSegment?: () => void;
   speedUp(): (() => void) | false;
   /** A channel's: digits pick one by its number, and `step` moves along the list. */
-  zap?: { step?: (sign: number) => void; type(digit: string): void };
+  zap?: {
+    step?: (sign: number) => void;
+    type(digit: string): void;
+    previous?: () => void;
+  };
 }
 
 /** The player's shortcuts, each of which also shows the controls. */
@@ -247,6 +251,13 @@ export function usePlayerKeys(keys: PlayerKeys): void {
         }
         return quietly(() => k().togglePlay());
       },
+      // Select held: back to the channel before.
+      'nav.menu': () => {
+        const previous = k().zap?.previous;
+        if (!previous) return false;
+        previous();
+        return 'quiet';
+      },
       'player.playPause': () =>
         quietly(() => {
           if (!k().endScrub(true)) k().togglePlay();
@@ -346,7 +357,12 @@ export function usePlayerKeys(keys: PlayerKeys): void {
     // A focused control keeps its key.
     stops.push(
       onAction('player.speedUp', () =>
-        keyboardFocus() || !k().ready ? false : k().speedUp()
+        // A channel has nothing ahead to speed to, and goes back to the last one.
+        k().zap?.previous
+          ? false
+          : keyboardFocus() || !k().ready
+            ? false
+            : k().speedUp()
       )
     );
     stops.push(

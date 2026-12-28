@@ -126,6 +126,7 @@ import {
 } from '@/lib/playback/document-pip';
 import { PictureInPicture } from '@/features/player/picture-in-picture';
 import { endOf, noteChannelPlayed } from '@/features/live-tv/live-tv';
+import { useSleepStop } from '@/lib/playback/sleep';
 import { useZap, type Zap } from '@/features/player/live';
 import { useAction } from '@/lib/input';
 import { MiniPlayer, type MiniVideoPlace } from '@/features/player/mini-player';
@@ -952,6 +953,7 @@ function Player({
     if (playlistItemId) leavePartyPlayback();
     stopEnded();
   }, [playlistItemId, stopEnded]);
+  useSleepStop(stop);
   const minimise =
     canMinimise() && !launched && !/^(TvChannel|Program)$/.test(item.Type ?? '')
       ? () => minimisePlayback(to.item(item.Id!))

@@ -1,3 +1,4 @@
+import { useSleepStop } from '@/lib/playback/sleep';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
@@ -84,6 +85,7 @@ export function LinkPage({
     if (small.current) closePlayback();
     else stopPlayback(to.search());
   }, [small]);
+  useSleepStop(stop);
   const minimise = canMinimise()
     ? () => minimisePlayback(to.search())
     : undefined;
