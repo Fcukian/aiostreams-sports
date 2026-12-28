@@ -9,7 +9,6 @@ import {
   BiSolidPin,
   BiStar,
   BiTransferAlt,
-  BiWindows,
   BiWrench,
 } from 'react-icons/bi';
 import { Badge } from '@aiostreams/ui/badge';
@@ -158,7 +157,6 @@ export function GameSheet({
   hasTable,
   onFix,
   onNot,
-  onWatchHere,
   onWatch,
   onVideo,
   onProgramme,
@@ -184,8 +182,6 @@ export function GameSheet({
   hasTable: boolean;
   onFix(): void;
   onNot(channel: BaseItemDto): void;
-  /** Plays it in the page's own window, where that can show one. */
-  onWatchHere?: (channel: BaseItemDto) => void;
   onWatch(channel: BaseItemDto): void;
   onVideo: React.ComponentProps<typeof WatchBack>['onVideo'];
   onProgramme(programme: BaseItemDto): void;
@@ -269,14 +265,6 @@ export function GameSheet({
                       : t`Auto switch off`}
                   </Action>
                 </>
-              )}
-              {onWatchHere && !!channels?.length && watchable(game, now) && (
-                <Action
-                  icon={<BiWindows />}
-                  onClick={() => onWatchHere(channels[0].channel)}
-                >
-                  <Trans>Watch here</Trans>
-                </Action>
               )}
               {sides.length === 2 && !hideScores && (
                 <>
