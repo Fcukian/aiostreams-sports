@@ -19,14 +19,20 @@ import {
   useLineup,
   useNow,
   useSchedules,
+  recentChannels,
 } from '@/features/live-tv/live-tv';
 import { focusOn } from '@/lib/input';
 import { party } from '@/lib/party/party';
+import { posterUrl } from '@/lib/artwork/urls';
+import { useSession } from '@/lib/jellyfin/session';
 import { lastVersions } from '@/lib/playback/sources';
 import { zapTo } from '@/lib/playback/session';
 import type { PlayerController } from '@/lib/playback/controller';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { LuChevronDown } from 'react-icons/lu';
+import { LuChevronDown, LuHistory, LuSearch } from 'react-icons/lu';
+import { ChannelLogo } from '@/features/live-tv/channel-logo';
+import { ChannelMarks } from '@/features/live-tv/channel-marks';
+import { NamedButton } from './buttons';
 import { findable, useFindAndStream } from '@/features/live-tv/find-and-stream';
 import { GroupPanel } from '@/features/live-tv/group-panel';
 import { tvLayout } from '@/lib/device';
@@ -59,10 +65,15 @@ export interface Zap {
 export function useZap(itemId: string, enabled: boolean): Zap | undefined {
   const lineup = useLineup();
   const byNumber = useChannelByNumber();
+  const { user } = useSession();
   if (!enabled) return undefined;
   // A party plays one title for everyone.
   const solo = party.state()?.status !== 'live';
   const at = lineup.findIndex((c) => c.Id === itemId);
+  // The guide's picks count as well as the player's own.
+  const before = [previousChannel, ...recentChannels(user.Id!)].find(
+    (id) => id && id !== itemId
+  );
   const play = (channel: BaseItemDto) => {
     if (solo && channel.Id !== itemId) zap(itemId, channel.Id!);
   };
@@ -81,10 +92,7 @@ export function useZap(itemId: string, enabled: boolean): Zap | undefined {
     },
     lineup,
     play,
-    previous:
-      solo && previousChannel && previousChannel !== itemId
-        ? () => zap(itemId, previousChannel!)
-        : undefined,
+    previous: solo && before ? () => zap(itemId, before) : undefined,
   };
 }
 
@@ -152,6 +160,73 @@ export function useBehindLive(player: PlayerController) {
   };
 }
 
+/** What the programme on now can be watched as instead, among the controls. */
+export function LiveActions({ channel }: { channel: LiveChannel }) {
+  const { programme } = channel;
+  const find = useFindAndStream();
+  return (
+    <>
+      {caughtUp(programme) && (
+        <NamedButton
+          name="from-start"
+          label={t`From the start`}
+          onClick={() => channel.fromStart(programme!)}
+        >
+          <LuHistory />
+        </NamedButton>
+      )}
+      {findable(programme) && (
+        <NamedButton
+          name="find-and-stream"
+          label={t`Find and stream`}
+          onClick={() => void find(programme!)}
+        >
+          <LuSearch />
+        </NamedButton>
+      )}
+    </>
+  );
+}
+
+/** A TV's title for a channel, over its bar and beside its logo. */
+export function LiveTitle({
+  item,
+  channel,
+  end,
+}: {
+  item: BaseItemDto;
+  channel: LiveChannel;
+  end?: React.ReactNode;
+}) {
+  const { client } = useSession();
+  const logo = posterUrl(client, item, { maxWidth: 240 });
+  return (
+    <div data-ui="player-live-title" className="flex items-end gap-5 pb-4">
+      {logo && (
+        <span className="flex h-[4.75rem] w-28 flex-none items-center justify-center overflow-hidden rounded-xl bg-white/10 p-1.5">
+          <ChannelLogo src={logo} />
+        </span>
+      )}
+      <div className="min-w-0 flex-1 self-center">
+        <p
+          data-name="channel"
+          className="flex min-w-0 items-center gap-2.5 text-base font-semibold text-gray-300"
+        >
+          <span className="truncate">{item.Name}</span>
+          <ChannelMarks channel={item} className="ms-0 flex-none" />
+        </p>
+        <p
+          data-name="programme"
+          className="truncate text-3xl font-bold leading-tight"
+        >
+          {channel.programme?.Name ?? item.Name}
+        </p>
+      </div>
+      {end}
+    </div>
+  );
+}
+
 /** In place of the seek bar: the programme on now, and how far it has aired. */
 export function LiveBar({
   channel,
@@ -164,71 +239,42 @@ export function LiveBar({
 }) {
   const now = useNow();
   const { programme } = channel;
-  const find = useFindAndStream();
   const behind = behindMs >= 1000;
   const from = programme?.StartDate ? airTime(programme.StartDate) : null;
   const to = programme?.EndDate ? airTime(programme.EndDate) : null;
   return (
-    <div data-ui="player-live" className="space-y-2 px-0.5 pb-2">
-      <div className="flex items-center gap-3 text-xs sm:text-[length:var(--time)]">
-        <button
-          type="button"
-          data-ui="live-pill"
-          data-behind={behind || undefined}
-          disabled={!behind}
-          aria-label={behind ? t`Go live` : undefined}
-          title={behind ? t`Go live` : undefined}
-          onClick={onGoLive}
+    <div
+      data-ui="player-live"
+      className="flex items-center gap-3 px-0.5 pb-3 text-xs tabular-nums sm:text-[length:var(--time)]"
+    >
+      <button
+        type="button"
+        data-ui="live-pill"
+        data-behind={behind || undefined}
+        disabled={!behind}
+        aria-label={behind ? t`Go live` : undefined}
+        title={behind ? t`Go live` : undefined}
+        onClick={onGoLive}
+        className={cn(
+          'flex flex-none items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-bold uppercase tracking-wide disabled:opacity-100',
+          behind ? 'bg-white/20 hover:bg-white/30' : 'bg-[#c4212a]'
+        )}
+      >
+        <span
           className={cn(
-            'flex flex-none items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-bold uppercase tracking-wide',
-            behind ? 'bg-white/20 hover:bg-white/30' : 'bg-red-600'
+            'size-1.5 rounded-full',
+            behind ? 'bg-white/60' : 'bg-white'
           )}
-        >
-          <span
-            className={cn(
-              'size-1.5 rounded-full',
-              behind ? 'bg-white/60' : 'bg-white'
-            )}
-          />
-          {behind ? <Trans>Go live</Trans> : <Trans>Live</Trans>}
-        </button>
-        {behind && (
-          <span data-name="behind" className="tabular-nums text-gray-300">
-            -{clock(behindMs)}
-          </span>
-        )}
-        {programme && (
-          <span data-name="programme" className="min-w-0 truncate">
-            {programme.Name}
-          </span>
-        )}
-        {caughtUp(programme) && (
-          <button
-            type="button"
-            data-ui="live-from-start"
-            className="flex-none rounded-md bg-white/20 px-2 py-0.5 text-xs font-semibold hover:bg-white/30"
-            onClick={() => channel.fromStart(programme!)}
-          >
-            <Trans>From the start</Trans>
-          </button>
-        )}
-        {findable(programme) && (
-          <button
-            type="button"
-            data-ui="find-and-stream"
-            className="flex-none rounded-md bg-white/20 px-2 py-0.5 text-xs font-semibold hover:bg-white/30"
-            onClick={() => void find(programme!)}
-          >
-            <Trans>Find and stream</Trans>
-          </button>
-        )}
-        {from && to && (
-          <span className="ms-auto flex-none tabular-nums text-gray-300">
-            {from} – {to}
-          </span>
-        )}
-      </div>
-      <div className="h-1 overflow-hidden rounded-full bg-white/20">
+        />
+        {behind ? <Trans>Go live</Trans> : <Trans>Live</Trans>}
+      </button>
+      {behind && (
+        <span data-name="behind" className="text-gray-300">
+          -{clock(behindMs)}
+        </span>
+      )}
+      <span className="flex-none">{from}</span>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/25">
         <div
           className="h-full bg-white"
           style={{
@@ -236,6 +282,7 @@ export function LiveBar({
           }}
         />
       </div>
+      <span className="flex-none">{to}</span>
     </div>
   );
 }

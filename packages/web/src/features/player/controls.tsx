@@ -40,7 +40,15 @@ import {
 import { ChaptersSheet } from './chapters';
 import { EpisodesSheet } from './episodes';
 import { NumberEntry, useNumberEntry } from '@/features/live-tv/channel-number';
-import { ChannelsSheet, LiveBar, useBehindLive, useLiveChannel } from './live';
+import {
+  ChannelsSheet,
+  LiveActions,
+  LiveBar,
+  LiveTitle,
+  useBehindLive,
+  useLiveChannel,
+} from './live';
+import { useSleepWarning } from '@/lib/playback/sleep';
 import { PlaylistSheet } from '@/features/playlists/playlists';
 import {
   Notice,
@@ -230,6 +238,9 @@ export function PlayerControls({
   const [seekFlash, showSeekFlash] = useSeekFlash();
   const [notice, showNotice] = useNotice();
   const numbers = useNumberEntry(channel?.toNumber, showNotice);
+  useSleepWarning(() =>
+    showNotice(t`Sleep timer: stopping in 1 minute`, 10_000)
+  );
   const syncOutcome = player.autoSync?.outcome;
   React.useEffect(() => {
     const text = syncOutcome && syncNotice(syncOutcome);
@@ -405,7 +416,11 @@ export function PlayerControls({
     onNext,
     skipSegment: skipping?.skip,
     speedUp: speed.start,
-    zap: channel && { step: channel.step, type: numbers.type },
+    zap: channel && {
+      step: channel.step,
+      type: numbers.type,
+      previous: channel.previous,
+    },
   });
 
   const fade =
@@ -541,6 +556,8 @@ export function PlayerControls({
       <div
         data-ui="player-top-bar"
         className={cn(
+          // A TV's channel has it all in one place, below.
+          tv && channel && '!hidden',
           'absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/80 to-transparent pb-12 ps-[max(0.75rem,env(safe-area-inset-left))] pe-[max(0.75rem,env(safe-area-inset-right))] pt-[calc(0.75rem+env(safe-area-inset-top))] transition-opacity duration-300 sm:ps-[max(1.25rem,env(safe-area-inset-left))] sm:pe-[max(1.25rem,env(safe-area-inset-right))] sm:pt-[calc(1.25rem+env(safe-area-inset-top))]',
           barFade
         )}
@@ -696,6 +713,10 @@ export function PlayerControls({
         data-ui="player-bottom-bar"
         className={cn(
           'absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent pb-[calc(0.5rem+env(safe-area-inset-bottom))] ps-[max(0.75rem,env(safe-area-inset-left))] pe-[max(0.75rem,env(safe-area-inset-right))] pt-16 transition-opacity duration-300 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:ps-[max(1.25rem,env(safe-area-inset-left))] sm:pe-[max(1.25rem,env(safe-area-inset-right))]',
+          // Read from across a room, over a picture of any colour.
+          tv &&
+            channel &&
+            'from-black via-black/80 pb-8 pt-28 sm:pb-8 sm:pe-10 sm:ps-10',
           barFade
         )}
       >
@@ -705,6 +726,13 @@ export function PlayerControls({
             at={shownAt}
             stepMs={seekStep * 1000}
             durationMs={state.durationMs}
+          />
+        )}
+        {tv && channel && (
+          <LiveTitle
+            item={item}
+            channel={channel}
+            end={(clock || stays) && <PlayerClock />}
           />
         )}
         {channel ? (
@@ -745,8 +773,10 @@ export function PlayerControls({
             />
           </>
         )}
-        <div className="flex items-center gap-1">
-          <div className={cn('hidden items-center gap-1', inBar)}>
+        <div className={cn('flex items-center gap-1', tv && 'gap-2')}>
+          <div
+            className={cn('hidden items-center gap-1', inBar, tv && 'gap-2')}
+          >
             <ControlButton
               name="play"
               label={state.paused ? t`Play` : t`Pause`}
@@ -756,12 +786,19 @@ export function PlayerControls({
             </ControlButton>
             {barButton(buttons.back)}
             {barButton(buttons.forward)}
-            {barButton(buttons.previous)}
-            {barButton(buttons.next)}
+            {/* A remote's Up and Down change channel. */}
+            {!(tv && channel) && (
+              <>
+                {barButton(buttons.previous)}
+                {barButton(buttons.next)}
+              </>
+            )}
           </div>
           {!touch && !tv && <Volume player={player} />}
-          {live && <GameButton />}
+          {channel && <LiveActions channel={channel} />}
           <OptionButtons
+            first={live && <GameButton />}
+            programmeEnds={channel?.programme?.EndDate}
             player={player}
             onMenu={onMenu}
             onVersions={onVersions}
