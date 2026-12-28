@@ -27,7 +27,6 @@ import { useVersionPicker } from '@/features/versions/version-picker';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 import {
   countryOf,
-  fromGuide,
   gameTitle,
   gameReminder,
   useFixChannel,
@@ -61,16 +60,6 @@ import { upTo } from '@/features/sports/soonest';
 import { usePins } from '@/features/sports/pins';
 import { useSportsPrefs } from '@/features/sports/prefs';
 import { noteWatching } from '@/features/sports/watching';
-import { useMediaQuery } from '@aiostreams/ui/hooks/media-query';
-import {
-  canPreview,
-  closePlayback,
-  expandPlayback,
-  playDocked,
-  titleOf,
-  usePlayback,
-} from '@/lib/playback/session';
-import { Preview } from '@/app/live-tv/_components/channel-details';
 import { FixDialog } from './_components/fix-dialog';
 import { SportsSettings } from './_components/settings-sheet';
 import { NetworksView, TablesView, VideosView } from './_components/views';
@@ -277,13 +266,6 @@ export function SportsPage({
     opening(channel, game);
     picker.play(channel);
   };
-  const playback = usePlayback();
-  const docked = !!playback?.mini && !!titleOf(playback);
-  const wide = useMediaQuery('(min-width: 1024px)');
-  const watchHere = (channel: BaseItemDto, game: SportsGame) => {
-    opening(channel, game);
-    playDocked({ itemId: channel.Id!, sourceId: '', startMs: 0 });
-  };
   const bestOf = (game: SportsGame) => {
     const [best] = matches?.[game.id] ?? [];
     return watchable(game, now) && best?.kind === 'showing'
@@ -295,13 +277,7 @@ export function SportsPage({
     if (channel) watch(channel, game);
     else setOpenId(game.id);
   };
-  // Beside the games a video window fits; pressing plays already, holding opens the page.
-  const hold = (game: SportsGame) => {
-    const channel = bestOf(game);
-    if (channel && wide && canPreview() && !prefs.autoplay)
-      watchHere(channel, game);
-    else setOpenId(game.id);
-  };
+  const hold = (game: SportsGame) => setOpenId(game.id);
   const countries = [
     ...new Set(
       Object.values(matches ?? {})
@@ -640,22 +616,6 @@ export function SportsPage({
             </p>
           )}
         </div>
-        {docked && wide && (
-          <aside
-            data-ui="sports-window"
-            className="sticky top-[--top-bar] w-[min(34%,30rem)] flex-none space-y-3"
-          >
-            <Preview playing onPress={expandPlayback} />
-            <Button
-              size="sm"
-              intent="gray-subtle"
-              className="rounded-full"
-              onClick={closePlayback}
-            >
-              <Trans>Close</Trans>
-            </Button>
-          </aside>
-        )}
       </div>
       <GameSheet
         game={open}
@@ -685,11 +645,6 @@ export function SportsPage({
           setOpenId(undefined);
         }}
         onNot={(channel) => open && void notShowing(open, channel)}
-        onWatchHere={
-          wide && canPreview()
-            ? (channel) => open && watchHere(channel, open)
-            : undefined
-        }
         onWatch={(channel) => watch(channel, open)}
         // Closed first, as with a channel, or it stays over the player.
         onVideo={(video) => {

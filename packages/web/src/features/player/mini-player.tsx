@@ -285,7 +285,9 @@ function useLoading(player: PlayerController | undefined): boolean {
 /** Plays on in a page's preview where one is shown, else in a corner. */
 export function MiniPlayer(props: MiniPlayerProps) {
   const dock = useDock();
-  const room = !!dock || canMinimise();
+  // A channel plays in the guide's preview or full, and stops elsewhere.
+  const live = /^(TvChannel|Program)$/.test(props.item?.Type ?? '');
+  const room = !!dock || (canMinimise() && !live);
   React.useEffect(() => {
     if (room) return;
     const timer = setTimeout(closePlayback, DOCK_GAP_MS);
