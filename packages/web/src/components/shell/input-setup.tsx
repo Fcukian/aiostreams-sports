@@ -24,6 +24,7 @@ import {
   pageTop,
   regainFocus,
   returnFocus,
+  panelScrolls,
   scrollStep,
   startGamepads,
   startInput,
@@ -70,6 +71,10 @@ function towardNavigation(): boolean {
  * a TV keeps them all, scrolling a step where nothing lies that way.
  */
 function step(dir: Direction): boolean {
+  if ((dir === 'up' || dir === 'down') && panelScrolls(dir)) {
+    scrollStep(dir);
+    return true;
+  }
   if (move(dir)) return true;
   if (!currentHost().tv && !tvLayout()) return false;
   if (dir === 'up' || dir === 'down') scrollStep(dir);
