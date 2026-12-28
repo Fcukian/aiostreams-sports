@@ -61,6 +61,9 @@ export function useAction(
   }, [id, on, latest]);
 }
 
+/** While an open dialog is being told of Back. */
+let closing = false;
+
 function runHandlers(
   ids: readonly ActionId[],
   input: string,
@@ -68,7 +71,14 @@ function runHandlers(
 ): Outcome {
   // Back closes an open dialog or menu first, as Esc does.
   if (ids.includes('back') && overlayOpen()) {
-    sendKey('Escape', { quiet: true });
+    // A list in it takes Escape for Back too, and would send another, and so on.
+    if (closing) return true;
+    closing = true;
+    try {
+      sendKey('Escape', { quiet: true });
+    } finally {
+      closing = false;
+    }
     return true;
   }
   const ordered = [...entries]

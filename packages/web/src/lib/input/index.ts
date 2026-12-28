@@ -41,6 +41,7 @@ export {
   navigationBack,
   openMenu,
   pageTop,
+  panelScrolls,
   scrollStep,
   type Direction,
 } from './focus';

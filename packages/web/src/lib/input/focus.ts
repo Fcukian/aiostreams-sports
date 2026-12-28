@@ -867,6 +867,16 @@ function reveal(el: HTMLElement): void {
 }
 
 /** Scrolls the box holding focus, or else the open dialog or the page, a step up or down. */
+/** Whether the focused panel, one of text alone, has more of itself that way. */
+export function panelScrolls(dir: Direction): boolean {
+  const box = document.activeElement;
+  if (!box?.hasAttribute('data-nav-scrolls')) return false;
+  if (dir === 'up') return box.scrollTop > 0;
+  return (
+    dir === 'down' && box.scrollTop + box.clientHeight < box.scrollHeight - 1
+  );
+}
+
 export function scrollStep(dir: 'up' | 'down'): void {
   const dy = (dir === 'up' ? -1 : 1) * Math.round(innerHeight / 4);
   const root = scope();
