@@ -3,7 +3,7 @@
 An unofficial build of [AIOStreams](https://github.com/Viren070/AIOStreams) that adds a Sports hub, a TV guide
 made for a remote, channel arranging, and YouTube and YouTube Music with each profile's own account. Not affiliated with or supported by AIOStreams: report problems with these builds here, not there.
 
-Every day at 04:23 UTC it takes the newest AIOStreams nightly, puts the changes in `patches/` on top, tests the result
+Every day at 04:23 UTC it takes the newest AIOStreams nightly, puts the changes of the `app` branch on top, tests the result
 and publishes it. If something fails, nothing is published, the last good build stays in use, and an issue opens here.
 
 It also follows [Nuvio + IPTV](https://github.com/homelessbrian/NuvioPlusIPTV) (GPL-3.0), whose list of leagues, team
@@ -54,15 +54,15 @@ Uninstall the official AIOStreams app, then run `aiostreams-desktop-win-x64-nigh
 ## The TV app
 
 Uninstall the official AIOStreams app, then install the APK from the **android-nightly** release here. It then finds
-its own updates in this repository, a week apart unless `patches/` changed or a build was started by hand, as each
+its own updates in this repository, a week apart unless the changes did or a build was started by hand, as each
 asks to be installed. The signing key made by `setup.sh` is what lets it update, so keep a copy of
 `release.keystore` and `keystore-password.txt`.
 
 ## Changing something
 
-Run `scripts/prepare.sh` to get the patched code in `source/`, commit your change there, then run `scripts/save.sh`.
-Pushing `patches/` builds it.
+The `app` branch is AIOStreams with the changes as ordinary commits on top. Commit there and push it, then on `main`
+run `scripts/save.sh` and push `app.txt`, which builds it. To undo a change, put the commit before it in `app.txt`.
 
 ## Licence
 
-AGPL-3.0, as AIOStreams. A build's source is the AIOStreams tag it names plus `patches/`.
+AGPL-3.0, as AIOStreams. A build's source is the AIOStreams tag it names plus the `app` branch, at the commit in `app.txt`.

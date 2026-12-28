@@ -31,7 +31,7 @@ password=$(cat keystore-password.txt)
 git config user.name >/dev/null || git config user.name "$owner"
 git config user.email >/dev/null || git config user.email "$owner@users.noreply.github.com"
 # By name, so nothing else that is in this folder ends up on a public page.
-git add .github .gitignore LICENSE README.md patches scripts setup.sh update-server.sh
+git add .github .gitignore LICENSE README.md app.txt scripts setup.sh update-server.sh
 git diff --cached --quiet || git commit -qm "Sports hub on AIOStreams nightlies"
 # Without a push, so the first build finds the key in place.
 git remote get-url origin >/dev/null 2>&1 || gh repo create "$name" --public --source . --remote origin

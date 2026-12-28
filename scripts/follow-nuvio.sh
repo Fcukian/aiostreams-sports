@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Brings ./source's sports lists up to date with Nuvio + IPTV's. Whatever can't
-# be fetched or read keeps the copy in ./patches, so this never stops a build.
+# be fetched or read keeps the copy in the `app` branch, so this never stops a build.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 0
 repo="${NUVIO:-https://raw.githubusercontent.com/homelessbrian/NuvioPlusIPTV/HEAD}"

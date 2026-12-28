@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Says whether this run builds the TV app: once a week, and at once for changes of
-# our own or a run started by hand. $1 is what the patches hash to.
+# our own or a run started by hand. $1 is the `app` branch's commit.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 yes() { echo true; exit 0; }

@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Writes the commits in ./source back to ./patches.
+# Has the next build take the `app` branch as it is on GitHub now.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-base="$(cat source/.git/BUILT_ON)"
-rm -f patches/*.patch
-# Without the translation files, which each build makes again from the code.
-git -C source format-patch -q -o "$PWD/patches" "$base" -- . ':!packages/web/src/locales'
-echo "$base" >patches/BASE
-ls patches
+app=$(git ls-remote --exit-code origin refs/heads/app | cut -f1)
+echo "$app" >app.txt
+echo "Commit and push app.txt to build $app"
