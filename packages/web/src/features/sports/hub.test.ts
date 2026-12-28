@@ -1,6 +1,7 @@
 /* eslint-disable lingui/no-unlocalized-strings -- names and scores to read */
 import { describe, expect, it } from 'vitest';
 import { holdBack, type Held } from './hold-back';
+import { playedShare } from './played';
 import { soonest, upTo } from './soonest';
 import { scored, type Scores } from './scoring';
 import type { SportsGame } from '@aiostreams/core';
@@ -73,5 +74,17 @@ describe("a league's row", () => {
       (state, i) => ({ id: String(i), state, off: i === 3 }) as SportsGame
     );
     expect(upTo(list, 2).map((g) => g.id)).toEqual(['0', '1', '2', '4']);
+  });
+});
+
+describe('how far a game is', () => {
+  const share = (detail: string, league = 'eng.1') =>
+    playedShare({ state: 'in', detail, league });
+  it('goes by its minute, where the feed has one', () => {
+    expect(share("45'")).toBe(0.5);
+    expect(share("90'+4'")).toBe(1);
+    expect(share("40'", 'rugby-1')).toBe(0.5);
+    expect(share('HT')).toBe(0.5);
+    expect(share('Q3 4:12')).toBeUndefined();
   });
 });

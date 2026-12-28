@@ -13,6 +13,7 @@ import { CachedImage } from '@/components/cached-image';
 import { clockTime } from '@/lib/format';
 import { paintsOf, type Paint } from '@/features/sports/colours';
 import { LeagueLogo } from '@/features/sports/league-logo';
+import { playedShare } from '@/features/sports/played';
 import { GameStatus } from '@/features/sports/game-status';
 import {
   gameTitle,
@@ -297,6 +298,9 @@ export function GameCard({
   );
 }
 
+const TILE_MARK =
+  'absolute flex h-6 items-center gap-1.5 rounded-md bg-gray-950 px-2 text-xs font-semibold tabular-nums text-white';
+
 /** A game among a home row's cards, in their size and shape. */
 export function GameTile({
   game,
@@ -323,6 +327,20 @@ export function GameTile({
   const [left, right] = paintsOf(game);
   const hosts = home?.shortName;
   const guests = away?.shortName;
+  const played = playedShare(game);
+  const time = clockTime(game.start);
+  // The feed's detail can give the result away.
+  const detail = hideScores ? undefined : game.detail;
+  const foot =
+    game.state === 'in'
+      ? detail
+      : game.off
+        ? game.detail || t`Called off`
+        : game.state === 'post'
+          ? `${detail || t`Finished`} · ${day}`
+          : home && away
+            ? day
+            : `${time} · ${day}`;
   const sure = channels?.some((c) => c.kind === 'showing');
   return (
     <button
@@ -368,30 +386,35 @@ export function GameTile({
             className="absolute start-2 top-2 size-7"
           />
         )}
-      </span>
-      <span className="block px-0.5">
-        <span className="block truncate font-semibold">
-          {hosts && guests ? t`${hosts} v ${guests}` : gameTitle(game)}
-        </span>
-        <span className="flex items-center justify-between gap-2 text-sm text-[--muted]">
-          <span className="flex min-w-0 items-center gap-1.5">
-            {game.state === 'pre' && !game.off && home && away ? (
-              day
-            ) : (
-              <>
-                <GameStatus game={game} hideScores={hideScores} />
-                {game.state !== 'in' && <span>· {day}</span>}
-              </>
-            )}
+        {game.state === 'in' && (
+          <span className={cn(TILE_MARK, 'end-2 top-2 bg-[#c4212a] font-bold')}>
+            <span className="size-1.5 rounded-full bg-white" aria-hidden />
+            <Trans>LIVE</Trans>
+          </span>
+        )}
+        {foot && (
+          <span className={cn(TILE_MARK, 'bottom-2.5 start-2')}>
+            {foot}
             {reminded && <BiSolidBell aria-label={t`Reminder set`} />}
           </span>
-          {!!channels?.length && (
-            <span className="flex flex-none items-center gap-1">
-              <BiTv aria-hidden />
-              {sure ? <Trans>On your guide</Trans> : <Trans>Maybe on</Trans>}
-            </span>
-          )}
-        </span>
+        )}
+        {!!channels?.length && game.state !== 'post' && (
+          <span className={cn(TILE_MARK, 'bottom-2.5 end-2')}>
+            <BiTv aria-hidden />
+            {sure ? <Trans>On your guide</Trans> : <Trans>Maybe on</Trans>}
+          </span>
+        )}
+        {played !== undefined && !hideScores && (
+          <span className="absolute inset-x-0 bottom-0 h-1 bg-black/60">
+            <span
+              className="block h-full bg-white"
+              style={{ width: `${played * 100}%` }}
+            />
+          </span>
+        )}
+      </span>
+      <span className="block truncate px-0.5 font-semibold">
+        {hosts && guests ? t`${hosts} v ${guests}` : gameTitle(game)}
       </span>
     </button>
   );
