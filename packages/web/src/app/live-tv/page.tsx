@@ -94,14 +94,21 @@ const LAID_OUT: Record<GuideSize, number> = {
   // As much as a desktop's window shows.
   compact: 1856,
 };
-/** The height that has room for more than a programme's title and buttons. */
+/** The height that has room for more than a line of what a programme is about. */
 const ROOMY = 832;
+
+const onResize = (changed: () => void) => {
+  window.addEventListener('resize', changed);
+  return () => window.removeEventListener('resize', changed);
+};
 
 /** Live TV laid out larger than its place and drawn to fit it, for the size picked on a TV. */
 function useFrame() {
   const [size] = useSetting(settings.interface.guideSize);
   const scale = tvLayout() ? TV_WIDTH / LAID_OUT[size] : 1;
-  const roomy = useMediaQuery(`(min-height: ${Math.round(ROOMY * scale)}px)`);
+  // Measured, as not every TV answers media queries on its height.
+  const height = React.useSyncExternalStore(onResize, () => window.innerHeight);
+  const roomy = height >= ROOMY * scale;
   /* eslint-disable lingui/no-unlocalized-strings -- CSS */
   const style = {
     '--live-vh': `${1 / scale}dvh`,

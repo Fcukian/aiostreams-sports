@@ -6,6 +6,7 @@ import { Button } from '@aiostreams/ui/button';
 import { cn } from '@aiostreams/ui/core/styling';
 import { FilterBar } from '@/components/filter-bar';
 import { ChannelMarks } from '@/features/live-tv/channel-marks';
+import { RollingText } from '@/features/live-tv/rolling-text';
 import { FindButton } from '@/features/live-tv/find-and-stream';
 import {
   airedShare,
@@ -105,31 +106,19 @@ function Aired({ className, ...on }: GuideFocus & { className?: string }) {
   );
 }
 
-/** Held to its lines by height too, or where an engine doesn't clamp them it would push the buttons out. */
-const LINES = {
-  1: 'line-clamp-1 max-h-5',
-  2: 'line-clamp-2 max-h-10',
-  3: 'line-clamp-3 max-h-[3.75rem]',
-  8: 'line-clamp-[8] max-h-40',
-} as const;
-
 function Overview({
   programme,
   lines,
   className,
-}: GuideFocus & { lines: keyof typeof LINES; className?: string }) {
+}: GuideFocus & { lines: number; className?: string }) {
   if (!programme?.Overview) return null;
   return (
-    <p
-      data-name="overview"
-      className={cn(
-        'overflow-hidden text-sm leading-5 text-gray-300',
-        LINES[lines],
-        className
-      )}
-    >
-      {programme.Overview}
-    </p>
+    <RollingText
+      key={programme.Id}
+      text={programme.Overview}
+      lines={lines}
+      className={className}
+    />
   );
 }
 
@@ -248,7 +237,7 @@ export function GuideTop({
   children,
 }: {
   layout: GuideLayout;
-  /** False where there is no height for more than the title and the buttons. */
+  /** False where there is height for one line of what it is about. */
   roomy: boolean;
   title: React.ReactNode;
   bar: React.ReactNode;
@@ -311,7 +300,7 @@ export function GuideTop({
                   <Times {...on} />
                   <Aired {...on} />
                   <Buttons {...on} className="flex-wrap py-1" />
-                  <Overview {...on} lines={8} className="flex-none" />
+                  <Overview {...on} lines={roomy ? 8 : 5} />
                   <UpNext {...on} className={tight} />
                 </>
               )}
@@ -325,15 +314,14 @@ export function GuideTop({
     return (
       <>
         {header}
-        <div data-ui="live-top" className="flex h-[7.25rem] flex-none gap-3">
-          {picture('h-full w-auto')}
+        <div data-ui="live-top" className="flex h-[8rem] flex-none gap-3">
           <Details
             on={on}
             className={cn(BOX, 'flex-1 flex-row items-center gap-6 px-6')}
           >
             {(on) => (
               <>
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <div className="flex min-w-0 items-center gap-4">
                     <Name {...on} className="text-2xl" />
                     <div className="min-w-0 max-w-[50%] flex-none">
@@ -341,12 +329,13 @@ export function GuideTop({
                     </div>
                   </div>
                   {times(on)}
-                  <Overview {...on} lines={1} />
+                  <Overview {...on} lines={2} />
                 </div>
                 <Buttons {...on} />
               </>
             )}
           </Details>
+          {picture('h-full w-auto')}
         </div>
         {children}
       </>
@@ -365,7 +354,10 @@ export function GuideTop({
           className="relative flex h-[clamp(13.5rem,calc(var(--live-vh)*31),20rem)] w-[56%] flex-none flex-col gap-4"
         >
           {header}
-          <Details on={on} className="min-h-0 flex-1 gap-2.5">
+          <Details
+            on={on}
+            className={cn('min-h-0 flex-1', roomy ? 'gap-2.5' : 'gap-1.5')}
+          >
             {(on) => (
               <>
                 <ChannelLine {...on} />
@@ -374,7 +366,7 @@ export function GuideTop({
                   className={cn('flex-none', roomy ? 'text-4xl' : 'text-2xl')}
                 />
                 {times(on)}
-                <Overview {...on} lines={3} className={tight} />
+                <Overview {...on} lines={roomy ? 3 : 1} />
                 <Buttons {...on} className="mt-auto" />
               </>
             )}
@@ -390,7 +382,13 @@ export function GuideTop({
         {header}
         <div data-ui="live-top" className={cn('flex flex-none gap-3', ROW)}>
           {picture('h-full w-auto')}
-          <Details on={on} className={cn(BOX, 'flex-1 gap-2.5 p-5')}>
+          <Details
+            on={on}
+            className={cn(
+              BOX,
+              roomy ? 'flex-1 gap-2.5 p-5' : 'flex-1 gap-1.5 px-5 py-4'
+            )}
+          >
             {(on) => (
               <>
                 <div className="flex flex-none items-center justify-between gap-4">
@@ -399,7 +397,7 @@ export function GuideTop({
                 </div>
                 <Name {...on} className="flex-none text-2xl" />
                 <Aired {...on} />
-                <Overview {...on} lines={2} className={tight} />
+                <Overview {...on} lines={roomy ? 2 : 1} />
                 <Buttons {...on} className="mt-auto" />
               </>
             )}
@@ -417,13 +415,13 @@ export function GuideTop({
       {header}
       <div data-ui="live-top" className={cn('flex flex-none gap-8', ROW)}>
         {picture('h-full w-auto')}
-        <Details on={on} className="flex-1 gap-2.5">
+        <Details on={on} className={cn('flex-1', roomy ? 'gap-2.5' : 'gap-2')}>
           {(on) => (
             <>
               <ChannelLine {...on} />
               <Name {...on} className="flex-none text-3xl" />
               {times(on)}
-              <Overview {...on} lines={3} className={cn('max-w-4xl', tight)} />
+              <Overview {...on} lines={roomy ? 3 : 1} className="max-w-4xl" />
               <Buttons {...on} className="mt-auto" />
             </>
           )}
