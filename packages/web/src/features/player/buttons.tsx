@@ -24,8 +24,10 @@ export function ControlButton({
   name,
   label,
   className,
+  children,
   ...props
 }: IconButtonProps) {
+  const tv = tvLayout();
   const shown = React.useContext(ControlsShown);
   const [open, setOpen] = React.useState(false);
   // Only an open tooltip follows the controls hiding.
@@ -39,7 +41,7 @@ export function ControlButton({
   }, [open, shown]);
   return (
     <Tooltip
-      open={open && !tvLayout()}
+      open={open && !tv}
       onOpenChange={setOpen}
       trigger={
         <button
@@ -51,14 +53,58 @@ export function ControlButton({
           className={cn(
             'flex size-[var(--control)] flex-none items-center justify-center rounded-full text-[length:var(--icon)] text-white/85 transition hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-40',
             FOCUS_FILL,
+            // A TV shows no tooltip, so the button the remote is on opens up to say its name.
+            tv &&
+              'group/control w-auto min-w-[var(--control)] gap-2.5 bg-gray-900/85 text-white focus-visible:px-5',
             className
           )}
           {...props}
-        />
+        >
+          {children}
+          {tv && (
+            <span
+              data-name="label"
+              className="hidden whitespace-nowrap text-base font-semibold group-focus-visible/control:inline"
+            >
+              {label}
+            </span>
+          )}
+        </button>
       }
     >
       {label}
     </Tooltip>
+  );
+}
+
+/** One that always says what it does, in line with the ones that are icons. */
+export function NamedButton({
+  name,
+  label,
+  className,
+  children,
+  ...props
+}: IconButtonProps) {
+  return (
+    <button
+      type="button"
+      data-ui="player-button"
+      data-name={name}
+      data-focus="own"
+      aria-label={label}
+      title={tvLayout() ? undefined : label}
+      className={cn(
+        'flex h-[var(--control)] min-w-[var(--control)] flex-none items-center justify-center gap-2 rounded-full bg-white/15 px-3 text-sm font-semibold text-white transition hover:bg-white/25 sm:px-4 [&>svg]:text-lg',
+        FOCUS_FILL,
+        tvLayout() &&
+          'gap-2.5 bg-gray-900/85 px-5 text-base sm:px-5 [&>svg]:text-xl',
+        className
+      )}
+      {...props}
+    >
+      {children}
+      <span className="hidden whitespace-nowrap sm:inline">{label}</span>
+    </button>
   );
 }
 

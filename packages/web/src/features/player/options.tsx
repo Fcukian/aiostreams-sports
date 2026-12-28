@@ -21,6 +21,7 @@ import {
   LuMaximize,
   LuMinimize,
   LuMinus,
+  LuMoon,
   LuPictureInPicture,
   LuPlus,
   LuRatio,
@@ -50,6 +51,8 @@ import {
   type PlayerStats,
   type Track,
 } from '@/lib/playback/controller';
+import { sleepAt, useSleep } from '@/lib/playback/sleep';
+import { clockTime } from '@/lib/format';
 import { tagName } from '@/lib/languages';
 import {
   settings,
@@ -105,7 +108,8 @@ interface OptionGroup {
   sections: { heading: string; options: Track[] }[];
 }
 
-type MenuRow = Track | OptionGroup;
+/** `aside` is shown at the end of its row. */
+type MenuRow = (Track & { aside?: string }) | OptionGroup;
 
 const isGroup = (row: MenuRow): row is OptionGroup => 'sections' in row;
 
@@ -201,6 +205,11 @@ function Menu({
           </span>
         )}
       </span>
+      {!isGroup(row) && row.aside && (
+        <span className="ms-4 flex-none tabular-nums text-[--muted]">
+          {row.aside}
+        </span>
+      )}
       {isGroup(row) && (
         <LuChevronRight className="!me-0 ms-1 flex-none rtl:-scale-x-100" />
       )}
@@ -666,7 +675,57 @@ export interface Quality {
   select(bitrate: number): void;
 }
 
+const SLEEP_MINUTES = [30, 60, 90];
+
+function SleepMenu({
+  programmeEnds,
+  ...menu
+}: {
+  /** When what is on ends, on a channel. */
+  programmeEnds?: string | null;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+}) {
+  const sleep = useSleep();
+  const now = Date.now();
+  const ends = programmeEnds ? Date.parse(programmeEnds) : 0;
+  const choices = [
+    ...SLEEP_MINUTES.map((minutes) => ({
+      pick: String(minutes),
+      at: now + minutes * 60_000,
+      label: plural(minutes, { one: '# minute', other: '# minutes' }),
+    })),
+    ...(ends > now
+      ? [{ pick: 'programme', at: ends, label: t`End of this programme` }]
+      : []),
+  ];
+  const time = sleep ? clockTime(sleep.at) : '';
+  return (
+    <Menu
+      name="sleep"
+      label={sleep ? t`Sleep timer: ${time}` : t`Sleep timer`}
+      icon={<LuMoon className={cn(sleep && 'fill-current')} />}
+      options={[
+        { id: '', label: t`Off` },
+        ...choices.map(({ pick, at, label }) => ({
+          id: pick,
+          label,
+          aside: clockTime(sleep?.pick === pick ? sleep.at : at),
+        })),
+      ]}
+      value={sleep?.pick ?? null}
+      onSelect={(id) => {
+        const choice = choices.find((c) => c.pick === id);
+        sleepAt(choice ? { pick: choice.pick, at: choice.at } : null);
+      }}
+      {...menu}
+    />
+  );
+}
+
 export function OptionButtons({
+  first,
+  programmeEnds,
   player,
   onMenu,
   onVersions,
@@ -682,6 +741,9 @@ export function OptionButtons({
   release,
   notice,
 }: {
+  /** Goes before the rest. */
+  first?: React.ReactNode;
+  programmeEnds?: string | null;
   player: PlayerController;
   onMenu(open: boolean): void;
   onParty?: () => void;
@@ -728,7 +790,8 @@ export function OptionButtons({
     return () => reportMenu.current(false);
   }, [anyOpen, reportMenu]);
   return (
-    <div className="ms-auto flex items-center sm:gap-1">
+    <div className={cn('ms-auto flex items-center sm:gap-1', tv && 'sm:gap-2')}>
+      {first}
       {onPlaylist && (
         <ControlButton name="playlist" label={t`Playlist`} onClick={onPlaylist}>
           <LuListVideo />
@@ -900,6 +963,7 @@ export function OptionButtons({
           )}
         </ControlButton>
       )}
+      <SleepMenu programmeEnds={programmeEnds} {...menuState('sleep')} />
       {player.stats &&
         (player.stats.pages.length === 1 ? (
           <StatsButton stats={player.stats} />
