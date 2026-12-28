@@ -959,7 +959,7 @@ function Player({
     stopEnded();
   }, [playlistItemId, stopEnded]);
   const minimise =
-    canMinimise() && !launched
+    canMinimise() && !launched && !/^(TvChannel|Program)$/.test(item.Type ?? '')
       ? () => minimisePlayback(to.item(item.Id!))
       : undefined;
   React.useEffect(() => {
