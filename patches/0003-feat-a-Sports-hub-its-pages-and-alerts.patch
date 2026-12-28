@@ -1,4 +1,4 @@
-From 82a05ed40bc1fef52215ddc468a9b0225e7d43fd Mon Sep 17 00:00:00 2001
+From d93cf5255c8abd63f4aa0a2be517650f6bd19caa Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
@@ -15,7 +15,7 @@ Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
  .../src/features/live-tv/live-reminders.tsx   | 208 ++++-
  packages/web/src/features/sports/days.ts      |  20 +
  .../web/src/features/sports/game-button.tsx   |  65 ++
- .../web/src/features/sports/game-panels.tsx   | 771 ++++++++++++++++++
+ .../web/src/features/sports/game-panels.tsx   | 776 ++++++++++++++++++
  .../web/src/features/sports/game-status.tsx   |  32 +
  packages/web/src/features/sports/hold-back.ts |  37 +
  packages/web/src/features/sports/home-row.tsx | 179 ++++
@@ -34,7 +34,7 @@ Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
  packages/web/src/features/sports/watching.ts  |  23 +
  packages/web/src/lib/kept.test.ts             | 108 +++
  packages/web/src/lib/kept.ts                  | 214 +++++
- 30 files changed, 5082 insertions(+), 34 deletions(-)
+ 30 files changed, 5087 insertions(+), 34 deletions(-)
  create mode 100644 packages/web/src/app/sports/_components/fix-dialog.tsx
  create mode 100644 packages/web/src/app/sports/_components/follow-sheet.tsx
  create mode 100644 packages/web/src/app/sports/_components/game-card.tsx
@@ -2569,10 +2569,10 @@ index 000000000..3bec4fe14
 +}
 diff --git a/packages/web/src/features/sports/game-panels.tsx b/packages/web/src/features/sports/game-panels.tsx
 new file mode 100644
-index 000000000..157a070d9
+index 000000000..7a5a80b90
 --- /dev/null
 +++ b/packages/web/src/features/sports/game-panels.tsx
-@@ -0,0 +1,771 @@
+@@ -0,0 +1,776 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -3073,30 +3073,33 @@ index 000000000..157a070d9
 +  onRow?: (row: TableGroup['rows'][number]) => void;
 +}) {
 +  return (
-+    <table data-ui="sports-table" className="w-full text-sm tabular-nums">
-+      <thead>
-+        <tr className="text-xs text-[--muted]">
-+          <th scope="col" className="w-10 py-1 text-start font-medium">
-+            <span className="sr-only">{t`Place`}</span>
-+          </th>
-+          <th scope="col" className="py-1 text-start font-medium">
-+            {group.name}
-+          </th>
-+          {columns.map((c) => (
-+            <th
-+              key={c.key}
-+              scope="col"
-+              className="w-12 py-1 text-end font-medium"
-+            >
-+              {c.label}
-+            </th>
-+          ))}
-+        </tr>
-+      </thead>
-+      <tbody>
++    // Rows of boxes, as not every TV draws a table whose names are cut to fit.
++    <div role="table" data-ui="sports-table" className="text-sm tabular-nums">
++      <div
++        role="row"
++        className="flex items-center py-1 text-xs font-medium text-[--muted]"
++      >
++        <span role="columnheader" className="w-10 flex-none">
++          <span className="sr-only">{t`Place`}</span>
++        </span>
++        <span role="columnheader" className="min-w-0 flex-1 truncate">
++          {group.name}
++        </span>
++        {columns.map((c) => (
++          <span
++            key={c.key}
++            role="columnheader"
++            className="w-12 flex-none text-end"
++          >
++            {c.label}
++          </span>
++        ))}
++      </div>
++      <div role="rowgroup">
 +        {group.rows.map((row) => (
-+          <tr
++          <div
 +            key={row.id}
++            role="row"
 +            data-mine={mine(row.id) || undefined}
 +            tabIndex={onRow ? 0 : undefined}
 +            onClick={onRow && (() => onRow(row))}
@@ -3108,54 +3111,56 @@ index 000000000..157a070d9
 +            }
 +            title={row.zone?.label}
 +            className={cn(
-+              'h-9 border-t border-white/5',
++              'flex h-9 items-center border-t border-white/5',
 +              mine(row.id) && 'bg-white/10 font-bold',
 +              onRow && 'cursor-pointer hover:bg-white/5'
 +            )}
 +          >
-+            <td>
-+              <span className="flex items-center gap-2">
-+                <span
-+                  className="h-6 w-1 rounded-full"
-+                  style={{ backgroundColor: row.zone?.color }}
-+                  aria-hidden
++            <span
++              role="cell"
++              className="flex w-10 flex-none items-center gap-2"
++            >
++              <span
++                className="h-6 w-1 rounded-full"
++                style={{ backgroundColor: row.zone?.color }}
++                aria-hidden
++              />
++              {row.place}
++            </span>
++            <span
++              role="cell"
++              className="flex min-w-0 flex-1 items-center gap-2"
++            >
++              {row.logo && (
++                <CachedImage
++                  src={row.logo}
++                  alt=""
++                  loading="lazy"
++                  className="size-5 flex-none object-contain"
 +                />
-+                {row.place}
-+              </span>
-+            </td>
-+            <td className="max-w-0">
-+              <span className="flex items-center gap-2">
-+                {row.logo && (
-+                  <CachedImage
-+                    src={row.logo}
-+                    alt=""
-+                    loading="lazy"
-+                    className="size-5 flex-none object-contain"
-+                  />
-+                )}
-+                <span className="truncate">{row.name}</span>
-+                {!!row.change && (
-+                  <span
-+                    className={cn(
-+                      'text-xs',
-+                      row.change > 0 ? 'text-green-400' : 'text-red-400'
-+                    )}
-+                  >
-+                    {row.change > 0 ? '▲' : '▼'}
-+                    {Math.abs(row.change)}
-+                  </span>
-+                )}
-+              </span>
-+            </td>
++              )}
++              <span className="min-w-0 truncate">{row.name}</span>
++              {!!row.change && (
++                <span
++                  className={cn(
++                    'flex-none text-xs',
++                    row.change > 0 ? 'text-green-400' : 'text-red-400'
++                  )}
++                >
++                  {row.change > 0 ? '▲' : '▼'}
++                  {Math.abs(row.change)}
++                </span>
++              )}
++            </span>
 +            {columns.map((c) => (
-+              <td key={c.key} className="text-end">
++              <span key={c.key} role="cell" className="w-12 flex-none text-end">
 +                {row.values[c.key] ?? ''}
-+              </td>
++              </span>
 +            ))}
-+          </tr>
++          </div>
 +        ))}
-+      </tbody>
-+    </table>
++      </div>
++    </div>
 +  );
 +}
 +

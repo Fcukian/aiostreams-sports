@@ -1,41 +1,45 @@
-From a623f4023b793a1be6a12e1587834fc966c820e1 Mon Sep 17 00:00:00 2001
+From d5e63b66d8c2c4a4be3ebed2cc2da6c3ccd34859 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
  copies as one
 
 ---
- .../core/src/jellyfin/channel-names.test.ts   |  93 +++
- packages/core/src/jellyfin/channel-names.ts   | 111 +++
+ .../core/src/jellyfin/channel-names.test.ts   | 119 +++
+ packages/core/src/jellyfin/channel-names.ts   | 147 ++++
  .../core/src/jellyfin/live-layout.test.ts     | 114 +++
- packages/core/src/jellyfin/live-layout.ts     | 424 ++++++++++++
- packages/core/src/jellyfin/live-probe.test.ts |  95 +++
- packages/core/src/jellyfin/live-probe.ts      | 210 ++++++
- packages/core/src/jellyfin/stations.test.ts   | 278 ++++++++
- packages/core/src/jellyfin/stations.ts        | 654 ++++++++++++++++++
- packages/core/src/jellyfin/user-doc.test.ts   |  44 ++
+ packages/core/src/jellyfin/live-layout.ts     | 454 ++++++++++
+ packages/core/src/jellyfin/live-probe.test.ts |  95 ++
+ packages/core/src/jellyfin/live-probe.ts      | 210 +++++
+ packages/core/src/jellyfin/stations.test.ts   | 278 ++++++
+ packages/core/src/jellyfin/stations.ts        | 810 ++++++++++++++++++
+ packages/core/src/jellyfin/twins.test.ts      | 143 ++++
+ packages/core/src/jellyfin/twins.ts           | 333 +++++++
+ packages/core/src/jellyfin/user-doc.test.ts   |  44 +
  packages/core/src/jellyfin/user-doc.ts        |  66 ++
  packages/server/src/routes/jellyfin/items.ts  |  76 +-
- packages/server/src/routes/jellyfin/livetv.ts | 261 ++++++-
+ packages/server/src/routes/jellyfin/livetv.ts | 306 ++++++-
  .../server/src/routes/jellyfin/resolve.ts     |  70 +-
- .../_components/arrange-list.tsx              | 385 +++++++++++
- .../web/src/app/arrange-channels/page.tsx     | 553 +++++++++++++++
- .../live-tv/_components/channel-details.tsx   |  77 ++-
- .../web/src/app/live-tv/_components/guide.tsx | 117 +++-
- packages/web/src/app/live-tv/page.tsx         |  86 ++-
- .../web/src/features/live-tv/channel-list.tsx |  47 +-
+ .../_components/arrange-list.tsx              | 395 +++++++++
+ .../web/src/app/arrange-channels/page.tsx     | 574 +++++++++++++
+ .../live-tv/_components/channel-details.tsx   |  77 +-
+ .../web/src/app/live-tv/_components/guide.tsx | 118 ++-
+ packages/web/src/app/live-tv/page.tsx         |  86 +-
+ packages/web/src/features/live-tv/alike.tsx   | 143 ++++
+ .../web/src/features/live-tv/channel-list.tsx |  48 +-
  .../web/src/features/live-tv/channel-logo.tsx |  22 +
  .../src/features/live-tv/channel-marks.tsx    | 104 +++
- packages/web/src/features/live-tv/copies.tsx  | 203 ++++++
- .../src/features/live-tv/find-and-stream.tsx  | 229 ++++++
- .../src/features/live-tv/find-title.test.ts   | 137 ++++
- .../web/src/features/live-tv/find-title.ts    | 188 +++++
+ packages/web/src/features/live-tv/copies.tsx  | 203 +++++
+ .../src/features/live-tv/find-and-stream.tsx  | 229 +++++
+ .../src/features/live-tv/find-title.test.ts   | 137 +++
+ .../web/src/features/live-tv/find-title.ts    | 188 ++++
  .../web/src/features/live-tv/group-panel.tsx  | 143 ++++
- .../src/features/live-tv/layout-dialogs.tsx   | 271 ++++++++
- packages/web/src/features/live-tv/layout.ts   |  92 +++
- packages/web/src/features/live-tv/live-tv.ts  | 159 ++++-
- packages/web/src/lib/playback/live-copies.ts  |  86 +++
- 30 files changed, 5229 insertions(+), 166 deletions(-)
+ .../src/features/live-tv/layout-dialogs.tsx   | 271 ++++++
+ packages/web/src/features/live-tv/layout.ts   |  95 ++
+ packages/web/src/features/live-tv/live-tv.ts  | 159 +++-
+ packages/web/src/lib/input/dispatch.ts        |   5 +-
+ packages/web/src/lib/playback/live-copies.ts  |  86 ++
+ 34 files changed, 6180 insertions(+), 168 deletions(-)
  create mode 100644 packages/core/src/jellyfin/channel-names.test.ts
  create mode 100644 packages/core/src/jellyfin/channel-names.ts
  create mode 100644 packages/core/src/jellyfin/live-layout.test.ts
@@ -44,10 +48,13 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
  create mode 100644 packages/core/src/jellyfin/live-probe.ts
  create mode 100644 packages/core/src/jellyfin/stations.test.ts
  create mode 100644 packages/core/src/jellyfin/stations.ts
+ create mode 100644 packages/core/src/jellyfin/twins.test.ts
+ create mode 100644 packages/core/src/jellyfin/twins.ts
  create mode 100644 packages/core/src/jellyfin/user-doc.test.ts
  create mode 100644 packages/core/src/jellyfin/user-doc.ts
  create mode 100644 packages/web/src/app/arrange-channels/_components/arrange-list.tsx
  create mode 100644 packages/web/src/app/arrange-channels/page.tsx
+ create mode 100644 packages/web/src/features/live-tv/alike.tsx
  create mode 100644 packages/web/src/features/live-tv/channel-logo.tsx
  create mode 100644 packages/web/src/features/live-tv/channel-marks.tsx
  create mode 100644 packages/web/src/features/live-tv/copies.tsx
@@ -61,10 +68,10 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
 
 diff --git a/packages/core/src/jellyfin/channel-names.test.ts b/packages/core/src/jellyfin/channel-names.test.ts
 new file mode 100644
-index 000000000..d87b2fdc9
+index 000000000..5b1930225
 --- /dev/null
 +++ b/packages/core/src/jellyfin/channel-names.test.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,119 @@
 +import { describe, expect, it } from 'vitest';
 +import { qualityLabel, readChannelName as read } from './channel-names.js';
 +
@@ -158,12 +165,38 @@ index 000000000..d87b2fdc9
 +    expect(read('UK: Sky Witness FHD').surround).toBe(false);
 +  });
 +});
++
++describe('a name that hints at another station', () => {
++  const like = (name: string) => read(name).like;
++  it('leaves out a numbered quality, a country and an Irish feed', () => {
++    for (const name of [
++      'UK: Sky Sports Main Event',
++      'UK: Sky Sports Main Event FHD2',
++      'UK: Sky Sports Main Event UHD 3',
++      'Sky Sports Main Event UHD3',
++      'UK: Sky Sports Main Event ROI FHD 50FPS',
++      'UK: Sky Sports Main Event (ROI)',
++    ])
++      expect(like(name)).toBe('skysportsmainevent');
++    expect(read('UK: Sky Sports Main Event ROI').irish).toBe(true);
++    expect(read('UK: Sky Sports Darts UHD2').height).toBe(2160);
++  });
++  it('stays a channel of its own by name', () => {
++    expect(read('UK: Sky Sports Main Event FHD2').station).not.toBe(
++      read('UK: Sky Sports Main Event').station
++    );
++    expect(like('UK: 4K 1')).toBe('4k1');
++    expect(like('UK: BBC Two')).toBe('bbctwo');
++    expect(like('UK: BBC One +1')).toBe('bbconeplus1');
++    expect(like('UK: BBC One Northern Ireland')).toBe('bbconenorthernireland');
++  });
++});
 diff --git a/packages/core/src/jellyfin/channel-names.ts b/packages/core/src/jellyfin/channel-names.ts
 new file mode 100644
-index 000000000..1e36ae98a
+index 000000000..e0447dc3c
 --- /dev/null
 +++ b/packages/core/src/jellyfin/channel-names.ts
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,147 @@
 +/*
 + * What a provider writes in a channel's name beyond the station: a country, a
 + * quality, a codec, a copy. Read apart, so copies of a station can be told as
@@ -175,6 +208,15 @@ index 000000000..1e36ae98a
 +  shown: string;
 +  /** The same for every copy of a station, and for no other. */
 +  station: string;
++  /**
++   * The station's name without its country, nor what may be a copy's mark and
++   * may be its own, as the 2 of `FHD2`. A hint, for the guide to bear out.
++   */
++  like: string;
++  /** Its words, for names written another way. */
++  words: string[];
++  /** Ireland's own feed of it. */
++  irish: boolean;
 +  /** Lines of picture the name promises, 0 where it doesn't say. */
 +  height: number;
 +  /** Frames a second it promises, 0 where it doesn't say. */
@@ -207,6 +249,22 @@ index 000000000..1e36ae98a
 +const COUNTRY =
 +  /^\s*(?:[[(|]\s*([a-z]{2,3})\s*[\])|]\s*[:|-]?|([a-z]{2,3})\s*[:|]|([A-Z]{2,3})\s+-\s)\s*/i;
 +
++/** `FHD2`: a second copy, or a channel's own number. */
++const NUMBERED =
++  /(?:[\s:|_-]+|(?<=[\])}]))[[({|]?((?:8k|4k|uhd|qhd|fhd|hd|hq|sd|hevc|raw|vip) ?\d{1,2})[\])}|]?\s*$/i;
++const IRISH = /[\s:|_-]+[[(|]?(?:roi|ire)[\])|]?\s*$/i;
++
++const joined = (name: string) =>
++  name
++    .normalize('NFD')
++    .replace(/[\u0300-\u036f]/g, '')
++    .toLowerCase()
++    .replace(/&/g, 'and')
++    // An hour behind is another channel, as is one with a plus of its own.
++    .replace(/\+/g, ' plus ')
++    .split(/[^\p{L}\p{N}]+/u)
++    .filter(Boolean);
++
 +const bare = (token: string) =>
 +  token
 +    .replace(/[[\](){}|]/g, '')
@@ -236,6 +294,18 @@ index 000000000..1e36ae98a
 +    tokens.push(bare(found[1]));
 +    rest = left;
 +  }
++  let like = rest;
++  let irish = false;
++  let numbered = '';
++  for (;;) {
++    const mark = NUMBERED.exec(like) ?? TRAILING.exec(like);
++    const found = mark ?? IRISH.exec(like);
++    const left = found && like.slice(0, found.index).trim();
++    if (!left) break;
++    if (mark) numbered ||= mark[1].replace(/ ?\d{1,2}$/, '');
++    else irish = true;
++    like = left;
++  }
 +  let height = 0;
 +  let fps = 0;
 +  for (const token of tokens) {
@@ -245,20 +315,19 @@ index 000000000..1e36ae98a
 +      /^(\d\d)(?:\.\d+)? ?fps$/.exec(token) ?? /^\d{3,4}p(\d\d)$/.exec(token);
 +    if (rate) fps = Math.max(fps, Number(rate[1]));
 +  }
++  // Told of no other size, a numbered copy says its own.
++  if (!height) height = SIZES.find(([re]) => re.test(bare(numbered)))?.[1] ?? 0;
 +  const code = (country?.[1] ?? country?.[2] ?? country?.[3] ?? '')
 +    .toLowerCase()
 +    .replace(/^gb$/, 'uk');
-+  const station = rest
-+    .normalize('NFD')
-+    .replace(/[\u0300-\u036f]/g, '')
-+    .toLowerCase()
-+    .replace(/&/g, 'and')
-+    // An hour behind is another channel, as is one with a plus of its own.
-+    .replace(/\+/g, 'plus')
-+    .replace(/[^\p{L}\p{N}]+/gu, '');
++  const station = joined(rest).join('');
++  const words = joined(like);
 +  return {
 +    shown: `${prefix}${rest}`.trim() || name,
 +    station: station && `${code}|${station}`,
++    like: words.join(''),
++    words,
++    irish,
 +    height,
 +    fps,
 +    raw: tokens.includes('raw'),
@@ -397,10 +466,10 @@ index 000000000..7917a13d7
 +});
 diff --git a/packages/core/src/jellyfin/live-layout.ts b/packages/core/src/jellyfin/live-layout.ts
 new file mode 100644
-index 000000000..862b28310
+index 000000000..23bbf02b3
 --- /dev/null
 +++ b/packages/core/src/jellyfin/live-layout.ts
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,454 @@
 +import { randomUUID } from 'node:crypto';
 +import { z } from 'zod';
 +import type { MetaPreview } from '../db/schemas.js';
@@ -428,12 +497,16 @@ index 000000000..862b28310
 +      name: Text.optional(),
 +      /** Kept out of its station, as a channel of its own. */
 +      apart: z.literal(true).optional(),
++      /** Joined by hand to the station of this channel. */
++      with: Key.optional(),
 +      /** Played before the station's other copies. */
 +      first: z.literal(true).optional(),
 +    })
 +  ),
 +  /** Lists every copy of a station by itself. */
 +  apart: z.boolean().optional(),
++  /** Pairs that look alike and were said not to be, as `pairOf` names them. */
++  distinct: z.array(z.string().max(1300)).optional(),
 +  groups: z.record(
 +    z.string(),
 +    z.object({ hidden: z.literal(true).optional(), name: Text.optional() })
@@ -466,6 +539,10 @@ index 000000000..862b28310
 +
 +export const liveChannelKey = (c: { type: string; id: string }) =>
 +  `${c.type}|${c.id}`;
++
++/** Two channels, whichever comes first. */
++export const pairOf = (a: string, b: string) => [a, b].sort().join('\n');
++const MOST_DISTINCT = 2_000;
 +
 +const Group = z.string().min(1).max(300);
 +/** Changes to a layout. Channels are named by `<type>|<id>`. */
@@ -515,6 +592,13 @@ index 000000000..862b28310
 +    member: z.boolean(),
 +  }),
 +  z.object({ op: z.literal('separate'), channel: Key, apart: z.boolean() }),
++  /** Whether two are one station; `channel` joins that of `to`. */
++  z.object({
++    op: z.literal('alike'),
++    channel: Key,
++    to: Key,
++    alike: z.boolean(),
++  }),
 +  z.object({
 +    op: z.literal('playFirst'),
 +    /** The station's copies, of which `channel` alone is to go first; none where null. */
@@ -702,6 +786,21 @@ index 000000000..862b28310
 +          apart: edit.apart || undefined,
 +        }),
 +      };
++    case 'alike': {
++      if (edit.channel === edit.to) return layout;
++      const pair = pairOf(edit.channel, edit.to);
++      const distinct = (layout.distinct ?? []).filter((p) => p !== pair);
++      return edit.alike
++        ? {
++            ...layout,
++            distinct,
++            channels: put(layout.channels, edit.channel, {
++              with: edit.to,
++              apart: undefined,
++            }),
++          }
++        : { ...layout, distinct: [...distinct, pair].slice(-MOST_DISTINCT) };
++    }
 +    case 'playFirst': {
 +      let channels = layout.channels;
 +      for (const key of edit.copies)
@@ -1428,10 +1527,10 @@ index 000000000..51a2cdbdb
 +});
 diff --git a/packages/core/src/jellyfin/stations.ts b/packages/core/src/jellyfin/stations.ts
 new file mode 100644
-index 000000000..5ebd7e140
+index 000000000..85f274732
 --- /dev/null
 +++ b/packages/core/src/jellyfin/stations.ts
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,810 @@
 +import { randomUUID } from 'node:crypto';
 +import { z } from 'zod';
 +import type { MetaPreview } from '../db/schemas.js';
@@ -1451,7 +1550,9 @@ index 000000000..5ebd7e140
 +  channelShown,
 +  everyChannel,
 +  groupChannels,
++  liveLayout,
 +  liveChannelKey,
++  pairOf,
 +  type LiveLayout,
 +} from './live-layout.js';
 +import {
@@ -1463,6 +1564,16 @@ index 000000000..5ebd7e140
 +  type ListedChannel,
 +} from './livetv.js';
 +import type { ContentDescriptor, ProgramDescriptor } from './types.js';
++import {
++  guidesOf,
++  hintsAmong,
++  liveTwins,
++  namesAlike,
++  NO_TWINS,
++  refreshTwins,
++  sameGuide,
++  type Twins,
++} from './twins.js';
 +import { NoPicture, probeLive } from './live-probe.js';
 +import { userDoc, userKey } from './user-doc.js';
 +
@@ -1627,6 +1738,7 @@ index 000000000..5ebd7e140
 +      Number(a.down) - Number(b.down) ||
 +      tierOf(a) - tierOf(b) ||
 +      own(b) - own(a) ||
++      Number(a.read.irish) - Number(b.read.irish) ||
 +      Number(b.surround) - Number(a.surround) ||
 +      Number(b.fps >= 45) - Number(a.fps >= 45) ||
 +      Number(b.read.raw) - Number(a.read.raw) ||
@@ -1636,11 +1748,45 @@ index 000000000..5ebd7e140
 +    );
 +  };
 +
++/** Puts copies with the station the guide, or the user, says they are of. */
++function join(
++  byName: Map<string, Copy[]>,
++  layout: LiveLayout,
++  { channels: known }: Twins
++): void {
++  const at = new Map<string, string>();
++  for (const [name, copies] of byName)
++    for (const { key } of copies) at.set(key, name);
++  const put = (copies: Copy[], from: string, to: string) => {
++    const left = byName.get(from)!.filter((c) => !copies.includes(c));
++    if (left.length) byName.set(from, left);
++    else byName.delete(from);
++    // Behind those named as it is, the first of which it is listed as.
++    byName.get(to)!.push(...copies);
++    for (const { key } of copies) at.set(key, to);
++  };
++  const all = [...byName.values()].flat();
++  for (const copy of all) {
++    const twin = known[copy.key];
++    const from = at.get(copy.key)!;
++    if (!twin?.same || twin.as === from || layout.channels[copy.key]?.apart)
++      continue;
++    if (byName.has(twin.as)) put([copy], from, twin.as);
++  }
++  for (const copy of all) {
++    const own = layout.channels[copy.key];
++    if (!own?.with || own.apart) continue;
++    const [from, to] = [at.get(copy.key)!, at.get(own.with)];
++    if (to && to !== from) put([...byName.get(from)!], from, to);
++  }
++}
++
 +export function buildStations(
 +  channels: ListedChannel[],
 +  layout: LiveLayout,
 +  quality: LiveQuality,
-+  now = Date.now()
++  now = Date.now(),
++  twins: Twins = NO_TWINS
 +): Map<string, Station> {
 +  const better = betterCopy();
 +  const byName = new Map<string, Copy[]>();
@@ -1669,6 +1815,7 @@ index 000000000..5ebd7e140
 +    if (copies) copies.push(copy);
 +    else byName.set(name, [copy]);
 +  }
++  if (!layout.apart) join(byName, layout, twins);
 +  const stations = new Map<string, Station>();
 +  for (const copies of byName.values()) {
 +    const [first] = copies;
@@ -1707,15 +1854,18 @@ index 000000000..5ebd7e140
 +  engine: AIOStreams,
 +  scope: string,
 +  layout: LiveLayout,
-+  quality: LiveQuality
++  quality: LiveQuality,
++  twins: Twins = NO_TWINS
 +): Promise<Map<string, Station>> {
-+  const key = `${scope}|${layout.rev}|${quality.rev}`;
++  const key = `${scope}|${layout.rev}|${quality.rev}|${twins.rev}`;
 +  const cached = await built.get(key);
 +  if (cached) return cached;
 +  const stations = buildStations(
 +    await everyChannel(engine, scope),
 +    layout,
-+    quality
++    quality,
++    undefined,
++    twins
 +  );
 +  await built.set(key, stations, BUILT_TTL);
 +  return stations;
@@ -1756,7 +1906,112 @@ index 000000000..5ebd7e140
 +  scope: string;
 +  layout: LiveLayout;
 +  quality: LiveQuality;
++  twins: Twins;
 +  stations: Map<string, Station>;
++}
++
++/** Live TV as a user has it. Guides are compared behind it, for the next time. */
++export async function liveView(
++  engine: AIOStreams,
++  scope: string,
++  user: WatchScope
++): Promise<LiveView> {
++  const [layout, quality, twins] = await Promise.all([
++    liveLayout(user),
++    liveQuality(user),
++    liveTwins(user),
++  ]);
++  const stations = await stationsOf(engine, scope, layout, quality, twins);
++  if (!layout.apart)
++    void refreshTwins(engine, scope, user, layout, () =>
++      everyChannel(engine, scope)
++    );
++  return { engine, scope, layout, quality, twins, stations };
++}
++
++export interface Alike {
++  /** The one that stays, and the one that would join it. */
++  station: Station;
++  other: Station;
++  /** Their guides agree, rather than there being none to compare. */
++  guide: boolean;
++}
++
++const MOST_COMPARED = 400;
++const MOST_ALIKE = 100;
++
++/** Stations listed apart that may be one, for the user to say. */
++export async function possibleTwins(view: LiveView): Promise<Alike[]> {
++  const { engine, scope, layout, stations } = view;
++  if (layout.apart) return [];
++  const shown = await listStations(view);
++  const listed = new Set(shown);
++  const pairs = new Map<string, Alike>();
++  const add = (station: Station, other: Station, hinted: boolean) => {
++    const pair = pairOf(station.key, other.key);
++    if (
++      station === other ||
++      pairs.has(pair) ||
++      !listed.has(station) ||
++      !listed.has(other) ||
++      layout.distinct?.includes(pair) ||
++      [station, other].some((s) => layout.channels[s.key]?.apart)
++    )
++      return;
++    pairs.set(pair, { station, other, guide: hinted });
++  };
++  const channels = await everyChannel(engine, scope);
++  const { hints, byStation } = hintsAmong(channels);
++  for (const hint of hints)
++    for (const name of hint.stations) {
++      const [station, other] = [byStation.get(name)![0], hint.meta].map((m) =>
++        stations.get(liveChannelKey(m))
++      );
++      if (station && other) add(station, other, true);
++    }
++  const near = new Map<string, Station[]>();
++  for (const station of shown) {
++    const { like } = station.copies[0]?.read ?? {};
++    // Names a letter or two apart begin alike.
++    const start = like?.slice(0, 2);
++    if (start) near.set(start, [...(near.get(start) ?? []), station]);
++  }
++  for (const group of near.values())
++    group.forEach((a, i) => {
++      for (const b of group.slice(i + 1)) {
++        const [x, y] = [a, b].map(({ listed: l }) =>
++          readChannelName(l.meta.name ?? '')
++        );
++        // The one that says its country is the one to keep.
++        if (namesAlike(x, y))
++          if (y.station.startsWith('|') || !x.station.startsWith('|'))
++            add(a, b, false);
++          else add(b, a, false);
++      }
++    });
++  const asked = [...pairs.values()].slice(0, MOST_COMPARED);
++  const guided = (s: Station) => guideOrder(s).slice(0, 2);
++  const guides = await guidesOf(
++    engine,
++    scope,
++    asked.flatMap(({ station, other }) =>
++      [station, other].flatMap((s) => guided(s).map((c) => c.listed.meta))
++    )
++  );
++  const guideFor = (s: Station) =>
++    guided(s)
++      .map((c) => guides.get(c.key) ?? [])
++      .find((programmes) => programmes.length) ?? [];
++  return asked
++    .flatMap(({ station, other, guide: hinted }) => {
++      const same = sameGuide(guideFor(station), guideFor(other));
++      // A name that is only close needs the guide's word.
++      return same || (same === null && hinted)
++        ? [{ station, other, guide: !!same }]
++        : [];
++    })
++    .sort((a, b) => Number(b.guide) - Number(a.guide))
++    .slice(0, MOST_ALIKE);
 +}
 +
 +/** Shown while any copy's group is, unless the station itself is hidden. */
@@ -1778,8 +2033,8 @@ index 000000000..5ebd7e140
 +  group = ALL_CHANNELS,
 +  withHidden = false
 +): Promise<Station[]> {
-+  const { engine, scope, layout, quality, stations } = view;
-+  const key = `${scope}|${layout.rev}|${quality.rev}|${group}`;
++  const { engine, scope, layout, quality, twins, stations } = view;
++  const key = `${scope}|${layout.rev}|${quality.rev}|${twins.rev}|${group}`;
 +  let all = await lists.get(key);
 +  if (!all) {
 +    all = arrange(
@@ -2086,6 +2341,494 @@ index 000000000..5ebd7e140
 +    });
 +  return job;
 +}
+diff --git a/packages/core/src/jellyfin/twins.test.ts b/packages/core/src/jellyfin/twins.test.ts
+new file mode 100644
+index 000000000..600be2af5
+--- /dev/null
++++ b/packages/core/src/jellyfin/twins.test.ts
+@@ -0,0 +1,143 @@
++import { beforeAll, describe, expect, it, vi } from 'vitest';
++import type { Programme } from './livetv.js';
++
++vi.mock('../db/repositories/jellyfin.js', () => ({ JellyfinRepository: {} }));
++vi.mock('../utils/cache.js', () => ({
++  Cache: {
++    getInstance: () => ({ get: async () => undefined, set: async () => {} }),
++  },
++}));
++vi.mock('../utils/index.js', () => ({
++  createLogger: () => ({ warn() {} }),
++  appConfig: { mediaInfo: { ffprobePath: 'ffprobe' } },
++}));
++vi.mock('./library.js', () => ({}));
++vi.mock('./livetv.js', () => ({ catchupDaysOf: () => 0 }));
++
++let t: typeof import('./twins.js');
++let s: typeof import('./stations.js');
++let l: typeof import('./live-layout.js');
++let read: typeof import('./channel-names.js').readChannelName;
++beforeAll(async () => {
++  t = await import('./twins.js');
++  s = await import('./stations.js');
++  l = await import('./live-layout.js');
++  read = (await import('./channel-names.js')).readChannelName;
++});
++
++const HOUR = 3_600_000;
++const guide = (titles: string[], shift = 0) =>
++  titles.map((title, i) => ({
++    title,
++    start: i * 2 * HOUR + shift,
++    end: (i + 1) * 2 * HOUR + shift,
++  })) as Programme[];
++const DAY = ['Football', 'Darts', 'NFL', 'News', 'Golf', 'Boxing'];
++
++describe('two guides', () => {
++  it('are one where the programmes are, however written', () => {
++    expect(t.sameGuide(guide(DAY), guide(DAY.map((d) => `${d}!`)))).toBe(true);
++    expect(t.sameGuide(guide(DAY), guide(DAY, 60_000))).toBe(true);
++  });
++  it('part over other programmes, or the same an hour on', () => {
++    expect(t.sameGuide(guide(DAY), guide([...DAY].reverse()))).toBe(false);
++    expect(t.sameGuide(guide(DAY), guide(DAY, HOUR))).toBe(false);
++  });
++  it('say nothing without enough to go by', () => {
++    expect(t.sameGuide(guide(DAY), [])).toBeNull();
++    expect(t.sameGuide(guide(['A', 'B']), guide(['A', 'B']))).toBeNull();
++    const blank = guide(DAY.map(() => 'No information'));
++    expect(t.sameGuide(blank, blank)).toBeNull();
++    // Alike but for a programme or two.
++    const other = [...DAY.slice(0, 4), 'X', 'Y'];
++    expect(t.sameGuide(guide(DAY), guide(other))).toBeNull();
++  });
++});
++
++const NAMES = [
++  'UK: Main Event FHD2',
++  'UK: Main Event UHD',
++  'Main Event UHD3',
++  'UK: Main Event ROI',
++  'UK: Premier FHD',
++  'US: News HD',
++  'UK: News HD',
++  'News FHD2',
++  'UK: Sports UHD 1',
++];
++const channels = NAMES.map((name, i) => ({
++  meta: { type: 'tv', id: `${i}`, name },
++  number: `${i}`,
++})) as never;
++const known = (ids: number[], same = true) => ({
++  rev: 'x',
++  channels: Object.fromEntries(
++    ids.map((i) => [`tv|${i}`, { as: 'tv|uk|mainevent', same, at: 0 }])
++  ),
++});
++const build = (layout = l.NO_LAYOUT, twins = t.NO_TWINS) =>
++  s.buildStations(channels, layout, { rev: '', at: 0, channels: {} }, 0, twins);
++const names = (st?: { copies: { listed: { meta: { name?: string } } }[] }) =>
++  st!.copies.map((c) => c.listed.meta.name);
++
++describe('copies named otherwise', () => {
++  it('hint at one station, or at several where the name has no country', () => {
++    const { hints } = t.hintsAmong(channels);
++    expect(hints.map((h) => [h.key, h.stations])).toEqual([
++      ['tv|0', ['tv|uk|mainevent']],
++      ['tv|2', ['tv|uk|mainevent']],
++      ['tv|3', ['tv|uk|mainevent']],
++      ['tv|7', ['tv|us|news', 'tv|uk|news']],
++    ]);
++  });
++  it('join it only once the guide agrees, under its own name', () => {
++    expect(names(build().get('tv|1'))).toEqual(['UK: Main Event UHD']);
++    const joined = build(undefined, known([0, 2, 3]));
++    const station = joined.get('tv|0')!;
++    expect([station.key, station.name]).toEqual(['tv|1', 'UK: Main Event']);
++    expect(names(station)).toEqual([
++      'UK: Main Event UHD',
++      'Main Event UHD3',
++      'UK: Main Event FHD2',
++      'UK: Main Event ROI',
++    ]);
++    expect(build(undefined, known([0], false)).get('tv|0')!.key).toBe('tv|0');
++  });
++  it('join by hand, and leave the same way', () => {
++    const joined = l.applyLayoutEdit(l.NO_LAYOUT, {
++      op: 'alike',
++      channel: 'tv|4',
++      to: 'tv|1',
++      alike: true,
++    });
++    expect(build(joined).get('tv|4')!.key).toBe('tv|1');
++    const left = l.applyLayoutEdit(joined, {
++      op: 'separate',
++      channel: 'tv|4',
++      apart: true,
++    });
++    expect(build(left).get('tv|4')!.key).toBe('tv|4');
++    const apart = l.applyLayoutEdit(l.NO_LAYOUT, {
++      op: 'separate',
++      channel: 'tv|0',
++      apart: true,
++    });
++    expect(build(apart, known([0])).get('tv|0')!.key).toBe('tv|0');
++  });
++});
++
++describe('names', () => {
++  const alike = (a: string, b: string) => t.namesAlike(read(a), read(b));
++  it('may be one written another way', () => {
++    expect(alike('UK: Sky Sports F1', 'UK: Sky Sport F1')).toBe(true);
++    expect(alike('UK: Comedy Central', 'Comedy Central HD')).toBe(true);
++    expect(alike('UK: Sky Cinema Action', 'UK: Cinema Action')).toBe(true);
++  });
++  it('are not over a region, a number, an hour or a country', () => {
++    expect(alike('UK: BBC One', 'UK: BBC One Scotland')).toBe(false);
++    expect(alike('UK: BBC One London', 'UK: BBC One Wales')).toBe(false);
++    expect(alike('UK: TNT Sports 1', 'UK: TNT Sports 2')).toBe(false);
++    expect(alike('UK: Film4', 'UK: Film4 +1')).toBe(false);
++    expect(alike('UK: Discovery', 'US: Discovery')).toBe(false);
++  });
++});
+diff --git a/packages/core/src/jellyfin/twins.ts b/packages/core/src/jellyfin/twins.ts
+new file mode 100644
+index 000000000..73a17e08a
+--- /dev/null
++++ b/packages/core/src/jellyfin/twins.ts
+@@ -0,0 +1,333 @@
++import { randomUUID } from 'node:crypto';
++import { z } from 'zod';
++import type { MetaPreview } from '../db/schemas.js';
++import type { AIOStreams } from '../main/index.js';
++import { createLogger } from '../utils/index.js';
++import { ownerScope, type WatchScope } from '../watch-state/types.js';
++import { readChannelName, type ChannelName } from './channel-names.js';
++import {
++  channelHidden,
++  channelShown,
++  liveChannelKey,
++  type LiveLayout,
++} from './live-layout.js';
++import { programmesFor, type ListedChannel, type Programme } from './livetv.js';
++import { userDoc, userKey } from './user-doc.js';
++
++/*
++ * Copies whose names only hint at it: `FHD2`, no country, or a country's own
++ * feed of the same station. A name alone can't tell these from channels of
++ * their own, so the guide has to agree before one joins its station.
++ */
++
++const logger = createLogger('livetv');
++
++const TwinsSchema = z.object({
++  rev: z.string(),
++  channels: z.record(
++    z.string(),
++    z.object({
++      /** The station its name hints at. */
++      as: z.string(),
++      /** What the guides said; null while they can't tell. */
++      same: z.boolean().nullable(),
++      at: z.number(),
++    })
++  ),
++});
++export type Twins = z.infer<typeof TwinsSchema>;
++export const NO_TWINS: Twins = { rev: '', channels: {} };
++
++const docs = userDoc<Twins>(
++  'aiostreams:live-twins',
++  (stored) => TwinsSchema.safeParse(stored).data ?? NO_TWINS
++);
++/** Which channels are alike doesn't turn on who watches. */
++const everyone = ({ uuid }: WatchScope) => ownerScope(uuid);
++export const liveTwins = (scope: WatchScope) => docs.get(everyone(scope));
++
++const HOUR = 3_600_000;
++const BEFORE = 12 * HOUR;
++const AFTER = 36 * HOUR;
++/** Guides are compared over at least this much, or say nothing. */
++const LEAST_SPAN = 6 * HOUR;
++const LEAST_PROGRAMMES = 4;
++const LEAST_TITLES = 3;
++const NEAR_MS = 5 * 60_000;
++const ALIKE = 0.9;
++/** Under this they part; between the two what was known stands. */
++const UNLIKE = 0.6;
++
++const plain = (title: string) =>
++  title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
++
++/** Whether two channels show the same, or null where their guides can't tell. */
++export function sameGuide(a: Programme[], b: Programme[]): boolean | null {
++  if (!a.length || !b.length) return null;
++  const from = Math.max(a[0].start, b[0].start);
++  const to = Math.min(a.at(-1)!.end, b.at(-1)!.end);
++  if (to - from < LEAST_SPAN) return null;
++  const within = (list: Programme[]) =>
++    list.filter((p) => p.start >= from && p.start < to);
++  const [ours, theirs] = [within(a), within(b)];
++  for (const list of [ours, theirs])
++    if (
++      list.length < LEAST_PROGRAMMES ||
++      // One title all day is a guide that knows nothing.
++      new Set(list.map((p) => plain(p.title))).size < LEAST_TITLES
++    )
++      return null;
++  const matched = (list: Programme[], other: Programme[]) =>
++    list.filter((p) =>
++      other.some(
++        (o) =>
++          Math.abs(o.start - p.start) <= NEAR_MS &&
++          plain(o.title) === plain(p.title)
++      )
++    ).length / list.length;
++  // Against the whole of the other's, as one may begin just out of sight.
++  const alike = Math.min(matched(ours, b), matched(theirs, a));
++  return alike >= ALIKE ? true : alike < UNLIKE ? false : null;
++}
++
++export interface Hint {
++  meta: MetaPreview;
++  key: string;
++  /** The stations it may be a copy of; only one can be joined unasked. */
++  stations: string[];
++}
++
++const codeOf = (read: ChannelName) => read.station.split('|')[0];
++
++/** Channels whose names hint at another's, by the names of all of them. */
++export function hintsAmong(channels: ListedChannel[]): {
++  hints: Hint[];
++  /** The copies each station has by name. */
++  byStation: Map<string, MetaPreview[]>;
++} {
++  const reads = channels
++    .map(({ meta }) => ({ meta, read: readChannelName(meta.name ?? '') }))
++    .filter(({ read }) => read.station);
++  const byStation = new Map<string, MetaPreview[]>();
++  for (const { meta, read } of reads) {
++    const name = `${meta.type}|${read.station}`;
++    byStation.set(name, [...(byStation.get(name) ?? []), meta]);
++  }
++  /** The countries a bare name comes with. */
++  const countries = new Map<string, Set<string>>();
++  for (const { meta, read } of reads) {
++    if (read.station !== `${codeOf(read)}|${read.like}` || !codeOf(read))
++      continue;
++    const name = `${meta.type}|${read.like}`;
++    const codes = countries.get(name) ?? new Set();
++    countries.set(name, codes.add(codeOf(read)));
++  }
++  const hints = reads.flatMap(({ meta, read }): Hint[] => {
++    if (!read.like) return [];
++    const code = codeOf(read);
++    const known = countries.get(`${meta.type}|${read.like}`);
++    const codes = code
++      ? [known?.has(code) ? code : '']
++      : known
++        ? [...known]
++        : [''];
++    const stations = codes
++      .map((c) => `${meta.type}|${c}|${read.like}`)
++      .filter(
++        (name) => name !== `${meta.type}|${read.station}` && byStation.has(name)
++      );
++    return stations.length
++      ? [{ meta, key: liveChannelKey(meta), stations }]
++      : [];
++  });
++  return { hints, byStation };
++}
++
++const EACH = 60;
++
++/** Channels' programmes about now, a few channels at a time. */
++export async function guidesOf(
++  engine: AIOStreams,
++  scope: string,
++  metas: { type: string; id: string }[],
++  now = Date.now()
++): Promise<Map<string, Programme[]>> {
++  const all = new Map<string, Programme[]>();
++  const wanted = [
++    ...new Map(metas.map((m) => [liveChannelKey(m), m])).values(),
++  ];
++  for (let i = 0; i < wanted.length; i += EACH) {
++    const found = await programmesFor(
++      engine,
++      scope,
++      wanted.slice(i, i + EACH),
++      now - BEFORE,
++      now + AFTER
++    );
++    for (const [key, { programmes }] of found) all.set(key, programmes);
++  }
++  return all;
++}
++
++const KNOWN_MS = 24 * HOUR;
++const UNKNOWN_MS = HOUR;
++const MOST_HINTS = 400;
++const MOST_KEPT = 5_000;
++/** Of a station's copies, how many are looked at for one with a guide. */
++const LOOKED_AT = 3;
++const BETWEEN_MS = 10 * 60_000;
++
++const refreshing = new Map<string, Promise<void>>();
++const refreshed = new Map<string, number>();
++
++async function refresh(
++  engine: AIOStreams,
++  scope: string,
++  user: WatchScope,
++  layout: LiveLayout,
++  channels: ListedChannel[],
++  all: boolean
++): Promise<void> {
++  const now = Date.now();
++  const { channels: known } = await liveTwins(user);
++  const { hints, byStation } = hintsAmong(channels);
++  const due = hints
++    .filter(({ meta, key, stations }) => {
++      if (stations.length !== 1 || channelHidden(layout, meta)) return false;
++      const shown = [meta, ...byStation.get(stations[0])!].some((m) =>
++        channelShown(layout, m)
++      );
++      if (!shown) return false;
++      const was = known[key];
++      if (!was || was.as !== stations[0]) return true;
++      return was.same === null
++        ? all || was.at < now - UNKNOWN_MS
++        : was.at < now - KNOWN_MS;
++    })
++    .slice(0, MOST_HINTS);
++  if (!due.length) return;
++  const basesOf = (hint: Hint) =>
++    byStation.get(hint.stations[0])!.slice(0, LOOKED_AT);
++  const guides = await guidesOf(
++    engine,
++    scope,
++    due.flatMap((hint) => [hint.meta, ...basesOf(hint)])
++  );
++  const said = due.map((hint) => {
++    const ours = guides.get(hint.key) ?? [];
++    const answers = basesOf(hint).map((base) =>
++      sameGuide(ours, guides.get(liveChannelKey(base)) ?? [])
++    );
++    const same = answers.includes(true)
++      ? true
++      : answers.includes(false)
++        ? false
++        : null;
++    return { key: hint.key, as: hint.stations[0], same };
++  });
++  await docs.edit(everyone(user), (doc) => {
++    const next = { ...doc.channels };
++    let changed = false;
++    for (const { key, as, same } of said) {
++      const was = next[key]?.as === as ? next[key] : undefined;
++      const now_ = same ?? was?.same ?? null;
++      changed ||= !!now_ !== !!next[key]?.same;
++      delete next[key];
++      next[key] = { as, same: now_, at: now };
++    }
++    return {
++      // Lists only change with what is joined.
++      rev: changed ? randomUUID() : doc.rev,
++      channels: Object.fromEntries(Object.entries(next).slice(-MOST_KEPT)),
++    };
++  });
++}
++
++/**
++ * Has the guides compared where a name hints at another's, once in a while and
++ * behind whatever asked. `all` asks again of those that couldn't tell.
++ */
++export function refreshTwins(
++  engine: AIOStreams,
++  scope: string,
++  user: WatchScope,
++  layout: LiveLayout,
++  channelsOf: () => Promise<ListedChannel[]>,
++  { all = false } = {}
++): Promise<void> {
++  const key = userKey(user);
++  const running = refreshing.get(key);
++  if (running && !all) return running;
++  if (!all && Date.now() - (refreshed.get(key) ?? 0) < BETWEEN_MS)
++    return Promise.resolve();
++  refreshed.set(key, Date.now());
++  const run = (running ?? Promise.resolve())
++    .then(channelsOf)
++    .then((channels) => refresh(engine, scope, user, layout, channels, all))
++    .catch((error) => logger.warn({ error }, 'could not compare guides'))
++    .finally(() => {
++      if (refreshing.get(key) === run) refreshing.delete(key);
++    });
++  refreshing.set(key, run);
++  return run;
++}
++
++/** Its own news and adverts, or an hour of its own, make a station another. */
++const REGIONS = new Set(
++  (
++    'scotland wales cymru ni northern ireland england london east west north south midlands ' +
++    'yorkshire yorks lincolnshire lincs oxford cambridge cambridgeshire islands ci tyne tees border ' +
++    'meridian anglia granada central stv utv kent sussex cumbria northwest northeast southwest ' +
++    'southeast regional plus'
++  ).split(' ')
++);
++
++const digitsOf = (words: string[]) =>
++  words.join(' ').match(/\d+/g)?.join(' ') ?? '';
++
++/** Letters to change to make one of the other, as far as `most`. */
++function apartBy(a: string, b: string, most: number): number {
++  if (Math.abs(a.length - b.length) > most) return most + 1;
++  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
++  for (let i = 1; i <= a.length; i++) {
++    const next = [i];
++    for (let j = 1; j <= b.length; j++)
++      next[j] = Math.min(
++        row[j] + 1,
++        next[j - 1] + 1,
++        row[j - 1] + Number(a[i - 1] !== b[j - 1])
++      );
++    row = next;
++  }
++  return row[b.length];
++}
++
++const MOST_LETTERS = 2;
++const LEAST_LETTERS = 8;
++const MOST_WORDS = 2;
++
++/** Whether two names may be one station's, written another way. */
++export function namesAlike(a: ChannelName, b: ChannelName): boolean {
++  const [x, y] = [codeOf(a), codeOf(b)];
++  if (x && y && x !== y) return false;
++  if (digitsOf(a.words) !== digitsOf(b.words)) return false;
++  const regions = ({ words }: ChannelName) =>
++    words
++      .filter((w) => REGIONS.has(w))
++      .sort()
++      .join(' ');
++  if (regions(a) !== regions(b)) return false;
++  if (a.like === b.like) return true;
++  if (
++    Math.min(a.like.length, b.like.length) >= LEAST_LETTERS &&
++    apartBy(a.like, b.like, MOST_LETTERS) <= MOST_LETTERS
++  )
++    return true;
++  const [less, more] =
++    a.words.length < b.words.length ? [a.words, b.words] : [b.words, a.words];
++  return (
++    less.length >= 2 &&
++    more.length - less.length <= MOST_WORDS &&
++    less.every((w) => more.includes(w))
++  );
++}
 diff --git a/packages/core/src/jellyfin/user-doc.test.ts b/packages/core/src/jellyfin/user-doc.test.ts
 new file mode 100644
 index 000000000..d42f2d50c
@@ -2337,10 +3080,10 @@ index 0b5a7c395..ec8a4fc4c 100644
          d.at,
          d.at + 1
 diff --git a/packages/server/src/routes/jellyfin/livetv.ts b/packages/server/src/routes/jellyfin/livetv.ts
-index b768f0d48..e375a2f40 100644
+index b768f0d48..06cd49df4 100644
 --- a/packages/server/src/routes/jellyfin/livetv.ts
 +++ b/packages/server/src/routes/jellyfin/livetv.ts
-@@ -4,21 +4,34 @@ import {
+@@ -4,21 +4,40 @@ import {
    buildProgramItem,
    descriptorForWatchRow,
    getWatchStateProvider,
@@ -2356,11 +3099,16 @@ index b768f0d48..e375a2f40 100644
    liveCatalogs,
 -  programmesFor,
 +  encodeItemId,
++  everyChannel,
 +  listStations,
++  liveView,
++  marksOf,
 +  noteQuality,
++  possibleTwins,
 +  qualityCheck,
 +  qualityLabel,
 +  readChannelName,
++  refreshTwins,
 +  resolveByItem,
 +  startQualityCheck,
 +  stationGuides,
@@ -2370,6 +3118,7 @@ index b768f0d48..e375a2f40 100644
    type JellyfinItem,
 +  type LiveLayout,
    type MetaPreview,
++  type Station,
  } from '@aiostreams/core';
  import { jf, param, qb, qi, qlist, qs } from './context.js';
  import type { JellyfinRequestContext } from './context.js';
@@ -2382,7 +3131,7 @@ index b768f0d48..e375a2f40 100644
  import { send } from './library.js';
  
  /*
-@@ -33,8 +46,10 @@ const MAX_LIMIT = 500;
+@@ -33,8 +52,10 @@ const MAX_LIMIT = 500;
  /** Channels read for a request that names none, such as what is on now. */
  const UNNAMED_CHANNELS = 100;
  const MAX_FAVOURITES = 200;
@@ -2394,7 +3143,7 @@ index b768f0d48..e375a2f40 100644
  
  /** A query field, or the same field of a POST body as Jellyfin's clients send it. */
  function field(req: Request, name: string): string | undefined {
-@@ -74,9 +89,29 @@ async function groupOf(
+@@ -74,9 +95,29 @@ async function groupOf(
      : undefined;
  }
  
@@ -2424,7 +3173,7 @@ index b768f0d48..e375a2f40 100644
    const rows = await getWatchStateProvider().listFavorites(ctx.watch, [
      'movie',
    ]);
-@@ -90,6 +125,7 @@ async function favouriteChannels(
+@@ -90,6 +131,7 @@ async function favouriteChannels(
    return built.filter(
      (item): item is JellyfinItem =>
        item?.Type === 'TvChannel' &&
@@ -2432,7 +3181,7 @@ index b768f0d48..e375a2f40 100644
        !(item.aiostreams as { noMeta?: boolean } | undefined)?.noMeta
    );
  }
-@@ -151,21 +187,27 @@ router.get(
+@@ -151,21 +193,27 @@ router.get(
        );
        return;
      }
@@ -2468,7 +3217,7 @@ index b768f0d48..e375a2f40 100644
        startIndex
      );
    })
-@@ -206,7 +248,8 @@ async function programmeItems(
+@@ -206,7 +254,8 @@ async function programmeItems(
    const from = airing ? now : (minEnd ?? minStart ?? now);
    const to = airing ? now + 1 : (maxStart ?? maxEnd ?? from + DAY_MS);
  
@@ -2478,7 +3227,7 @@ index b768f0d48..e375a2f40 100644
    const named = list(req, 'ChannelIds');
    const channels: { meta: MetaPreview; number?: string }[] = [];
    if (named.length) {
-@@ -218,16 +261,13 @@ async function programmeItems(
+@@ -218,16 +267,13 @@ async function programmeItems(
          });
      }
    } else {
@@ -2499,7 +3248,7 @@ index b768f0d48..e375a2f40 100644
      channels.map((c) => c.meta),
      from,
      to
-@@ -237,7 +277,12 @@ async function programmeItems(
+@@ -237,7 +283,12 @@ async function programmeItems(
    let items: JellyfinItem[] = [];
    for (const { meta, number } of channels) {
      const found = guide.get(keyOf(meta));
@@ -2513,7 +3262,7 @@ index b768f0d48..e375a2f40 100644
      const channel = buildChannelItem(ctx.build, channelMeta, { number });
      for (const p of found?.programmes ?? []) {
        if (minStart !== undefined && p.start < minStart) continue;
-@@ -311,4 +356,170 @@ router.get(
+@@ -311,4 +362,209 @@ router.get(
    })
  );
  
@@ -2541,6 +3290,8 @@ index b768f0d48..e375a2f40 100644
 +        : undefined;
 +    };
 +    if (body.channel != null) body.channel = await keyOfItem(body.channel);
++    if (body.to != null && body.op === 'alike')
++      body.to = await keyOfItem(body.to);
 +    if (Array.isArray(body.channels))
 +      body.channels = await Promise.all(body.channels.map(keyOfItem));
 +    if (body.op === 'playFirst') {
@@ -2555,19 +3306,13 @@ index b768f0d48..e375a2f40 100644
 +      return;
 +    }
 +    const engine = await ctx.engine();
-+    const { quality, stations } = await ctx.live();
++    const view = await ctx.live();
 +    const layout = await editLiveLayout(
 +      engine,
 +      ctx.watch,
 +      edit.data,
 +      async (layout, group) =>
-+        (
-+          await listStations(
-+            { engine, scope: ctx.scope(), layout, quality, stations },
-+            group,
-+            true
-+          )
-+        ).map((s) => s.key)
++        (await listStations({ ...view, layout }, group, true)).map((s) => s.key)
 +    );
 +    res.json({ groups: layoutGroups(engine, layout), apart: !!layout.apart });
 +  })
@@ -2587,11 +3332,19 @@ index b768f0d48..e375a2f40 100644
 +      res.status(404).json({ Message: 'Channel not found' });
 +      return;
 +    }
-+    const name = readChannelName(station.listed.meta.name ?? '').station;
++    const { station: name, like } = readChannelName(
++      station.listed.meta.name ?? ''
++    );
 +    const own = new Set(station.copies.map((c) => c.key));
 +    const others = [...new Set(stations.values())]
 +      .flatMap((s) => s.copies)
-+      .filter((c) => !own.has(c.key) && name && c.read.station === name);
++      .filter((c) => {
++        if (own.has(c.key) || !name) return false;
++        if (c.read.station === name) return true;
++        // One that was joined to it, and then set apart.
++        const { apart, with: joined } = layout.channels[c.key] ?? {};
++        return !!apart && (own.has(joined ?? '') || c.read.like === like);
++      });
 +    res.json({
 +      copies: [...station.copies, ...others].map((c) => ({
 +        id: encodeItemId({
@@ -2609,6 +3362,41 @@ index b768f0d48..e375a2f40 100644
 +        apart: !own.has(c.key),
 +        /** The one it is listed as, which can't leave it. */
 +        listed: c.key === station.key,
++      })),
++    });
++  })
++);
++
++/** Channels that may be one station, once the guides have been compared. */
++router.get(
++  '/AIOStreams/LiveTv/Alike',
++  jf(async (_req, res, ctx) => {
++    const { engine, scope, layout } = await ctx.live();
++    // Those the guides are sure of join by themselves first.
++    await refreshTwins(
++      engine,
++      scope,
++      ctx.watch,
++      layout,
++      () => everyChannel(engine, scope),
++      { all: true }
++    );
++    const view = await liveView(engine, scope, ctx.watch);
++    const shownAs = (station: Station) => ({
++      id: encodeItemId({
++        k: 'movie',
++        t: station.listed.meta.type,
++        i: station.listed.meta.id,
++      }),
++      name: stationName(view.layout, station),
++      number: station.listed.number,
++      quality: marksOf(station).quality,
++    });
++    res.json({
++      pairs: (await possibleTwins(view)).map(({ station, other, guide }) => ({
++        channel: shownAs(station),
++        other: shownAs(other),
++        guide,
 +      })),
 +    });
 +  })
@@ -2798,17 +3586,18 @@ index 29c8d7957..e3a07e929 100644
     * when it is given no choice. */
 diff --git a/packages/web/src/app/arrange-channels/_components/arrange-list.tsx b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
 new file mode 100644
-index 000000000..a27df6839
+index 000000000..2b7d96a62
 --- /dev/null
 +++ b/packages/web/src/app/arrange-channels/_components/arrange-list.tsx
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,395 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
 +import { BiHide, BiMenu, BiShow } from 'react-icons/bi';
 +import { cn } from '@aiostreams/ui/core/styling';
 +import { CachedImage } from '@/components/cached-image';
-+import { runAction } from '@/lib/input';
++import { tvLayout } from '@/lib/device';
++import { runAction, usingKeys } from '@/lib/input';
 +
 +const ROW = 52;
 +const OVERSCAN = 6;
@@ -2829,7 +3618,7 @@ index 000000000..a27df6839
 +
 +/**
 + * Rows to hide, show and move. The list keeps focus itself: a press hides or
-+ * shows, a held one opens a row's options, and a row picked up follows Up and
++ * shows, or on a TV asks which, a held one opens a row's options, and a row picked up follows Up and
 + * Down until a press drops it.
 + */
 +export function ArrangeList({
@@ -2961,6 +3750,8 @@ index 000000000..a27df6839
 +  };
 +  const press = (row: ArrangeRow | undefined) => {
 +    if (held) void drop(moving.id, row ? shown.indexOf(row) : moving.to);
++    // With a remote, a press says what can be done, as a hold is easily missed.
++    else if (row && usingKeys() && tvLayout()) onOptions(row);
 +    else if (row && canHide) onToggle(row);
 +  };
 +  const onKeyDown = (e: React.KeyboardEvent) => {
@@ -3068,6 +3859,7 @@ index 000000000..a27df6839
 +      role="listbox"
 +      tabIndex={0}
 +      data-focus="own"
++      data-holds
 +      aria-label={label}
 +      aria-activedescendant={shown[at] && `arrange-${shown[at].id}`}
 +      onKeyDown={onKeyDown}
@@ -3155,7 +3947,13 @@ index 000000000..a27df6839
 +                {!carried && row.marks}
 +                {carried ? (
 +                  <span className="flex-none text-xs font-semibold">
-+                    {held ? <Trans>Moving</Trans> : <Trans>Saving</Trans>}
++                    {!held ? (
++                      <Trans>Saving</Trans>
++                    ) : tvLayout() ? (
++                      <Trans>OK to drop</Trans>
++                    ) : (
++                      <Trans>Moving</Trans>
++                    )}
 +                  </span>
 +                ) : (
 +                  row.note && (
@@ -3189,14 +3987,15 @@ index 000000000..a27df6839
 +}
 diff --git a/packages/web/src/app/arrange-channels/page.tsx b/packages/web/src/app/arrange-channels/page.tsx
 new file mode 100644
-index 000000000..f88298a12
+index 000000000..b6186b2ee
 --- /dev/null
 +++ b/packages/web/src/app/arrange-channels/page.tsx
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,574 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
 +import {
++  BiDuplicate,
 +  BiEditAlt,
 +  BiFolderPlus,
 +  BiHide,
@@ -3224,6 +4023,7 @@ index 000000000..f88298a12
 +  PageMessage,
 +} from '@/components/shell/page';
 +import { posterUrl } from '@/lib/artwork/urls';
++import { tvLayout } from '@/lib/device';
 +import { focusOn, move } from '@/lib/input';
 +import { useSession } from '@/lib/jellyfin/session';
 +import { useFeature } from '@/lib/jellyfin/server-info';
@@ -3237,6 +4037,7 @@ index 000000000..f88298a12
 +  type LiveGroup,
 +} from '@/features/live-tv/layout';
 +import { ChannelMarks, marksOf } from '@/features/live-tv/channel-marks';
++import { AlikeDialog } from '@/features/live-tv/alike';
 +import { CopiesDialog, useQualityCheck } from '@/features/live-tv/copies';
 +import { openLayoutDialog } from '@/features/live-tv/layout-dialogs';
 +import { ArrangeList, type ArrangeRow } from './_components/arrange-list';
@@ -3309,6 +4110,8 @@ index 000000000..f88298a12
 +  const [resetting, setResetting] = React.useState(false);
 +  const [checking, setChecking] = React.useState(false);
 +  const [copiesOf, setCopiesOf] = React.useState<BaseItemDto>();
++  const [comparing, setComparing] = React.useState(false);
++  const compares = useFeature('liveAlike');
 +  const merged = useMerged();
 +  const quality = useQualityCheck();
 +  const { done: checked = 0, total: toCheck = 0 } = quality.check ?? {};
@@ -3436,6 +4239,14 @@ index 000000000..f88298a12
 +            >
 +              {merged ? t`List every copy` : t`Merge copies`}
 +            </BarButton>
++            {merged && compares && (
++              <BarButton
++                icon={<BiDuplicate />}
++                onClick={() => setComparing(true)}
++              >
++                <Trans>Possible duplicates</Trans>
++              </BarButton>
++            )}
 +            <BarButton
 +              icon={<BiPulse />}
 +              onClick={() =>
@@ -3455,9 +4266,16 @@ index 000000000..f88298a12
 +        }
 +      />
 +      <p className="text-sm text-[--muted]">
-+        <Trans>
-+          Press a row to hide or show it. Hold it to move, rename or group it.
-+        </Trans>
++        {tvLayout() ? (
++          <Trans>
++            Press OK on a row to move, hide or rename it. Left goes to the
++            groups, and right to their channels.
++          </Trans>
++        ) : (
++          <Trans>
++            Press a row to hide or show it. Hold it to move, rename or group it.
++          </Trans>
++        )}
 +      </p>
 +      <div className="flex min-h-0 flex-1 gap-6">
 +        {wide && (
@@ -3682,6 +4500,7 @@ index 000000000..f88298a12
 +          </div>
 +        )}
 +      </Modal>
++      <AlikeDialog open={comparing} onClose={() => setComparing(false)} />
 +      <CopiesDialog channel={copiesOf} onClose={() => setCopiesOf(undefined)} />
 +      <Modal
 +        data-ui="dialog"
@@ -3872,7 +4691,7 @@ index eeaf6ef2b..c22bf28e5 100644
    );
  }
 diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
-index 013983b71..c4066eae9 100644
+index 013983b71..c4b6d9e26 100644
 --- a/packages/web/src/app/live-tv/_components/guide.tsx
 +++ b/packages/web/src/app/live-tv/_components/guide.tsx
 @@ -8,13 +8,21 @@ import { airTime, clockTime } from '@/lib/format';
@@ -4040,7 +4859,15 @@ index 013983b71..c4066eae9 100644
        />
      );
    }
-@@ -341,6 +395,9 @@ export function Guide({
+@@ -333,6 +387,7 @@ export function Guide({
+       role="grid"
+       tabIndex={0}
+       data-focus="own"
++      data-holds
+       aria-label={t`Guide`}
+       aria-rowcount={total}
+       // One surface with the sticky channels and times that hide what scrolls under them.
+@@ -341,6 +396,9 @@ export function Guide({
          className
        )}
        onKeyDown={onKeyDown}
@@ -4050,7 +4877,7 @@ index 013983b71..c4066eae9 100644
        onClick={(e) => {
          const at = pointed(e.target);
          const channel = at && channels[at.row];
-@@ -353,13 +410,17 @@ export function Guide({
+@@ -353,13 +411,17 @@ export function Guide({
          const channel = channels[at?.row ?? focus.row];
          if (!channel || !openMenu) return;
          e.preventDefault();
@@ -4070,7 +4897,7 @@ index 013983b71..c4066eae9 100644
        >
          <Ruler
            dayStart={dayStart}
-@@ -377,7 +438,7 @@ export function Guide({
+@@ -377,7 +439,7 @@ export function Guide({
              style={{
                left: CHANNEL_COLUMN + nowX,
                top: RULER,
@@ -4079,7 +4906,7 @@ index 013983b71..c4066eae9 100644
              }}
            />
          )}
-@@ -452,6 +513,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -452,6 +514,7 @@ const GuideRow = React.memo(function GuideRow({
    focusAt,
    playing,
    reminded,
@@ -4087,7 +4914,7 @@ index 013983b71..c4066eae9 100644
  }: {
    index: number;
    channel: BaseItemDto | undefined;
-@@ -464,7 +526,9 @@ const GuideRow = React.memo(function GuideRow({
+@@ -464,7 +527,9 @@ const GuideRow = React.memo(function GuideRow({
    focusAt?: number;
    playing: boolean;
    reminded: ReadonlySet<string>;
@@ -4097,7 +4924,7 @@ index 013983b71..c4066eae9 100644
    const { client } = useSession();
    const dayEnd = dayStart + DAY;
    const logo = channel && posterUrl(client, channel, { maxWidth: 96 });
-@@ -495,8 +559,9 @@ const GuideRow = React.memo(function GuideRow({
+@@ -495,8 +560,9 @@ const GuideRow = React.memo(function GuideRow({
          data-active={focused || undefined}
          data-focus-frame={focused || undefined}
          className={cn(
@@ -4109,7 +4936,7 @@ index 013983b71..c4066eae9 100644
            focused
              ? 'bg-white text-black'
              : !p
-@@ -546,7 +611,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -546,7 +612,7 @@ const GuideRow = React.memo(function GuideRow({
        data-ui="guide-row"
        data-playing={playing || undefined}
        className="absolute inset-x-0"
@@ -4118,7 +4945,7 @@ index 013983b71..c4066eae9 100644
      >
        <div
          data-ui="guide-channel"
-@@ -559,14 +624,13 @@ const GuideRow = React.memo(function GuideRow({
+@@ -559,14 +625,13 @@ const GuideRow = React.memo(function GuideRow({
              <span className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]">
                {channel.ChannelNumber}
              </span>
@@ -4139,7 +4966,7 @@ index 013983b71..c4066eae9 100644
                {playing && (
                  <span className="absolute end-1 top-1 size-2 rounded-full bg-brand-500" />
                )}
-@@ -574,6 +638,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -574,6 +639,7 @@ const GuideRow = React.memo(function GuideRow({
              <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
                {channel.Name}
              </span>
@@ -4327,8 +5154,157 @@ index 7b0049d54..5a89ac2ff 100644
                  channels={channels}
                  total={Math.max(total, channels.length)}
                  schedules={schedules}
+diff --git a/packages/web/src/features/live-tv/alike.tsx b/packages/web/src/features/live-tv/alike.tsx
+new file mode 100644
+index 000000000..dd743f936
+--- /dev/null
++++ b/packages/web/src/features/live-tv/alike.tsx
+@@ -0,0 +1,143 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { useQuery } from '@tanstack/react-query';
++import { Button } from '@aiostreams/ui/button';
++import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
++import { Modal } from '@aiostreams/ui/modal';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey } from '@/lib/jellyfin/queries';
++import { QualityBadge } from './channel-marks';
++import { useChangeLayout } from './layout';
++
++interface Listed {
++  id: string;
++  name: string;
++  number?: string;
++  quality?: string;
++}
++interface Pair {
++  channel: Listed;
++  other: Listed;
++  /** Their guides agree; else there was none to compare. */
++  guide: boolean;
++}
++
++const idOf = ({ channel, other }: Pair) => `${channel.id}|${other.id}`;
++
++const Name = ({ channel: { name, number, quality } }: { channel: Listed }) => (
++  <span className="flex min-w-0 items-center gap-2">
++    <span className="w-10 flex-none text-end text-xs tabular-nums text-[--muted]">
++      {number}
++    </span>
++    <span className="min-w-0 truncate text-sm font-medium">{name}</span>
++    {quality && <QualityBadge quality={quality} />}
++  </span>
++);
++
++/** Channels listed apart that may be one, each asked about once. */
++export function AlikeDialog({
++  open,
++  onClose,
++}: {
++  open: boolean;
++  onClose(): void;
++}) {
++  return (
++    <Modal
++      data-ui="dialog"
++      data-name="alike"
++      open={open}
++      onOpenChange={(next) => !next && onClose()}
++      title={t`Possible duplicates`}
++      description={t`These have similar names. Merged, they are listed as one channel, with the others behind it for when the best one is down.`}
++      contentClass="max-w-2xl"
++    >
++      <Pairs />
++    </Modal>
++  );
++}
++
++/** Drawn only while the dialog is open, so each opening asks afresh. */
++function Pairs() {
++  const { client } = useSession();
++  const key = useKey();
++  const change = useChangeLayout();
++  const [said, setSaid] = React.useState<ReadonlySet<string>>(new Set());
++  const pairs = useQuery({
++    // Not among the channels' lists, which each merge has read again.
++    queryKey: [...key, 'live-alike'],
++    queryFn: async () =>
++      (await client.get<{ pairs: Pair[] }>('/AIOStreams/LiveTv/Alike')).pairs,
++    gcTime: 0,
++    staleTime: Infinity,
++  });
++  const answer = async (pair: Pair, alike: boolean) => {
++    const id = idOf(pair);
++    setSaid((old) => new Set([...old, id]));
++    const saved = await change({
++      op: 'alike',
++      channel: pair.other.id,
++      to: pair.channel.id,
++      alike,
++    });
++    if (!saved) setSaid((old) => new Set([...old].filter((o) => o !== id)));
++  };
++  const left = pairs.data?.filter((pair) => !said.has(idOf(pair))) ?? [];
++  return (
++    <>
++      {pairs.isLoading ? (
++        <div className="flex items-center gap-3 text-sm text-[--muted]">
++          <LoadingSpinner className="size-6" />
++          <Trans>Comparing their guides…</Trans>
++        </div>
++      ) : pairs.isError ? (
++        <p className="text-sm text-[--muted]">
++          <Trans>The guides could not be compared just now.</Trans>
++        </p>
++      ) : left.length ? (
++        <ul className="space-y-2">
++          {left.map((pair) => (
++            <li
++              key={idOf(pair)}
++              data-ui="alike"
++              className="flex flex-wrap items-center gap-3 rounded-xl bg-white/[0.03] p-3"
++            >
++              <span className="min-w-0 flex-1 basis-64 space-y-1">
++                <Name channel={pair.channel} />
++                <Name channel={pair.other} />
++                <span className="block ps-12 text-xs text-[--muted]">
++                  {pair.guide
++                    ? t`The same programmes in the guide`
++                    : t`No guide to compare`}
++                </span>
++              </span>
++              <span className="flex flex-none gap-2">
++                <Button
++                  size="sm"
++                  intent="white"
++                  className="rounded-full"
++                  onClick={() => void answer(pair, true)}
++                >
++                  <Trans>Merge</Trans>
++                </Button>
++                <Button
++                  size="sm"
++                  intent="gray-subtle"
++                  className="rounded-full"
++                  onClick={() => void answer(pair, false)}
++                >
++                  <Trans>Keep separate</Trans>
++                </Button>
++              </span>
++            </li>
++          ))}
++        </ul>
++      ) : (
++        <p className="text-sm text-[--muted]">
++          <Trans>Nothing left to look at.</Trans>
++        </p>
++      )}
++    </>
++  );
++}
 diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
-index e200de1b8..88ee30fb0 100644
+index e200de1b8..99e1fc947 100644
 --- a/packages/web/src/features/live-tv/channel-list.tsx
 +++ b/packages/web/src/features/live-tv/channel-list.tsx
 @@ -5,10 +5,11 @@ import { cn } from '@aiostreams/ui/core/styling';
@@ -4391,7 +5367,15 @@ index e200de1b8..88ee30fb0 100644
          break;
        case 'PageDown':
          go(active + pageRows);
-@@ -275,7 +289,12 @@ export function ChannelList({
+@@ -245,6 +259,7 @@ export function ChannelList({
+       role="listbox"
+       tabIndex={0}
+       data-focus="own"
++      data-holds
+       aria-label={t`Channels`}
+       aria-activedescendant={
+         channels[active] ? `channel-${channels[active].Id}` : undefined
+@@ -275,7 +290,12 @@ export function ChannelList({
            e.clientX || e.clientY || !box
              ? e
              : { clientX: box.left + 24, clientY: box.bottom };
@@ -4405,7 +5389,7 @@ index e200de1b8..88ee30fb0 100644
        }}
      >
        <div className="relative" style={{ height: total * ROW_HEIGHT }}>
-@@ -333,17 +352,14 @@ const ChannelRow = React.memo(function ChannelRow({
+@@ -333,17 +353,14 @@ const ChannelRow = React.memo(function ChannelRow({
            {channel.ChannelNumber}
          </span>
          <div className="relative flex h-11 w-[4.5rem] flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5">
@@ -4431,7 +5415,7 @@ index e200de1b8..88ee30fb0 100644
            {playing && (
              <span
                data-name="playing"
-@@ -360,6 +376,7 @@ const ChannelRow = React.memo(function ChannelRow({
+@@ -360,6 +377,7 @@ const ChannelRow = React.memo(function ChannelRow({
                  className="flex-none text-xs text-[--muted]"
                />
              )}
@@ -5786,10 +6770,10 @@ index 000000000..6d89dbfe8
 +}
 diff --git a/packages/web/src/features/live-tv/layout.ts b/packages/web/src/features/live-tv/layout.ts
 new file mode 100644
-index 000000000..6894c53bd
+index 000000000..2fa8c2f87
 --- /dev/null
 +++ b/packages/web/src/features/live-tv/layout.ts
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,95 @@
 +import { t } from '@lingui/core/macro';
 +import React from 'react';
 +import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -5819,6 +6803,8 @@ index 000000000..6894c53bd
 +  | { op: 'separate'; channel: string; apart: boolean }
 +  /** `of` is any of the station's copies. */
 +  | { op: 'playFirst'; of: string; channel: string | null }
++  /** Whether two are one station; `channel` joins `to`. */
++  | { op: 'alike'; channel: string; to: string; alike: boolean }
 +  | { op: 'mergeCopies'; merge: boolean }
 +  | { op: 'reset' };
 +
@@ -5864,6 +6850,7 @@ index 000000000..6894c53bd
 +        queries.setQueryData([...key, 'live-groups'], layout);
 +        // The groups' order is theirs alone, so no list waits on it.
 +        if (change.op === 'moveGroup') return true;
++        if (change.op === 'alike' && !change.alike) return true;
 +        void queries.invalidateQueries({
 +          queryKey: [...key, 'sports-channels'],
 +        });
@@ -6120,6 +7107,22 @@ index d2c708fc6..b0a40b02d 100644
      })),
      combine: mergeSchedules,
    });
+diff --git a/packages/web/src/lib/input/dispatch.ts b/packages/web/src/lib/input/dispatch.ts
+index 4d40d2bd2..c92303987 100644
+--- a/packages/web/src/lib/input/dispatch.ts
++++ b/packages/web/src/lib/input/dispatch.ts
+@@ -212,8 +212,9 @@ function takesHold(e: KeyboardEvent, input: string): boolean {
+     holding = null;
+   }
+   const target = e.target instanceof Element ? e.target : null;
+-  if (!holdable(input) || isTextField(target) || inKeyedList(target))
+-    return false;
++  // A list that says so opens a menu for what is held, as a page's own do.
++  const popup = inKeyedList(target) && !target?.matches('[data-holds]');
++  if (!holdable(input) || isTextField(target) || popup) return false;
+   swallow(e);
+   holding = {
+     key: e.key,
 diff --git a/packages/web/src/lib/playback/live-copies.ts b/packages/web/src/lib/playback/live-copies.ts
 new file mode 100644
 index 000000000..9e93ad3b1

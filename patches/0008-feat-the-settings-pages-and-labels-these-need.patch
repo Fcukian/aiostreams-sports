@@ -1,4 +1,4 @@
-From 37379dc1543f34e79b65f416307ace49ea732136 Mon Sep 17 00:00:00 2001
+From 8bd7e131058a56469b03ee890cfca3a8a21f5cf7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:54 +0000
 Subject: [PATCH 8/8] feat: the settings, pages and labels these need
@@ -8,13 +8,13 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  .../viren070/aiostreams/renderer/PageWidth.kt | 52 ++++++++++++
  .../aiostreams/renderer/RendererPage.kt       | 13 ++-
  packages/core/src/config/schema/jellyfin.ts   | 10 +++
- packages/core/src/jellyfin/index.ts           |  6 ++
+ packages/core/src/jellyfin/index.ts           |  7 ++
  packages/core/src/jellyfin/types.ts           |  2 +
- .../server/src/routes/jellyfin/context.ts     | 21 ++++-
+ .../server/src/routes/jellyfin/context.ts     | 11 ++-
  packages/server/src/routes/jellyfin/images.ts |  9 +-
  packages/server/src/routes/jellyfin/index.ts  | 15 ++++
  .../server/src/routes/jellyfin/library.ts     | 28 ++++---
- packages/server/src/routes/jellyfin/system.ts | 12 ++-
+ packages/server/src/routes/jellyfin/system.ts | 13 ++-
  packages/web/src/app/home/page.tsx            |  2 +
  packages/web/src/app/settings/browsing.tsx    | 35 ++++++++
  packages/web/src/app/settings/interface.tsx   | 18 ++++
@@ -28,7 +28,7 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/lib/hosts/shell/picture.ts   |  2 +
  packages/web/src/lib/jellyfin/client.ts       |  9 +-
  packages/web/src/lib/jellyfin/queries.ts      | 10 +++
- packages/web/src/lib/jellyfin/server-info.ts  |  6 +-
+ packages/web/src/lib/jellyfin/server-info.ts  |  7 +-
  packages/web/src/lib/jellyfin/session.tsx     |  2 +
  packages/web/src/lib/jellyfin/watch-state.ts  | 11 +++
  packages/web/src/lib/paths.ts                 | 43 ++++++++++
@@ -36,7 +36,7 @@ Subject: [PATCH 8/8] feat: the settings, pages and labels these need
  packages/web/src/lib/settings/index.ts        | 34 ++++++++
  packages/web/src/lib/tv.ts                    | 19 +++--
  packages/web/src/router.tsx                   | 83 +++++++++++++++++++
- 32 files changed, 529 insertions(+), 27 deletions(-)
+ 32 files changed, 522 insertions(+), 27 deletions(-)
  create mode 100644 packages/android/renderer/src/main/kotlin/io/github/viren070/aiostreams/renderer/PageWidth.kt
 
 diff --git a/packages/android/renderer/consumer-rules.pro b/packages/android/renderer/consumer-rules.pro
@@ -176,10 +176,10 @@ index 738d69323..94b8499f0 100644
      schema: z.enum(['redirect', 'relay', 'never-relay']),
      default: 'redirect',
 diff --git a/packages/core/src/jellyfin/index.ts b/packages/core/src/jellyfin/index.ts
-index e5fad3093..0f15e5ff7 100644
+index e5fad3093..e9fc1f7c0 100644
 --- a/packages/core/src/jellyfin/index.ts
 +++ b/packages/core/src/jellyfin/index.ts
-@@ -18,3 +18,9 @@ export * from './season-ids.js';
+@@ -18,3 +18,10 @@ export * from './season-ids.js';
  export * from './tmdb-titles.js';
  export * from './suggestions/index.js';
  export * from './livetv.js';
@@ -188,6 +188,7 @@ index e5fad3093..0f15e5ff7 100644
 +export * from './stations.js';
 +export * from './channel-names.js';
 +export * from './music-charts.js';
++export * from './twins.js';
 +export * from './youtube.js';
 diff --git a/packages/core/src/jellyfin/types.ts b/packages/core/src/jellyfin/types.ts
 index 47087b05b..e9882ba04 100644
@@ -203,21 +204,19 @@ index 47087b05b..e9882ba04 100644
    /** Opaque, and the same from every addon that lists the file. */
    release?: string;
 diff --git a/packages/server/src/routes/jellyfin/context.ts b/packages/server/src/routes/jellyfin/context.ts
-index db7a0c623..1263d7c4e 100644
+index db7a0c623..bbcc9bda9 100644
 --- a/packages/server/src/routes/jellyfin/context.ts
 +++ b/packages/server/src/routes/jellyfin/context.ts
-@@ -21,6 +21,10 @@ import {
+@@ -21,6 +21,8 @@ import {
    readToken,
    resolveConfigAlias,
    memoScope,
-+  liveLayout,
-+  liveQuality,
-+  stationsOf,
++  liveView,
 +  type LiveView,
    profileUserId,
    recordClientAgent,
    serverId as instanceServerId,
-@@ -73,6 +77,8 @@ export interface JellyfinRequestContext {
+@@ -73,6 +75,8 @@ export interface JellyfinRequestContext {
    ownerEngine(): Promise<AIOStreams>;
    /** Playback memos are keyed by this, so a config change never reuses them. */
    scope(): string;
@@ -226,7 +225,7 @@ index db7a0c623..1263d7c4e 100644
    /** Metas fetched while serving this request, keyed `type|id`. */
    metas: Map<string, Promise<ParsedMeta | null>>;
    /** The libraries, resolved once per request; one cache read per catalog. */
-@@ -458,6 +464,7 @@ async function buildContext(
+@@ -458,6 +462,7 @@ async function buildContext(
    let ownerEngine: Promise<AIOStreams> | null = null;
    let scope: string | null = null;
    let views: Promise<ViewEntry[]> | null = null;
@@ -234,25 +233,17 @@ index db7a0c623..1263d7c4e 100644
    let leafEvidence: Promise<LeafEvidence> | null = null;
    const finalUserData = config.userData;
    const engineOf = ({ userData, setupKey }: typeof config) =>
-@@ -481,6 +488,17 @@ async function buildContext(
+@@ -481,6 +486,9 @@ async function buildContext(
    };
    const userId = profileUserId(uuid, profile.id);
    const watch = watchScopeOf(uuid, profile);
 +  const scopeOf = () => (scope ??= memoScope(finalUserData, loaded.version));
 +  const getLive = () =>
-+    (live ??= (async () => {
-+      const [engine, layout, quality] = await Promise.all([
-+        getEngine(),
-+        liveLayout(watch),
-+        liveQuality(watch),
-+      ]);
-+      const stations = await stationsOf(engine, scopeOf(), layout, quality);
-+      return { engine, scope: scopeOf(), layout, quality, stations };
-+    })());
++    (live ??= getEngine().then((engine) => liveView(engine, scopeOf(), watch)));
    return {
      uuid,
      encryptedPassword,
-@@ -513,7 +531,8 @@ async function buildContext(
+@@ -513,7 +521,8 @@ async function buildContext(
      metas: new Map(),
      views: getViews,
      leafEvidence: getLeafEvidence,
@@ -402,7 +393,7 @@ index e060f4dc3..81507b0b2 100644
      send(
        req,
 diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
-index af61309fa..868cbe0bc 100644
+index af61309fa..4d3cf59b5 100644
 --- a/packages/server/src/routes/jellyfin/system.ts
 +++ b/packages/server/src/routes/jellyfin/system.ts
 @@ -41,6 +41,10 @@ const FEATURES = {
@@ -416,16 +407,17 @@ index af61309fa..868cbe0bc 100644
    /** A series rated `Likes=false` is dropped. */
    dropped: 1,
    /** `Refresh` in a PlaybackInfo body runs the addons again. */
-@@ -53,6 +57,8 @@ const FEATURES = {
+@@ -53,6 +57,9 @@ const FEATURES = {
    fillers: 1,
    /** SyncPlay, and a watch party relay at `/party/v1`; `aiostreams.parties` says who it admits. */
    parties: 1,
 +  /** `/AIOStreams/LiveTv/*`, and `Group` and `WithHidden` on `/LiveTv/Channels`. */
 +  liveLayout: 1,
++  liveAlike: 1,
    /** CORS lets the `X-AIOStreams-*` headers through. */
    clientHints: 1,
  } as const;
-@@ -73,7 +79,11 @@ export async function publicInfo(req: Request) {
+@@ -73,7 +80,11 @@ export async function publicInfo(req: Request) {
        pinSignIn: appConfig.jellyfin.pinSignIn && !!mountOf(req),
        /** A user's own sign-in address, which signs in that user alone. */
        personal: !!req.jfMount?.profile,
@@ -915,7 +907,7 @@ index d8f1faa32..6542c1a59 100644
  export function useNextUpFor(seriesId: string, enabled: boolean) {
    return useQuery({ ...useShowOptions().nextUp(seriesId), enabled });
 diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
-index 78f44aa78..0865ad39e 100644
+index 78f44aa78..1f1ced713 100644
 --- a/packages/web/src/lib/jellyfin/server-info.ts
 +++ b/packages/web/src/lib/jellyfin/server-info.ts
 @@ -12,6 +12,8 @@ export type Feature =
@@ -927,14 +919,15 @@ index 78f44aa78..0865ad39e 100644
    | 'dropped'
    | 'refreshVersions'
    | 'versions'
-@@ -19,7 +21,9 @@ export type Feature =
+@@ -19,7 +21,10 @@ export type Feature =
    | 'fillers'
    | 'parties'
    | 'reports'
 -  | 'clientHints';
 +  | 'clientHints'
 +  | 'sports'
-+  | 'liveLayout';
++  | 'liveLayout'
++  | 'liveAlike';
  
  /** What a server's public info says about it. */
  export interface ServerInfo extends Branding {

@@ -1,4 +1,4 @@
-From e924aeafd2f5b83d64d6db9e3ee8f8c53af83aff Mon Sep 17 00:00:00 2001
+From 05f8816fafee409c9c6602d51dd8a2608cb92a92 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 6/8] feat: only what the device can play, and a clock over
