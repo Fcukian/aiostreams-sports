@@ -540,7 +540,8 @@ const GuideRow = React.memo(function GuideRow({
     const w = xOf(end, dayStart) - x;
     if (x + w < left || x > right) continue;
     const airing = !!p && startOf(p) <= now && now < endOf(p);
-    const gone = !!p && endOf(p) <= now && !caughtUp(p);
+    const past = !!p && endOf(p) <= now;
+    const gone = past && !caughtUp(p);
     const focused = focusAt === start;
     // Focused, it starts no further left than the times, so its ring isn't under the channels.
     const from = focused ? `max(${x}px, var(--guide-scroll, 0px))` : `${x}px`;
@@ -567,8 +568,10 @@ const GuideRow = React.memo(function GuideRow({
             : !p
               ? 'bg-white/[0.04] text-[--muted]'
               : airing
-                ? 'bg-white/15 hover:bg-white/20'
-                : 'bg-white/[0.07] hover:bg-white/15',
+                ? 'bg-white/[0.22] hover:bg-white/30'
+                : past
+                  ? 'bg-white/[0.03] text-gray-400 hover:bg-white/10'
+                  : 'bg-white/[0.08] hover:bg-white/15',
           gone && !focused && 'text-[--muted] opacity-60'
         )}
         style={
