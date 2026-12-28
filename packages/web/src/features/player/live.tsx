@@ -8,6 +8,7 @@ import {
   airedShare,
   airingAt,
   caughtUp,
+  endOf,
   lastGroup,
   rememberChannel,
   rememberGroup,
@@ -156,6 +157,97 @@ export function useBehindLive(player: PlayerController) {
   };
   return {
     behindMs: behindMs + (pausedAt === null ? 0 : Math.max(0, now - pausedAt)),
+    goLive,
+  };
+}
+
+/** How far one press goes back or on. */
+export const REWIND_MS = 30_000;
+/** Presses this close together go back in one go. */
+const TOGETHER_MS = 650;
+/** Any nearer to now, and going on is going live. */
+const LIVE_EDGE_MS = 45_000;
+
+/** The programme opened by going back, whose controls stay up to go on with. */
+let rewound: string | null = null;
+
+/** Whether going back opened it; true only once. */
+export function takeRewound(itemId: string): boolean {
+  const was = rewound === itemId;
+  if (was) rewound = null;
+  return was;
+}
+
+export interface Rewind {
+  back?: () => void;
+  /** Missing where it is live already. */
+  forward?: () => void;
+  goLive?: () => void;
+}
+
+/**
+ * Going back on a channel that keeps its programmes: the one on now opens from
+ * its archive, that much before now, and going on far enough is live again.
+ */
+export function useRewind({
+  item,
+  channel,
+  behindMs,
+  positionMs,
+  seekBy,
+  moved,
+}: {
+  item: BaseItemDto;
+  /** On live channels only. */
+  channel: LiveChannel | undefined;
+  behindMs: number;
+  positionMs(): number;
+  seekBy(deltaMs: number): void;
+  /** Tells of a press that hasn't gone back yet. */
+  moved(deltaMs: number): void;
+}): Rewind | undefined {
+  const pending = React.useRef({ presses: 0, timer: 0 });
+  React.useEffect(() => () => clearTimeout(pending.current.timer), [item.Id]);
+  if (channel) {
+    const { programme } = channel;
+    if (!programme || !caughtUp(programme)) return undefined;
+    return {
+      back: () => {
+        const p = pending.current;
+        clearTimeout(p.timer);
+        p.presses++;
+        moved(-REWIND_MS);
+        p.timer = window.setTimeout(() => {
+          const back = p.presses * REWIND_MS + behindMs;
+          p.presses = 0;
+          rewound = programme.Id!;
+          zapTo({
+            itemId: programme.Id!,
+            sourceId: '',
+            startMs: Math.max(0, Date.now() - startOf(programme) - back),
+          });
+        }, TOGETHER_MS);
+      },
+    };
+  }
+  if (item.Type !== 'Program') return undefined;
+  const id = item.ChannelId;
+  const goLive =
+    id && Date.now() < endOf(item)
+      ? () =>
+          zapTo({
+            itemId: id,
+            sourceId: lastVersions.get(id)?.id ?? '',
+            startMs: 0,
+          })
+      : undefined;
+  return {
+    back: () => seekBy(-REWIND_MS),
+    forward: () =>
+      goLive &&
+      startOf(item) + positionMs() + REWIND_MS > Date.now() - LIVE_EDGE_MS
+        ? goLive()
+        : seekBy(REWIND_MS),
     goLive,
   };
 }

@@ -125,7 +125,7 @@ import {
   useDocumentPip,
 } from '@/lib/playback/document-pip';
 import { PictureInPicture } from '@/features/player/picture-in-picture';
-import { endOf, noteChannelPlayed } from '@/features/live-tv/live-tv';
+import { endOf, noteChannelPlayed, startOf } from '@/features/live-tv/live-tv';
 import { useSleepStop } from '@/lib/playback/sleep';
 import { useZap, type Zap } from '@/features/player/live';
 import { useAction } from '@/lib/input';
@@ -182,6 +182,19 @@ interface PlayerProps {
   onQuality?(bitrate: number, positionMs: number): void;
   /** Loads the version again from there. */
   onReload?(positionMs: number): void;
+}
+
+/** Nearer to now than this, an archive's end is as good as live. */
+const MORE_MS = 25_000;
+/** Where a programme still on was last opened again, so one that gives nothing more isn't for ever. */
+let continued = { id: '', at: 0 };
+
+function hasMore(item: BaseItemDto, positionMs: number): boolean {
+  if (Date.now() - startOf(item) - positionMs < MORE_MS) return false;
+  if (continued.id === item.Id && positionMs - continued.at < 10_000)
+    return false;
+  continued = { id: item.Id!, at: positionMs };
+  return true;
 }
 
 /**
@@ -977,6 +990,7 @@ function Player({
   const openedAt = React.useMemo(() => Date.now(), [item.Id]);
   const onAir =
     item.Type === 'Program' && !!item.EndDate && openedAt < endOf(item);
+  const endedAt = React.useRef((): number => 0);
   const onEnded = React.useCallback(() => {
     if (playlistItemId) {
       const state = party.state();
@@ -987,6 +1001,9 @@ function Player({
     }
     // A catch-up of a programme still on air ends where its channel is now.
     const channel = onAir && item.ChannelId;
+    // Gone back in, it ends where it was opened, and there is more by now.
+    if (channel && onReload && hasMore(item, endedAt.current()))
+      return onReload(endedAt.current());
     if (channel)
       return playOn({
         itemId: channel,
@@ -994,7 +1011,7 @@ function Player({
         startMs: 0,
       });
     ended.onEnded();
-  }, [playlistItemId, ended, item, onAir]);
+  }, [playlistItemId, ended, item, onAir, onReload]);
   const nextLiveVersion = useNextLiveVersion(item, source, playlist);
   const nextVersion = useNextVersion(item, source, playlist);
   const zap = useZap(item.Id!, item.Type === 'TvChannel');
@@ -1065,6 +1082,7 @@ function Player({
   const player = usePartyPlayer(own, playlistItemId);
   close.current = player.close;
   const position = useLatest(() => player.playhead.positionMs);
+  endedAt.current = () => player.playhead.positionMs;
   React.useEffect(
     () => engine?.stream?.onCorrupt(() => onReload?.(position.current())),
     [engine, onReload, position]
