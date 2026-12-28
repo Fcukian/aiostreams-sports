@@ -10,12 +10,11 @@ import {
   useReminders,
 } from '@/features/live-tv/live-tv';
 import { useVersionPicker } from '@/features/versions/version-picker';
-import { GameCard } from '@/app/sports/_components/game-card';
+import { GameTile } from '@/app/sports/_components/game-card';
 import { useLiveTvView } from '@/lib/jellyfin/queries';
 import { navigate, to } from '@/lib/paths';
 import { dayAt, dayName, dayOffset, DAYS_AHEAD, DAYS_BACK } from './days';
 import { NEXT, useFilled, useLaterGames } from './later';
-import { usePins } from './pins';
 import { useSportsPrefs } from './prefs';
 import { soonest } from './soonest';
 import {
@@ -54,11 +53,10 @@ function FollowedGames() {
   const shown = useSportsShown();
   // Its place is kept from the start, or a remote would land on the row under it.
   const deciding = useLiveTvView().isLoading;
-  const { follows, followsTeam, followsGame: mine } = useFollows();
+  const { follows, followsGame: mine } = useFollows();
   const { prefs } = useSportsPrefs();
   const picker = useVersionPicker();
   const reminders = useReminders();
-  const pins = usePins();
   const now = useNow();
   const leaguesQuery = useLeagues();
   const leagues = shown ? leaguesQuery.data : undefined;
@@ -142,7 +140,6 @@ function FollowedGames() {
       id="sports"
       title={t`Your games`}
       shape="wide"
-      itemClass="basis-[min(22rem,86vw)]"
       loading={
         deciding ||
         leaguesQuery.isLoading ||
@@ -164,18 +161,15 @@ function FollowedGames() {
       }
     >
       {listed.slice(0, NEXT).map((game) => (
-        <GameCard
+        <GameTile
           key={game.id}
           game={game}
           league={leagues?.find((l) => l.id === game.league)}
           leagueLogo={week.data?.logos[game.league]}
           day={dayName(dayOffset(game.start))}
           channels={channelsOf(game)}
-          looking={looking(game)}
-          followsTeam={followsTeam}
           hideScores={!!follows.hideScores}
           reminded={reminders.has(gameReminder(game))}
-          pinned={pins.pinned(game.id)}
           onOpen={() => press(game)}
           onHold={() => open(game)}
         />

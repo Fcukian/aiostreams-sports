@@ -1,11 +1,17 @@
 import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiPlay, BiSolidBell, BiSolidPin, BiSolidStar } from 'react-icons/bi';
+import {
+  BiPlay,
+  BiTv,
+  BiSolidBell,
+  BiSolidPin,
+  BiSolidStar,
+} from 'react-icons/bi';
 import { cn } from '@aiostreams/ui/core/styling';
 import { CachedImage } from '@/components/cached-image';
 import { clockTime } from '@/lib/format';
-import { paintsOf } from '@/features/sports/colours';
+import { paintsOf, type Paint } from '@/features/sports/colours';
 import { LeagueLogo } from '@/features/sports/league-logo';
 import { GameStatus } from '@/features/sports/game-status';
 import {
@@ -51,6 +57,11 @@ export function Crest({
   );
 }
 
+/** Straight from one side's colour to the other's, on a slant. */
+const slant = (left: Paint, right: Paint) => ({
+  backgroundImage: `linear-gradient(113deg, ${left.back} 50%, ${right.back} 50%)`,
+});
+
 /** A side's half: its badge, and its name in what reads on its colour. */
 function Half({
   side,
@@ -87,9 +98,11 @@ const LONG_SCORE = 4;
 function Middle({
   game,
   hideScores,
+  className,
 }: {
   game: SportsGame;
   hideScores: boolean;
+  className?: string;
 }) {
   const scores = [game.home?.score, game.away?.score].filter(
     (score) => score !== undefined
@@ -99,8 +112,9 @@ function Middle({
     <span
       data-ui="game-middle"
       className={cn(
-        'absolute left-1/2 top-[38%] flex max-w-[45%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gray-950 px-2.5 py-1 ring-1 ring-white/20 font-bold tabular-nums text-white',
-        long && !hideScores ? 'flex-col gap-0 text-xs' : 'text-xl'
+        'absolute left-1/2 flex max-w-[45%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gray-950 px-2.5 py-1 ring-1 ring-white/20 font-bold tabular-nums text-white',
+        long && !hideScores ? 'flex-col gap-0 text-xs' : 'text-xl',
+        className
       )}
     >
       {game.state === 'pre' && !game.off ? (
@@ -196,7 +210,11 @@ export function GameCard({
                 color={right.text}
                 followed={followsTeam(away.id)}
               />
-              <Middle game={game} hideScores={hideScores} />
+              <Middle
+                game={game}
+                hideScores={hideScores}
+                className="top-[38%]"
+              />
             </span>
           ) : (
             <span className="flex w-full flex-1 items-center gap-4 bg-gray-800 p-4">
@@ -276,5 +294,105 @@ export function GameCard({
         </button>
       )}
     </div>
+  );
+}
+
+/** A game among a home row's cards, in their size and shape. */
+export function GameTile({
+  game,
+  league,
+  leagueLogo,
+  day,
+  channels,
+  hideScores,
+  reminded,
+  onOpen,
+  onHold,
+}: {
+  game: SportsGame;
+  league: SportsLeague | undefined;
+  leagueLogo?: string;
+  day: string;
+  channels: GameChannel[] | undefined;
+  hideScores: boolean;
+  reminded: boolean;
+  onOpen(): void;
+  onHold(): void;
+}) {
+  const { home, away } = game;
+  const [left, right] = paintsOf(game);
+  const hosts = home?.shortName;
+  const guests = away?.shortName;
+  const sure = channels?.some((c) => c.kind === 'showing');
+  return (
+    <button
+      type="button"
+      data-ui="game-card"
+      data-state={game.state}
+      data-focus="own"
+      onClick={onOpen}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onHold();
+      }}
+      className="block w-full space-y-2 text-start"
+    >
+      <span
+        data-focus-frame
+        className="relative flex aspect-video w-full items-center justify-around overflow-hidden rounded-xl bg-gray-800 ring-1 ring-white/5"
+        style={home && away && slant(left, right)}
+      >
+        {home && away ? (
+          <>
+            <Crest
+              side={home}
+              className="size-16 bg-white text-base text-gray-950 ring-1 ring-black/15"
+            />
+            <Crest
+              side={away}
+              className="size-16 bg-white text-base text-gray-950 ring-1 ring-black/15"
+            />
+            <Middle game={game} hideScores={hideScores} className="top-1/2" />
+          </>
+        ) : (
+          <LeagueLogo
+            league={league}
+            fallback={leagueLogo}
+            className="size-20 rounded-2xl text-lg"
+          />
+        )}
+        {home && away && (
+          <LeagueLogo
+            league={league}
+            fallback={leagueLogo}
+            className="absolute start-2 top-2 size-7"
+          />
+        )}
+      </span>
+      <span className="block px-0.5">
+        <span className="block truncate font-semibold">
+          {hosts && guests ? t`${hosts} v ${guests}` : gameTitle(game)}
+        </span>
+        <span className="flex items-center justify-between gap-2 text-sm text-[--muted]">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {game.state === 'pre' && !game.off && home && away ? (
+              day
+            ) : (
+              <>
+                <GameStatus game={game} hideScores={hideScores} />
+                {game.state !== 'in' && <span>· {day}</span>}
+              </>
+            )}
+            {reminded && <BiSolidBell aria-label={t`Reminder set`} />}
+          </span>
+          {!!channels?.length && (
+            <span className="flex flex-none items-center gap-1">
+              <BiTv aria-hidden />
+              {sure ? <Trans>On your guide</Trans> : <Trans>Maybe on</Trans>}
+            </span>
+          )}
+        </span>
+      </span>
+    </button>
   );
 }
