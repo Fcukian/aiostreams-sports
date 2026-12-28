@@ -1,4 +1,4 @@
-From ac3831323d12a2148d9bbf9671ab7eed57edd301 Mon Sep 17 00:00:00 2001
+From 4c2ee3a8b9f3e6ebc2dd500ff2862e943fec64c0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:52 +0000
 Subject: [PATCH 2/8] feat: a Sports hub on the user's own channels, the server
@@ -8,7 +8,7 @@ Subject: [PATCH 2/8] feat: a Sports hub on the user's own channels, the server
  packages/core/src/jellyfin/sports/channels.ts | 125 ++++
  .../core/src/jellyfin/sports/clip-channels.ts |  11 +
  packages/core/src/jellyfin/sports/details.ts  | 498 +++++++++++++++
- packages/core/src/jellyfin/sports/feed.ts     | 394 ++++++++++++
+ packages/core/src/jellyfin/sports/feed.ts     | 403 ++++++++++++
  .../core/src/jellyfin/sports/guide-games.ts   | 151 +++++
  packages/core/src/jellyfin/sports/hash.ts     |   4 +
  packages/core/src/jellyfin/sports/hub.test.ts | 464 ++++++++++++++
@@ -16,7 +16,7 @@ Subject: [PATCH 2/8] feat: a Sports hub on the user's own channels, the server
  packages/core/src/jellyfin/sports/leagues.ts  |  48 ++
  packages/core/src/jellyfin/sports/match.ts    | 238 +++++++
  .../core/src/jellyfin/sports/nuvio-data.ts    | 581 ++++++++++++++++++
- packages/core/src/jellyfin/sports/parse.ts    | 199 ++++++
+ packages/core/src/jellyfin/sports/parse.ts    | 203 ++++++
  packages/core/src/jellyfin/sports/picks.ts    | 106 ++++
  .../core/src/jellyfin/sports/relay.test.ts    | 102 +++
  packages/core/src/jellyfin/sports/relay.ts    |  97 +++
@@ -25,10 +25,10 @@ Subject: [PATCH 2/8] feat: a Sports hub on the user's own channels, the server
  packages/core/src/jellyfin/sports/shows.ts    | 100 +++
  .../core/src/jellyfin/sports/sports.test.ts   | 200 ++++++
  packages/core/src/jellyfin/sports/tables.ts   | 207 +++++++
- packages/core/src/jellyfin/sports/types.ts    |  70 +++
+ packages/core/src/jellyfin/sports/types.ts    |  72 +++
  packages/core/src/jellyfin/sports/videos.ts   | 123 ++++
- packages/server/src/routes/jellyfin/sports.ts | 543 ++++++++++++++++
- 23 files changed, 4496 insertions(+)
+ packages/server/src/routes/jellyfin/sports.ts | 544 ++++++++++++++++
+ 23 files changed, 4512 insertions(+)
  create mode 100644 packages/core/src/jellyfin/sports/channels.ts
  create mode 100644 packages/core/src/jellyfin/sports/clip-channels.ts
  create mode 100644 packages/core/src/jellyfin/sports/details.ts
@@ -707,10 +707,10 @@ index 000000000..da90575d0
 +}
 diff --git a/packages/core/src/jellyfin/sports/feed.ts b/packages/core/src/jellyfin/sports/feed.ts
 new file mode 100644
-index 000000000..b31f874c7
+index 000000000..88956b388
 --- /dev/null
 +++ b/packages/core/src/jellyfin/sports/feed.ts
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,403 @@
 +import { config as appConfig } from '../../config/index.js';
 +import { Cache } from '../../utils/cache.js';
 +import { createLogger } from '../../logging/logger.js';
@@ -752,6 +752,9 @@ index 000000000..b31f874c7
 +const LIVE_TTL = 20;
 +const IDLE_TTL = 5 * 60;
 +const FAR_TTL = 30 * 60;
++/** A month that is weeks off, whose games are seldom moved. */
++const LATER_TTL = 6 * 60 * 60;
++const LATER_MS = 14 * 24 * HOUR_MS;
 +/** One that was refused is left alone this long. */
 +const REFUSED_MS = 60_000;
 +const AT_ONCE = 10;
@@ -805,8 +808,14 @@ index 000000000..b31f874c7
 +const read = (path: string) => readUrl(`${feedBase()}/${path}`);
 +
 +/** How long what was read holds good: until a score can move, or the next game begins. */
-+function ttlOf(list: SportsGame[], month: boolean): number {
++function ttlOf(list: SportsGame[], date: string): number {
 +  const now = Date.now();
++  const month = date.length < 8;
++  const begins = Date.UTC(
++    Number(date.slice(0, 4)),
++    Number(date.slice(4, 6)) - 1
++  );
++  if (month && begins > now + LATER_MS) return LATER_TTL;
 +  // One about to start turns live without its state having said so yet.
 +  const live = list.some(
 +    (g) => g.state === 'in' || (g.state === 'pre' && g.start - 5 * 60_000 < now)
@@ -837,7 +846,7 @@ index 000000000..b31f874c7
 +        const logo = parseLogo(league, body);
 +        if (logo) logos.set(league, logo);
 +        refused.delete(key);
-+        await games.set(key, list, ttlOf(list, date.length < 8));
++        await games.set(key, list, ttlOf(list, date));
 +        return list;
 +      })
 +      .catch((error: Error) => {
@@ -2664,10 +2673,10 @@ index 000000000..4c0ffab79
 +};
 diff --git a/packages/core/src/jellyfin/sports/parse.ts b/packages/core/src/jellyfin/sports/parse.ts
 new file mode 100644
-index 000000000..c8adfe7fc
+index 000000000..891555aaf
 --- /dev/null
 +++ b/packages/core/src/jellyfin/sports/parse.ts
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,203 @@
 +import type { GameSide, SportsGame } from './types.js';
 +
 +const DAY_MS = 86_400_000;
@@ -2678,6 +2687,7 @@ index 000000000..c8adfe7fc
 +  shortDisplayName?: string;
 +  abbreviation?: string;
 +  color?: string;
++  alternateColor?: string;
 +  logo?: string;
 +  logos?: { href?: string }[];
 +}
@@ -2746,6 +2756,9 @@ index 000000000..c8adfe7fc
 +    ...(logo && { logo }),
 +    ...(/^[0-9a-f]{6}$/i.test(team.color ?? '') && {
 +      color: `#${team.color}`,
++    }),
++    ...(/^[0-9a-f]{6}$/i.test(team.alternateColor ?? '') && {
++      altColor: `#${team.alternateColor}`,
 +    }),
 +    // Before kick-off the feed says 0, which reads as a score.
 +    ...(begun && c?.score != null && { score: String(c.score) }),
@@ -3935,10 +3948,10 @@ index 000000000..58a561479
 +}
 diff --git a/packages/core/src/jellyfin/sports/types.ts b/packages/core/src/jellyfin/sports/types.ts
 new file mode 100644
-index 000000000..ec54f809b
+index 000000000..38bfb786b
 --- /dev/null
 +++ b/packages/core/src/jellyfin/sports/types.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +export interface SportsLeague {
 +  id: string;
 +  name: string;
@@ -3983,6 +3996,8 @@ index 000000000..ec54f809b
 +  abbreviation?: string;
 +  logo?: string;
 +  color?: string;
++  /** What it wears where the first would clash. */
++  altColor?: string;
 +  score?: string;
 +  winner?: boolean;
 +}
@@ -4140,10 +4155,10 @@ index 000000000..9e5d43e50
 +}
 diff --git a/packages/server/src/routes/jellyfin/sports.ts b/packages/server/src/routes/jellyfin/sports.ts
 new file mode 100644
-index 000000000..2a69bcc3b
+index 000000000..39e455a42
 --- /dev/null
 +++ b/packages/server/src/routes/jellyfin/sports.ts
-@@ -0,0 +1,543 @@
+@@ -0,0 +1,544 @@
 +import { gunzipSync } from 'node:zlib';
 +import express, { Router, type Request, type Response } from 'express';
 +import {
@@ -4195,7 +4210,8 @@ index 000000000..2a69bcc3b
 +const router: Router = Router({ mergeParams: true });
 +
 +const DAY_MS = 86_400_000;
-+const MAX_WINDOW_MS = 8 * DAY_MS;
++/** A month, and the week that can come before the first whole one. */
++const MAX_WINDOW_MS = 40 * DAY_MS;
 +/** Reading guides for longer than a day at once would be slow. */
 +const MAX_CHANNEL_WINDOW_MS = 26 * 3_600_000;
 +const MAX_LEAGUES = 160;

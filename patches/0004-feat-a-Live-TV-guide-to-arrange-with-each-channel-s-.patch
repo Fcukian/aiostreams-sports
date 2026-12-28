@@ -1,4 +1,4 @@
-From d5e63b66d8c2c4a4be3ebed2cc2da6c3ccd34859 Mon Sep 17 00:00:00 2001
+From d1deae460af9243a4615ed03cc4ca70ca5d5add9 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
@@ -22,24 +22,32 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
  .../server/src/routes/jellyfin/resolve.ts     |  70 +-
  .../_components/arrange-list.tsx              | 395 +++++++++
  .../web/src/app/arrange-channels/page.tsx     | 574 +++++++++++++
- .../live-tv/_components/channel-details.tsx   |  77 +-
- .../web/src/app/live-tv/_components/guide.tsx | 118 ++-
- packages/web/src/app/live-tv/page.tsx         |  86 +-
+ .../live-tv/_components/channel-details.tsx   | 168 +---
+ .../src/app/live-tv/_components/guide-top.tsx | 435 ++++++++++
+ .../web/src/app/live-tv/_components/guide.tsx | 122 ++-
+ packages/web/src/app/live-tv/page.tsx         | 399 +++++----
+ .../web/src/components/shell/nav/tv-rail.tsx  |  36 +-
  packages/web/src/features/live-tv/alike.tsx   | 143 ++++
- .../web/src/features/live-tv/channel-list.tsx |  48 +-
+ .../web/src/features/live-tv/channel-card.tsx |   8 -
+ .../web/src/features/live-tv/channel-list.tsx | 116 ++-
  .../web/src/features/live-tv/channel-logo.tsx |  22 +
  .../src/features/live-tv/channel-marks.tsx    | 104 +++
  packages/web/src/features/live-tv/copies.tsx  | 203 +++++
  .../src/features/live-tv/find-and-stream.tsx  | 229 +++++
  .../src/features/live-tv/find-title.test.ts   | 137 +++
  .../web/src/features/live-tv/find-title.ts    | 188 ++++
- .../web/src/features/live-tv/group-panel.tsx  | 143 ++++
+ .../web/src/features/live-tv/group-panel.tsx  | 149 ++++
  .../src/features/live-tv/layout-dialogs.tsx   | 271 ++++++
  packages/web/src/features/live-tv/layout.ts   |  95 ++
  packages/web/src/features/live-tv/live-tv.ts  | 159 +++-
+ packages/web/src/features/player/cover.tsx    |   4 +-
+ packages/web/src/features/player/hooks.ts     |  13 +-
+ .../web/src/features/player/mini-player.tsx   |  14 +-
  packages/web/src/lib/input/dispatch.ts        |   5 +-
+ packages/web/src/lib/input/regain.ts          |   3 +
  packages/web/src/lib/playback/live-copies.ts  |  86 ++
- 34 files changed, 6180 insertions(+), 168 deletions(-)
+ packages/web/src/styles.css                   |  16 +
+ 42 files changed, 6886 insertions(+), 473 deletions(-)
  create mode 100644 packages/core/src/jellyfin/channel-names.test.ts
  create mode 100644 packages/core/src/jellyfin/channel-names.ts
  create mode 100644 packages/core/src/jellyfin/live-layout.test.ts
@@ -54,6 +62,7 @@ Subject: [PATCH 4/8] feat: a Live TV guide to arrange, with each channel's
  create mode 100644 packages/core/src/jellyfin/user-doc.ts
  create mode 100644 packages/web/src/app/arrange-channels/_components/arrange-list.tsx
  create mode 100644 packages/web/src/app/arrange-channels/page.tsx
+ create mode 100644 packages/web/src/app/live-tv/_components/guide-top.tsx
  create mode 100644 packages/web/src/features/live-tv/alike.tsx
  create mode 100644 packages/web/src/features/live-tv/channel-logo.tsx
  create mode 100644 packages/web/src/features/live-tv/channel-marks.tsx
@@ -4566,10 +4575,36 @@ index 000000000..b6186b2ee
 +  );
 +}
 diff --git a/packages/web/src/app/live-tv/_components/channel-details.tsx b/packages/web/src/app/live-tv/_components/channel-details.tsx
-index eeaf6ef2b..c22bf28e5 100644
+index eeaf6ef2b..b421af205 100644
 --- a/packages/web/src/app/live-tv/_components/channel-details.tsx
 +++ b/packages/web/src/app/live-tv/_components/channel-details.tsx
-@@ -24,7 +24,9 @@ import {
+@@ -1,34 +1,28 @@
++import type React from 'react';
+ import { t } from '@lingui/core/macro';
+ import { Trans } from '@lingui/react/macro';
+-import {
+-  BiBell,
+-  BiExpand,
+-  BiHeart,
+-  BiPlay,
+-  BiReset,
+-  BiSolidBell,
+-  BiSolidHeart,
+-} from 'react-icons/bi';
++import { BiExpand, BiHeart, BiPlay, BiSolidHeart } from 'react-icons/bi';
+ import { Button, IconButton } from '@aiostreams/ui/button';
+ import { cn } from '@aiostreams/ui/core/styling';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { posterUrl } from '@/lib/artwork/urls';
+-import { airTime, dayLabel, duration, episodeCode } from '@/lib/format';
++import { airTime, duration, episodeCode } from '@/lib/format';
+ import { useSetFavorite } from '@/lib/jellyfin/watch-state';
+ import { useDockedVideoShown, useDockRef } from '@/lib/playback/dock';
+ import {
+   airedShare,
+   airingAt,
+-  caughtUp,
+   endOf,
    startOf,
  } from '@/features/live-tv/live-tv';
  import type { BaseItemDto } from '@/lib/jellyfin/types';
@@ -4579,7 +4614,52 @@ index eeaf6ef2b..c22bf28e5 100644
  
  const LATER = 4;
  
-@@ -129,12 +131,15 @@ export function ChannelDetails({
+-function timeRange(p: BaseItemDto): string {
++export function timeRange(p: BaseItemDto): string {
+   const from = p.StartDate ? airTime(p.StartDate) : null;
+   const to = p.EndDate ? airTime(p.EndDate) : null;
+   return from && to ? `${from} – ${to}` : (from ?? '');
+@@ -44,12 +38,15 @@ export function Preview({
+   playing,
+   onPress,
+   className,
++  fade,
+ }: {
+   channel?: BaseItemDto;
+   programme?: BaseItemDto;
+   playing: boolean;
+   onPress(): void;
+   className?: string;
++  /** The share of its start and bottom that fades into the page. */
++  fade?: number;
+ }) {
+   const { client } = useSession();
+   const dock = useDockRef();
+@@ -62,6 +59,7 @@ export function Preview({
+       ref={dock}
+       type="button"
+       data-ui="live-preview"
++      data-fade={fade}
+       data-playing={playing || undefined}
+       data-video-shown={shown || undefined}
+       aria-label={playing ? t`Full screen` : t`Watch`}
+@@ -95,6 +93,15 @@ export function Preview({
+           </span>
+         </span>
+       )}
++      {fade && (
++        <span
++          aria-hidden
++          className="pointer-events-none absolute inset-0"
++          style={{
++            backgroundImage: `linear-gradient(to right, var(--background), transparent ${fade * 100}%), linear-gradient(to top, var(--background), transparent ${fade * 100}%)`,
++          }}
++        />
++      )}
+     </button>
+   );
+ }
+@@ -129,12 +136,10 @@ export function ChannelDetails({
        <div className="space-y-2">
          <p
            data-name="channel"
@@ -4590,12 +4670,7 @@ index eeaf6ef2b..c22bf28e5 100644
 -            <span className="tabular-nums">{channel.ChannelNumber} · </span>
 -          )}
 -          {channel.Name}
-+          <span className="truncate">
-+            {channel.ChannelNumber && (
-+              <span className="tabular-nums">{channel.ChannelNumber} · </span>
-+            )}
-+            {channel.Name}
-+          </span>
++          <span className="truncate">{channel.Name}</span>
 +          <ChannelMarks channel={channel} className="ms-0" />
          </p>
          {current ? (
@@ -4608,32 +4683,107 @@ index eeaf6ef2b..c22bf28e5 100644
          <IconButton
            data-ui="live-favourite"
            data-active={favorite || undefined}
-@@ -262,6 +268,10 @@ export function ProgrammeDetails({
-           <span className="tabular-nums">{channel.ChannelNumber} · </span>
-         )}
-         {channel.Name}
-+        <ChannelMarks
-+          channel={channel}
-+          className="ms-2 inline-flex align-middle"
-+        />
-       </p>
-       <h2
-         data-name="programme"
-@@ -292,8 +302,8 @@ export function ProgrammeDetails({
-           {programme.Overview}
-         </p>
-       )}
+@@ -207,131 +213,3 @@ export function ChannelDetails({
+     </section>
+   );
+ }
+-
+-const sameDay = (a: number, b: number) =>
+-  new Date(a).toDateString() === new Date(b).toDateString();
+-
+-/** The programme the guide is on, which may air later. */
+-export function ProgrammeDetails({
+-  channel,
+-  programme,
+-  now,
+-  playing,
+-  onWatch,
+-  onFromStart,
+-  reminded,
+-  onRemind,
+-  className,
+-}: {
+-  channel: BaseItemDto;
+-  programme: BaseItemDto | undefined;
+-  now: number;
+-  playing: boolean;
+-  onWatch(): void;
+-  /** Plays the programme from its start, where the channel keeps it. */
+-  onFromStart(): void;
+-  reminded: boolean;
+-  onRemind(): void;
+-  className?: string;
+-}) {
+-  const airing =
+-    !programme || (startOf(programme) <= now && now < endOf(programme));
+-  const code = programme?.IsSeries
+-    ? episodeCode(programme.ParentIndexNumber, programme.IndexNumber)
+-    : '';
+-  const day =
+-    programme?.StartDate && !sameDay(startOf(programme), now)
+-      ? dayLabel(programme.StartDate)
+-      : '';
+-  const left = programme && airing ? duration(endOf(programme) - now) : '';
+-  return (
+-    <section
+-      data-ui="programme-details"
+-      data-airing={airing || undefined}
+-      // Above the guide on a short screen, a line of title and no overview leave room for the buttons.
+-      className={cn(
+-        'flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden [&>*]:flex-none',
+-        className
+-      )}
+-    >
+-      <p
+-        data-name="channel"
+-        className="truncate text-sm font-semibold text-[--muted]"
+-      >
+-        {channel.ChannelNumber && (
+-          <span className="tabular-nums">{channel.ChannelNumber} · </span>
+-        )}
+-        {channel.Name}
+-      </p>
+-      <h2
+-        data-name="programme"
+-        className="line-clamp-2 text-2xl font-bold [@media(max-height:52rem)]:line-clamp-1"
+-      >
+-        {programme?.Name ?? channel.Name}
+-      </h2>
+-      {programme && (
+-        <p className="text-sm text-gray-300">
+-          {[code, day, timeRange(programme), left && t`${left} left`]
+-            .filter(Boolean)
+-            .join(' · ')}
+-        </p>
+-      )}
+-      {programme && airing && (
+-        <div className="h-1 max-w-md overflow-hidden rounded-full bg-white/10">
+-          <div
+-            className="h-full bg-white"
+-            style={{ width: `${airedShare(programme, now) * 100}%` }}
+-          />
+-        </div>
+-      )}
+-      {programme?.Overview && (
+-        <p
+-          data-name="overview"
+-          className="line-clamp-3 max-w-2xl text-sm text-gray-300 [@media(max-height:52rem)]:hidden"
+-        >
+-          {programme.Overview}
+-        </p>
+-      )}
 -      {programme && startOf(programme) > now && (
 -        <div className="mt-1">
-+      <div className="mt-1 flex flex-wrap gap-2">
-+        {programme && startOf(programme) > now && (
-           <Button
-             data-ui="live-remind"
-             data-active={reminded || undefined}
-@@ -304,34 +314,31 @@ export function ProgrammeDetails({
-           >
-             {reminded ? <Trans>Reminder set</Trans> : <Trans>Remind me</Trans>}
-           </Button>
+-          <Button
+-            data-ui="live-remind"
+-            data-active={reminded || undefined}
+-            intent={reminded ? 'white' : 'gray-subtle'}
+-            className="rounded-full"
+-            leftIcon={reminded ? <BiSolidBell /> : <BiBell />}
+-            onClick={onRemind}
+-          >
+-            {reminded ? <Trans>Reminder set</Trans> : <Trans>Remind me</Trans>}
+-          </Button>
 -        </div>
 -      )}
 -      {(airing || caughtUp(programme)) && (
@@ -4662,36 +4812,452 @@ index eeaf6ef2b..c22bf28e5 100644
 -          )}
 -        </div>
 -      )}
-+        )}
-+        {airing && (
-+          <Button
-+            data-ui="live-watch"
-+            intent="white"
-+            className="rounded-full"
-+            leftIcon={playing ? <BiExpand /> : <BiPlay />}
-+            onClick={onWatch}
+-    </section>
+-  );
+-}
+diff --git a/packages/web/src/app/live-tv/_components/guide-top.tsx b/packages/web/src/app/live-tv/_components/guide-top.tsx
+new file mode 100644
+index 000000000..8638ea677
+--- /dev/null
++++ b/packages/web/src/app/live-tv/_components/guide-top.tsx
+@@ -0,0 +1,435 @@
++import { t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
++import React from 'react';
++import { BiBell, BiExpand, BiPlay, BiReset, BiSolidBell } from 'react-icons/bi';
++import { Button } from '@aiostreams/ui/button';
++import { cn } from '@aiostreams/ui/core/styling';
++import { FilterBar } from '@/components/filter-bar';
++import { ChannelMarks } from '@/features/live-tv/channel-marks';
++import { FindButton } from '@/features/live-tv/find-and-stream';
++import {
++  airedShare,
++  caughtUp,
++  endOf,
++  startOf,
++} from '@/features/live-tv/live-tv';
++import { airTime, dayLabel, duration, episodeCode } from '@/lib/format';
++import type { BaseItemDto } from '@/lib/jellyfin/types';
++import type { GuideLayout } from '@/lib/settings';
++import { Preview, timeRange } from './channel-details';
++
++const LATER = 3;
++
++const sameDay = (a: number, b: number) =>
++  new Date(a).toDateString() === new Date(b).toDateString();
++
++/** The programme the guide is on, which may air later. */
++export interface GuideFocus {
++  channel: BaseItemDto;
++  programme: BaseItemDto | undefined;
++  /** All the channel has that day. */
++  programmes: BaseItemDto[] | undefined;
++  now: number;
++  playing: boolean;
++  onWatch(): void;
++  /** Plays the programme from its start, where the channel keeps it. */
++  onFromStart(): void;
++  reminded: boolean;
++  onRemind(): void;
++}
++
++function ChannelLine({ channel }: GuideFocus) {
++  return (
++    <p
++      data-name="channel"
++      className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gray-400"
++    >
++      <span className="truncate">{channel.Name}</span>
++      <ChannelMarks channel={channel} className="ms-0 flex-none" />
++    </p>
++  );
++}
++
++function Name({
++  channel,
++  programme,
++  className,
++}: GuideFocus & { className?: string }) {
++  return (
++    <h2
++      data-name="programme"
++      className={cn('min-w-0 truncate font-bold leading-tight', className)}
++    >
++      {programme?.Name ?? channel.Name}
++    </h2>
++  );
++}
++
++const onAir = ({ programme, now }: GuideFocus) =>
++  !programme || (startOf(programme) <= now && now < endOf(programme));
++
++function Times({ programme, now }: GuideFocus) {
++  if (!programme) return null;
++  const code = programme.IsSeries
++    ? episodeCode(programme.ParentIndexNumber, programme.IndexNumber)
++    : '';
++  const day =
++    programme.StartDate && !sameDay(startOf(programme), now)
++      ? dayLabel(programme.StartDate)
++      : '';
++  const airing = startOf(programme) <= now && now < endOf(programme);
++  const left = airing ? duration(endOf(programme) - now) : '';
++  return (
++    <p className="flex-none truncate text-sm text-gray-200">
++      {[code, day, timeRange(programme), left && t`${left} left`]
++        .filter(Boolean)
++        .join(' · ')}
++    </p>
++  );
++}
++
++function Aired({ className, ...on }: GuideFocus & { className?: string }) {
++  if (!on.programme || !onAir(on)) return null;
++  return (
++    <div
++      className={cn(
++        'h-1 flex-none overflow-hidden rounded-full bg-white/15',
++        className
++      )}
++    >
++      <div
++        className="h-full bg-white"
++        style={{ width: `${airedShare(on.programme, on.now) * 100}%` }}
++      />
++    </div>
++  );
++}
++
++/** Held to its lines by height too, or where an engine doesn't clamp them it would push the buttons out. */
++const LINES = {
++  1: 'line-clamp-1 max-h-5',
++  2: 'line-clamp-2 max-h-10',
++  3: 'line-clamp-3 max-h-[3.75rem]',
++  8: 'line-clamp-[8] max-h-40',
++} as const;
++
++function Overview({
++  programme,
++  lines,
++  className,
++}: GuideFocus & { lines: keyof typeof LINES; className?: string }) {
++  if (!programme?.Overview) return null;
++  return (
++    <p
++      data-name="overview"
++      className={cn(
++        'overflow-hidden text-sm leading-5 text-gray-300',
++        LINES[lines],
++        className
++      )}
++    >
++      {programme.Overview}
++    </p>
++  );
++}
++
++function Buttons({ className, ...on }: GuideFocus & { className?: string }) {
++  const { programme, now, playing, reminded } = on;
++  const airing = onAir(on);
++  return (
++    <div className={cn('flex flex-none gap-2', className)}>
++      {programme && startOf(programme) > now && (
++        <Button
++          data-ui="live-remind"
++          data-active={reminded || undefined}
++          intent={reminded ? 'white' : 'gray-subtle'}
++          className="rounded-full"
++          leftIcon={reminded ? <BiSolidBell /> : <BiBell />}
++          onClick={on.onRemind}
++        >
++          {reminded ? <Trans>Reminder set</Trans> : <Trans>Remind me</Trans>}
++        </Button>
++      )}
++      {airing && (
++        <Button
++          data-ui="live-watch"
++          intent="white"
++          className="rounded-full"
++          leftIcon={playing ? <BiExpand /> : <BiPlay />}
++          onClick={on.onWatch}
++        >
++          {playing ? <Trans>Full screen</Trans> : <Trans>Watch</Trans>}
++        </Button>
++      )}
++      {caughtUp(programme) && (
++        <Button
++          data-ui="live-from-start"
++          intent={airing ? 'gray-subtle' : 'white'}
++          className="rounded-full"
++          leftIcon={airing ? <BiReset /> : <BiPlay />}
++          onClick={on.onFromStart}
++        >
++          {airing ? <Trans>From the start</Trans> : <Trans>Play</Trans>}
++        </Button>
++      )}
++      {programme && <FindButton programme={programme} />}
++    </div>
++  );
++}
++
++function UpNext({
++  programme,
++  programmes,
++  now,
++  className,
++}: GuideFocus & { className?: string }) {
++  const after = programme ? endOf(programme) : now;
++  const later = (programmes ?? [])
++    .filter((p) => startOf(p) >= after)
++    .slice(0, LATER);
++  if (!later.length) return null;
++  return (
++    <div
++      data-ui="channel-later"
++      className={cn('min-h-0 space-y-3 overflow-hidden', className)}
++    >
++      <h3 className="text-base font-semibold leading-6">
++        <Trans>Up next</Trans>
++      </h3>
++      {later.map((p) => (
++        <p key={p.Id} className="flex gap-3 text-sm">
++          <span className="w-12 flex-none tabular-nums text-gray-400">
++            {p.StartDate && airTime(p.StartDate)}
++          </span>
++          <span className="min-w-0 truncate">{p.Name}</span>
++        </p>
++      ))}
++    </div>
++  );
++}
++
++function Details({
++  on,
++  className,
++  children,
++}: {
++  on: GuideFocus | undefined;
++  className?: string;
++  children(on: GuideFocus): React.ReactNode;
++}) {
++  return (
++    <section
++      data-ui="programme-details"
++      data-airing={(on && onAir(on)) || undefined}
++      className={cn('flex min-w-0 flex-col overflow-hidden', className)}
++    >
++      {on && children(on)}
++    </section>
++  );
++}
++
++const BOX = 'rounded-2xl bg-gray-900';
++/** By the window, so a short one keeps its room for channels. */
++const ROW = 'h-[clamp(11.5rem,calc(var(--live-vh)*24),15.5rem)]';
++
++/**
++ * The guide with its header, the picture and what it is on, laid out as the
++ * viewer picked. A picture has nothing painted behind it: the video lies
++ * beneath the page, and shows only through the page's own background.
++ */
++export function GuideTop({
++  layout,
++  roomy,
++  title,
++  bar,
++  on,
++  docked,
++  onPicture,
++  children,
++}: {
++  layout: GuideLayout;
++  /** False where there is no height for more than the title and the buttons. */
++  roomy: boolean;
++  title: React.ReactNode;
++  bar: React.ReactNode;
++  on: GuideFocus | undefined;
++  docked: boolean;
++  onPicture(): void;
++  /** The guide. */
++  children: React.ReactNode;
++}) {
++  const tight = roomy ? undefined : 'hidden';
++  const header = (
++    <div
++      data-ui="page-header"
++      data-nav-top
++      className="relative z-[1] flex flex-none items-center gap-5"
++    >
++      <h1 data-ui="page-title" className="min-w-0 truncate text-3xl font-bold">
++        {title}
++      </h1>
++      {bar && (
++        <div className="flex-none">
++          <FilterBar>{bar}</FilterBar>
++        </div>
++      )}
++    </div>
++  );
++  const picture = (className: string, fade?: number) => (
++    <Preview
++      channel={on?.channel}
++      programme={on?.programme}
++      playing={docked}
++      onPress={onPicture}
++      className={cn('flex-none', className)}
++      fade={fade}
++    />
++  );
++  const times = (on: GuideFocus) => (
++    <div className="flex flex-none items-center gap-4">
++      <Aired {...on} className="w-52" />
++      <Times {...on} />
++    </div>
++  );
++
++  if (layout === 'side')
++    return (
++      <>
++        {header}
++        <div className="flex min-h-0 flex-1 gap-6">
++          {children}
++          <aside className="flex min-h-0 w-[min(30%,27.5rem)] flex-none flex-col gap-4 pb-4">
++            {picture('w-full')}
++            <Details on={on} className="min-h-0 flex-1 gap-3">
++              {(on) => (
++                <>
++                  <ChannelLine {...on} />
++                  <Name
++                    {...on}
++                    className="line-clamp-2 flex-none whitespace-normal text-2xl"
++                  />
++                  <Times {...on} />
++                  <Aired {...on} />
++                  <Buttons {...on} className="flex-wrap py-1" />
++                  <Overview {...on} lines={8} className="flex-none" />
++                  <UpNext {...on} className={tight} />
++                </>
++              )}
++            </Details>
++          </aside>
++        </div>
++      </>
++    );
++
++  if (layout === 'slim')
++    return (
++      <>
++        {header}
++        <div data-ui="live-top" className="flex h-[7.25rem] flex-none gap-3">
++          {picture('h-full w-auto')}
++          <Details
++            on={on}
++            className={cn(BOX, 'flex-1 flex-row items-center gap-6 px-6')}
 +          >
-+            {playing ? <Trans>Full screen</Trans> : <Trans>Watch</Trans>}
-+          </Button>
-+        )}
-+        {caughtUp(programme) && (
-+          <Button
-+            data-ui="live-from-start"
-+            intent={airing ? 'gray-subtle' : 'white'}
-+            className="rounded-full"
-+            leftIcon={airing ? <BiReset /> : <BiPlay />}
-+            onClick={onFromStart}
-+          >
-+            {airing ? <Trans>From the start</Trans> : <Trans>Play</Trans>}
-+          </Button>
-+        )}
-+        {programme && <FindButton programme={programme} />}
++            {(on) => (
++              <>
++                <div className="flex min-w-0 flex-1 flex-col gap-2">
++                  <div className="flex min-w-0 items-center gap-4">
++                    <Name {...on} className="text-2xl" />
++                    <div className="min-w-0 max-w-[50%] flex-none">
++                      <ChannelLine {...on} />
++                    </div>
++                  </div>
++                  {times(on)}
++                  <Overview {...on} lines={1} />
++                </div>
++                <Buttons {...on} />
++              </>
++            )}
++          </Details>
++        </div>
++        {children}
++      </>
++    );
++
++  if (layout === 'wide')
++    return (
++      <>
++        {/* Its edges fade into the page, over the video too. */}
++        <div className="absolute end-0 top-0 h-[clamp(17rem,calc(var(--live-vh)*37),24rem)]">
++          {picture('h-full w-auto rounded-none', 0.3)}
++        </div>
++        <div
++          data-ui="live-top"
++          // Clear of the picture, which is as wide as its height makes it.
++          className="relative flex h-[clamp(13.5rem,calc(var(--live-vh)*31),20rem)] w-[56%] flex-none flex-col gap-4"
++        >
++          {header}
++          <Details on={on} className="min-h-0 flex-1 gap-2.5">
++            {(on) => (
++              <>
++                <ChannelLine {...on} />
++                <Name
++                  {...on}
++                  className={cn('flex-none', roomy ? 'text-4xl' : 'text-2xl')}
++                />
++                {times(on)}
++                <Overview {...on} lines={3} className={tight} />
++                <Buttons {...on} className="mt-auto" />
++              </>
++            )}
++          </Details>
++        </div>
++        {children}
++      </>
++    );
++
++  if (layout === 'next')
++    return (
++      <>
++        {header}
++        <div data-ui="live-top" className={cn('flex flex-none gap-3', ROW)}>
++          {picture('h-full w-auto')}
++          <Details on={on} className={cn(BOX, 'flex-1 gap-2.5 p-5')}>
++            {(on) => (
++              <>
++                <div className="flex flex-none items-center justify-between gap-4">
++                  <ChannelLine {...on} />
++                  <Times {...on} />
++                </div>
++                <Name {...on} className="flex-none text-2xl" />
++                <Aired {...on} />
++                <Overview {...on} lines={2} className={tight} />
++                <Buttons {...on} className="mt-auto" />
++              </>
++            )}
++          </Details>
++          <div className={cn(BOX, 'w-[22%] flex-none overflow-hidden p-5')}>
++            {on && <UpNext {...on} />}
++          </div>
++        </div>
++        {children}
++      </>
++    );
++
++  return (
++    <>
++      {header}
++      <div data-ui="live-top" className={cn('flex flex-none gap-8', ROW)}>
++        {picture('h-full w-auto')}
++        <Details on={on} className="flex-1 gap-2.5">
++          {(on) => (
++            <>
++              <ChannelLine {...on} />
++              <Name {...on} className="flex-none text-3xl" />
++              {times(on)}
++              <Overview {...on} lines={3} className={cn('max-w-4xl', tight)} />
++              <Buttons {...on} className="mt-auto" />
++            </>
++          )}
++        </Details>
 +      </div>
-     </section>
-   );
- }
++      {children}
++    </>
++  );
++}
 diff --git a/packages/web/src/app/live-tv/_components/guide.tsx b/packages/web/src/app/live-tv/_components/guide.tsx
-index 013983b71..c4b6d9e26 100644
+index 013983b71..834ba9f59 100644
 --- a/packages/web/src/app/live-tv/_components/guide.tsx
 +++ b/packages/web/src/app/live-tv/_components/guide.tsx
 @@ -8,13 +8,21 @@ import { airTime, clockTime } from '@/lib/format';
@@ -4714,7 +5280,7 @@ index 013983b71..c4b6d9e26 100644
 -const CHANNEL_COLUMN = 264;
 +/** A phone's width, where the programmes need the room more. */
 +const NARROW = window.innerWidth < 700;
-+const CHANNEL_COLUMN = NARROW ? 256 : 392;
++const CHANNEL_COLUMN = NARROW ? 216 : 352;
  const PX_PER_MINUTE = 5;
  const MINUTE = 60_000;
  const DAY = 24 * 60 * MINUTE;
@@ -4734,7 +5300,7 @@ index 013983b71..c4b6d9e26 100644
    const halfHour = 30 * PX_PER_MINUTE;
    return (
      <div
-@@ -57,7 +72,7 @@ export function GuidePlaceholder({ className }: { className?: string }) {
+@@ -57,12 +72,11 @@ export function GuidePlaceholder({ className }: { className?: string }) {
      >
        <div style={{ height: RULER }} />
        {Array.from({ length: 12 }, (_, i) => (
@@ -4743,7 +5309,12 @@ index 013983b71..c4b6d9e26 100644
            <div
              className="flex flex-none items-center gap-2 pe-2"
              style={{ width: CHANNEL_COLUMN }}
-@@ -139,6 +154,9 @@ export function Guide({
+           >
+-            <span className="w-8 flex-none" />
+             <div className="h-10 w-16 flex-none rounded-md bg-white/5" />
+             <div className="h-3 flex-1 rounded-full bg-white/5" />
+           </div>
+@@ -139,6 +153,9 @@ export function Guide({
    onPlay,
    onRange,
    onLeaveUp,
@@ -4753,7 +5324,7 @@ index 013983b71..c4b6d9e26 100644
    reminded,
    className,
  }: {
-@@ -154,9 +172,15 @@ export function Guide({
+@@ -154,9 +171,15 @@ export function Guide({
    onRange(first: number, last: number): void;
    /** Up from the first row, which the page sends on to what is above. */
    onLeaveUp(): void;
@@ -4769,7 +5340,7 @@ index 013983b71..c4b6d9e26 100644
    const scroller = React.useRef<HTMLDivElement>(null);
    const [view, setView] = React.useState({
      top: 0,
-@@ -200,10 +224,10 @@ export function Guide({
+@@ -200,10 +223,10 @@ export function Guide({
      };
    }, []);
  
@@ -4782,7 +5353,7 @@ index 013983b71..c4b6d9e26 100644
    );
    const latestRange = React.useRef(onRange);
    latestRange.current = onRange;
-@@ -236,12 +260,13 @@ export function Guide({
+@@ -236,12 +259,13 @@ export function Guide({
    React.useLayoutEffect(() => {
      const el = scroller.current;
      if (!el || !el.clientHeight) return;
@@ -4800,7 +5371,7 @@ index 013983b71..c4b6d9e26 100644
      // Only a programme out of sight moves the time, so up and down keep it.
      const from = xOf(focusSpan.current.start, dayStart);
      const to = xOf(focusSpan.current.end, dayStart);
-@@ -255,11 +280,39 @@ export function Guide({
+@@ -255,11 +279,39 @@ export function Guide({
    const step = (sign: number) => {
      const next = slot && focusSlots[focusSlots.indexOf(slot) + sign];
      if (next) go(focus.row, next.start);
@@ -4842,7 +5413,7 @@ index 013983b71..c4b6d9e26 100644
      switch (e.key) {
        case 'ArrowDown':
          if (focus.row < total - 1) go(focus.row + 1);
-@@ -269,7 +322,7 @@ export function Guide({
+@@ -269,7 +321,7 @@ export function Guide({
          else onLeaveUp();
          break;
        case 'ArrowLeft':
@@ -4851,7 +5422,7 @@ index 013983b71..c4b6d9e26 100644
          break;
        case 'ArrowRight':
          step(1);
-@@ -319,6 +372,7 @@ export function Guide({
+@@ -319,6 +371,7 @@ export function Guide({
          focusAt={i === focus.row ? focusStart : undefined}
          playing={!!channel && channel.Id === playingId}
          reminded={reminded}
@@ -4859,7 +5430,7 @@ index 013983b71..c4b6d9e26 100644
        />
      );
    }
-@@ -333,6 +387,7 @@ export function Guide({
+@@ -333,6 +386,7 @@ export function Guide({
        role="grid"
        tabIndex={0}
        data-focus="own"
@@ -4867,7 +5438,7 @@ index 013983b71..c4b6d9e26 100644
        aria-label={t`Guide`}
        aria-rowcount={total}
        // One surface with the sticky channels and times that hide what scrolls under them.
-@@ -341,6 +396,9 @@ export function Guide({
+@@ -341,6 +395,9 @@ export function Guide({
          className
        )}
        onKeyDown={onKeyDown}
@@ -4877,7 +5448,7 @@ index 013983b71..c4b6d9e26 100644
        onClick={(e) => {
          const at = pointed(e.target);
          const channel = at && channels[at.row];
-@@ -353,13 +411,17 @@ export function Guide({
+@@ -353,13 +410,17 @@ export function Guide({
          const channel = channels[at?.row ?? focus.row];
          if (!channel || !openMenu) return;
          e.preventDefault();
@@ -4897,7 +5468,7 @@ index 013983b71..c4b6d9e26 100644
        >
          <Ruler
            dayStart={dayStart}
-@@ -377,7 +439,7 @@ export function Guide({
+@@ -377,7 +438,7 @@ export function Guide({
              style={{
                left: CHANNEL_COLUMN + nowX,
                top: RULER,
@@ -4906,7 +5477,7 @@ index 013983b71..c4b6d9e26 100644
              }}
            />
          )}
-@@ -452,6 +514,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -452,6 +513,7 @@ const GuideRow = React.memo(function GuideRow({
    focusAt,
    playing,
    reminded,
@@ -4914,7 +5485,7 @@ index 013983b71..c4b6d9e26 100644
  }: {
    index: number;
    channel: BaseItemDto | undefined;
-@@ -464,7 +527,9 @@ const GuideRow = React.memo(function GuideRow({
+@@ -464,7 +526,9 @@ const GuideRow = React.memo(function GuideRow({
    focusAt?: number;
    playing: boolean;
    reminded: ReadonlySet<string>;
@@ -4924,7 +5495,7 @@ index 013983b71..c4b6d9e26 100644
    const { client } = useSession();
    const dayEnd = dayStart + DAY;
    const logo = channel && posterUrl(client, channel, { maxWidth: 96 });
-@@ -495,8 +560,9 @@ const GuideRow = React.memo(function GuideRow({
+@@ -495,8 +559,9 @@ const GuideRow = React.memo(function GuideRow({
          data-active={focused || undefined}
          data-focus-frame={focused || undefined}
          className={cn(
@@ -4936,7 +5507,7 @@ index 013983b71..c4b6d9e26 100644
            focused
              ? 'bg-white text-black'
              : !p
-@@ -546,7 +612,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -546,7 +611,7 @@ const GuideRow = React.memo(function GuideRow({
        data-ui="guide-row"
        data-playing={playing || undefined}
        className="absolute inset-x-0"
@@ -4945,10 +5516,13 @@ index 013983b71..c4b6d9e26 100644
      >
        <div
          data-ui="guide-channel"
-@@ -559,14 +625,13 @@ const GuideRow = React.memo(function GuideRow({
-             <span className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]">
-               {channel.ChannelNumber}
-             </span>
+@@ -556,17 +621,13 @@ const GuideRow = React.memo(function GuideRow({
+       >
+         {channel ? (
+           <>
+-            <span className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]">
+-              {channel.ChannelNumber}
+-            </span>
 -            <div className="relative flex h-10 w-16 flex-none items-center justify-center overflow-hidden rounded-md bg-white/5">
 -              {logo && (
 -                <CachedImage
@@ -4966,7 +5540,7 @@ index 013983b71..c4b6d9e26 100644
                {playing && (
                  <span className="absolute end-1 top-1 size-2 rounded-full bg-brand-500" />
                )}
-@@ -574,6 +639,7 @@ const GuideRow = React.memo(function GuideRow({
+@@ -574,6 +635,7 @@ const GuideRow = React.memo(function GuideRow({
              <span className="line-clamp-2 min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
                {channel.Name}
              </span>
@@ -4975,7 +5549,7 @@ index 013983b71..c4b6d9e26 100644
          ) : (
            <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
 diff --git a/packages/web/src/app/live-tv/page.tsx b/packages/web/src/app/live-tv/page.tsx
-index 7b0049d54..5a89ac2ff 100644
+index 7b0049d54..7e28b3845 100644
 --- a/packages/web/src/app/live-tv/page.tsx
 +++ b/packages/web/src/app/live-tv/page.tsx
 @@ -5,7 +5,6 @@ import { cn } from '@aiostreams/ui/core/styling';
@@ -4986,19 +5560,66 @@ index 7b0049d54..5a89ac2ff 100644
  import { useLiveTvView } from '@/lib/jellyfin/queries';
  import {
    ALL,
-@@ -66,6 +65,11 @@ import {
-   ProgrammeDetails,
- } from './_components/channel-details';
+@@ -60,12 +59,16 @@ import {
+   ChannelList,
+   useRowSchedules,
+ } from '@/features/live-tv/channel-list';
+-import {
+-  ChannelDetails,
+-  Preview,
+-  ProgrammeDetails,
+-} from './_components/channel-details';
++import { ChannelDetails, Preview } from './_components/channel-details';
++import { GuideTop } from './_components/guide-top';
  import { Guide, GuidePlaceholder, programmeAt } from './_components/guide';
 +import { GroupPanel } from '@/features/live-tv/group-panel';
 +import { BarButton } from '@/components/filter-bar';
 +import { BiSliderAlt } from 'react-icons/bi';
-+import { settings, useSetting } from '@/lib/settings';
++import { settings, useSetting, type GuideSize } from '@/lib/settings';
++import { tvLayout } from '@/lib/device';
++import { pageRtl } from '@/lib/direction';
 +import { useFeature } from '@/lib/jellyfin/server-info';
  
  const WIDE = '(min-width: 1024px)';
  const OWN_GROUPS = new Set([FAVOURITES, RECENT, ALL]);
-@@ -134,11 +138,11 @@ export function LiveTvPage({
+@@ -83,6 +86,36 @@ const PAGE = cn(
+   FIT_WINDOW
+ );
+ 
++/** The width a TV's page is laid out at, and Live TV at each size. */
++const TV_WIDTH = 1280;
++const LAID_OUT: Record<GuideSize, number> = {
++  large: TV_WIDTH,
++  medium: 1536,
++  // As much as a desktop's window shows.
++  compact: 1856,
++};
++/** The height that has room for more than a programme's title and buttons. */
++const ROOMY = 832;
++
++/** Live TV laid out larger than its place and drawn to fit it, for the size picked on a TV. */
++function useFrame() {
++  const [size] = useSetting(settings.interface.guideSize);
++  const scale = tvLayout() ? TV_WIDTH / LAID_OUT[size] : 1;
++  const roomy = useMediaQuery(`(min-height: ${Math.round(ROOMY * scale)}px)`);
++  /* eslint-disable lingui/no-unlocalized-strings -- CSS */
++  const style = {
++    '--live-vh': `${1 / scale}dvh`,
++    ...(scale !== 1 && {
++      width: `${100 / scale}%`,
++      height: `calc((100dvh - var(--nav-bar) - var(--mini-bar, 0px) - var(--top-bar, 0px)) * ${1 / scale})`,
++      transform: `scale(${scale})`,
++      transformOrigin: pageRtl() ? 'top right' : 'top left',
++    }),
++  } as React.CSSProperties;
++  /* eslint-enable lingui/no-unlocalized-strings */
++  return { roomy, style };
++}
++
+ const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+ 
+ function dayName(offset: number, dayStart: number): string {
+@@ -134,11 +167,11 @@ export function LiveTvPage({
    const wide = useMediaQuery(WIDE);
    const picker = useVersionPicker();
  
@@ -5012,19 +5633,21 @@ index 7b0049d54..5a89ac2ff 100644
    // Without a guide every row would be empty. A guide catalog marks the view, and
    // programmes from channels' own metas show on the lineup's first page.
    const lineupStart = useChannelPages(ALL, { enabled: !!view.data });
-@@ -159,6 +163,11 @@ export function LiveTvPage({
+@@ -159,6 +192,13 @@ export function LiveTvPage({
      new Date(today).getDate() + dayOffset
    );
    const [at, setAt] = React.useState(now);
 +  const [panel, setPanel] = React.useState(false);
 +  const [compact] = useSetting(settings.interface.guideCompact);
++  const [layout] = useSetting(settings.interface.guideLayout);
++  const frame = useFrame();
 +  const arranges = useFeature('liveLayout');
 +  /** Where the keys are, ahead of `active` and `at`, which follow once they rest. */
 +  const keysAt = React.useRef({ row: 0, at: now });
  
    const [active, setActive] = React.useState(0);
    // The guide and the list move the keys themselves, and the page follows
-@@ -170,6 +179,7 @@ export function LiveTvPage({
+@@ -170,6 +210,7 @@ export function LiveTvPage({
    const [jumps, setJumps] = React.useState(0);
    const place = (row: number, time = at) => {
      clearTimeout(following.current);
@@ -5032,7 +5655,7 @@ index 7b0049d54..5a89ac2ff 100644
      setActive(row);
      setAt(time);
      setJumps((n) => n + 1);
-@@ -178,6 +188,7 @@ export function LiveTvPage({
+@@ -178,6 +219,7 @@ export function LiveTvPage({
    const focusFrom = React.useMemo(() => ({ row: active, at }), [jumps, guide]);
    const follow = (row: number, time = at) => {
      rememberChannel(channels[row]?.Id);
@@ -5040,7 +5663,30 @@ index 7b0049d54..5a89ac2ff 100644
      clearTimeout(following.current);
      following.current = setTimeout(() => {
        setActive(row);
-@@ -328,6 +339,36 @@ export function LiveTvPage({
+@@ -211,17 +253,20 @@ export function LiveTvPage({
+   // on to it; another group looks among what it has, unless a number sent it there.
+   const placed = React.useRef<string | null>(null);
+   const seeking = React.useRef(false);
++  /** A group picked beside the guide, which takes the keys once it has loaded. */
++  const landing = React.useRef(false);
+   React.useEffect(() => {
+     if (!pages.data || placed.current === group) return;
+     const far = placed.current === null || seeking.current;
+-    const typed = seeking.current;
++    const keyed = seeking.current || landing.current;
+     placed.current = group;
+     seeking.current = false;
++    landing.current = false;
+     const id = lastChannelId() ?? playingId;
+     void indexOf((c) => c.Id === id, id && far ? NUMBER_PAGES : 0).then(
+       (index) => {
+         place(Math.max(0, index));
+-        if (typed) focusChannels();
++        if (keyed) focusChannels();
+       }
+     );
+     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per group
+@@ -328,6 +373,36 @@ export function LiveTvPage({
      else if (caughtUp(programme)) fromStart(programme);
    };
  
@@ -5077,7 +5723,7 @@ index 7b0049d54..5a89ac2ff 100644
    if (view.isError)
      return (
        <PageMessage>
-@@ -348,7 +389,7 @@ export function LiveTvPage({
+@@ -348,7 +423,7 @@ export function LiveTvPage({
      );
  
    const loading = pages.isLoading || view.isLoading;
@@ -5086,7 +5732,7 @@ index 7b0049d54..5a89ac2ff 100644
      value: offset,
      label: dayName(
        offset,
-@@ -367,6 +408,7 @@ export function LiveTvPage({
+@@ -367,6 +442,7 @@ export function LiveTvPage({
        : []),
    ];
    const groupName = groups.find((g) => g.id === group)?.name;
@@ -5094,66 +5740,452 @@ index 7b0049d54..5a89ac2ff 100644
    const chooseGroup = (next: string) => {
      rememberGroup(next);
      navigate(to.live({ group: next, view: requestedView }), {
-@@ -426,7 +468,7 @@ export function LiveTvPage({
+@@ -403,21 +479,47 @@ export function LiveTvPage({
+       }}
+     />
+   );
++  const title =
++    groups.length > 1 ? (
++      <TitlePicker
++        title={groupName ?? t`Live TV`}
++        label={t`Group`}
++        sections={groupSections}
++        value={group}
++        onChange={chooseGroup}
++      />
++    ) : (
++      t`Live TV`
++    );
++  const bar = (viewSwitch || guide || arranges) && (
++    <>
++      {viewSwitch}
++      {guide && (
++        <FilterChip
++          name="day"
++          label={t`Day`}
++          bare
++          sections={[{ options: days }]}
++          value={dayOffset}
++          onChange={(offset) => {
++            setDayOffset(offset);
++            place(active, nowOn(offset));
++          }}
++        />
++      )}
++      {arranges && (
++        <BarButton
++          icon={<BiSliderAlt />}
++          onClick={() => navigate(to.arrangeChannels(arrangedGroup))}
++        >
++          <Trans>Arrange</Trans>
++        </BarButton>
++      )}
++    </>
++  );
+   const header = (
+     <PageHeader
+-      title={
+-        groups.length > 1 ? (
+-          <TitlePicker
+-            title={groupName ?? t`Live TV`}
+-            label={t`Group`}
+-            sections={groupSections}
+-            value={group}
+-            onChange={chooseGroup}
+-          />
+-        ) : (
+-          t`Live TV`
+-        )
+-      }
++      title={title}
+       beside={
+         groupName && (
+           <span className="text-[--muted]">
+@@ -425,92 +527,100 @@ export function LiveTvPage({
+           </span>
          )
        }
-       bar={
+-      bar={
 -        (viewSwitch || guide) && (
-+        (viewSwitch || guide || arranges) && (
-           <>
-             {viewSwitch}
-             {guide && (
-@@ -442,6 +484,14 @@ export function LiveTvPage({
-                 }}
+-          <>
+-            {viewSwitch}
+-            {guide && (
+-              <FilterChip
+-                name="day"
+-                label={t`Day`}
+-                bare
+-                sections={[{ options: days }]}
+-                value={dayOffset}
+-                onChange={(offset) => {
+-                  setDayOffset(offset);
+-                  place(active, nowOn(offset));
+-                }}
+-              />
+-            )}
+-          </>
+-        )
+-      }
++      bar={bar}
+     />
+   );
+ 
+   if (guide) {
+     const programme = programmeAt(shownProgrammes, at);
+     return (
+-      <div
+-        ref={root}
+-        data-ui="live-tv"
+-        data-view="guide"
+-        className={PAGE}
+-        onKeyDown={onDigit}
+-      >
+-        {numberShown}
++      <div className={cn('overflow-hidden', FIT_WINDOW)}>
+         <div
+-          data-ui="live-top"
+-          // Never less than the header and a programme's details with their buttons take.
+-          className="flex h-[max(min(40%,22rem),17rem)] flex-none gap-6"
++          ref={root}
++          data-ui="live-tv"
++          data-view="guide"
++          className={PAGE}
++          style={frame.style}
++          onKeyDown={onDigit}
+         >
+-          <div className="flex min-w-0 flex-1 flex-col gap-5">
+-            {header}
+-            {shown && (
+-              <ProgrammeDetails
+-                className="min-h-0 flex-1"
+-                channel={shown}
+-                programme={programme}
+-                now={now}
+-                playing={docked && playingId === shown.Id}
+-                onWatch={() => watch(shown)}
+-                onFromStart={() => programme && fromStart(programme)}
+-                reminded={reminders.has(programme?.Id)}
+-                onRemind={() => programme && remind(programme)}
++          {numberShown}
++          <GuideTop
++            layout={layout}
++            roomy={frame.roomy}
++            title={title}
++            bar={bar}
++            on={
++              shown && {
++                channel: shown,
++                programme,
++                programmes: shownProgrammes,
++                now,
++                playing: docked && playingId === shown.Id,
++                onWatch: () => watch(shown),
++                onFromStart: () => programme && fromStart(programme),
++                reminded: reminders.has(programme?.Id),
++                onRemind: () => programme && remind(programme),
++              }
++            }
++            docked={docked}
++            onPicture={() =>
++              docked ? expandPlayback() : shown && watch(shown)
++            }
++          >
++            {loading ? (
++              <GuidePlaceholder
++                compact={compact}
++                className="min-h-0 min-w-0 flex-1"
                />
++            ) : (
++              empty || (
++                <div
++                  data-nav-start
++                  className="flex min-h-0 min-w-0 flex-1 gap-3 pb-4"
++                >
++                  {panel && (
++                    <GroupPanel
++                      className="w-60 flex-none"
++                      groups={groups}
++                      value={group}
++                      onPick={(id) => {
++                        if (id !== group) {
++                          landing.current = true;
++                          chooseGroup(id);
++                        }
++                        closePanel();
++                      }}
++                      onClose={closePanel}
++                      onArrange={
++                        arranges
++                          ? () => navigate(to.arrangeChannels(arrangedGroup))
++                          : undefined
++                      }
++                    />
++                  )}
++                  <Guide
++                    className="min-h-0 min-w-0 flex-1"
++                    compact={compact}
++                    onGroups={() => setPanel(true)}
++                    onDay={stepDay}
++                    channels={channels}
++                    total={Math.max(total, channels.length)}
++                    schedules={schedules}
++                    dayStart={dayStart}
++                    now={now}
++                    placed={focusFrom}
++                    playingId={playingId}
++                    onFocus={(next) => follow(next.row, next.at)}
++                    onPlay={playFromGuide}
++                    onRange={onRange}
++                    onLeaveUp={leaveUp}
++                    reminded={reminded}
++                  />
++                </div>
++              )
              )}
-+            {arranges && (
-+              <BarButton
-+                icon={<BiSliderAlt />}
-+                onClick={() => navigate(to.arrangeChannels(arrangedGroup))}
-+              >
-+                <Trans>Arrange</Trans>
-+              </BarButton>
-+            )}
-           </>
-         )
-       }
-@@ -489,12 +539,32 @@ export function LiveTvPage({
-           />
+-          </div>
+-          <Preview
+-            channel={shown}
+-            programme={programme}
+-            playing={docked}
+-            onPress={() => (docked ? expandPlayback() : shown && watch(shown))}
+-            className="h-full w-auto flex-none"
+-          />
++          </GuideTop>
          </div>
-         {loading ? (
+-        {loading ? (
 -          <GuidePlaceholder className="min-h-0 flex-1" />
-+          <GuidePlaceholder compact={compact} className="min-h-0 flex-1" />
-         ) : (
-           empty || (
+-        ) : (
+-          empty || (
 -            <div data-nav-start className="flex min-h-0 flex-1 flex-col pb-4">
-+            <div data-nav-start className="flex min-h-0 flex-1 gap-3 pb-4">
-+              {panel && (
-+                <GroupPanel
-+                  className="w-60 flex-none"
-+                  groups={groups}
-+                  value={group}
-+                  onPick={(id) => {
-+                    if (id !== group) chooseGroup(id);
-+                    closePanel();
-+                  }}
-+                  onClose={closePanel}
-+                  onArrange={
-+                    arranges
-+                      ? () => navigate(to.arrangeChannels(arrangedGroup))
-+                      : undefined
-+                  }
+-              <Guide
+-                className="min-h-0 flex-1"
+-                channels={channels}
+-                total={Math.max(total, channels.length)}
+-                schedules={schedules}
+-                dayStart={dayStart}
+-                now={now}
+-                placed={focusFrom}
+-                playingId={playingId}
+-                onFocus={(next) => follow(next.row, next.at)}
+-                onPlay={playFromGuide}
+-                onRange={onRange}
+-                onLeaveUp={leaveUp}
+-                reminded={reminded}
+-              />
+-            </div>
+-          )
+-        )}
+       </div>
+     );
+   }
+@@ -540,53 +650,56 @@ export function LiveTvPage({
+   );
+ 
+   return (
+-    <div
+-      ref={root}
+-      data-ui="live-tv"
+-      data-view="list"
+-      className={PAGE}
+-      onKeyDown={onDigit}
+-    >
+-      {numberShown}
+-      {header}
+-      {!wide && docked && (
+-        <Preview playing onPress={expandPlayback} className="flex-none" />
+-      )}
+-      <div className="flex min-h-0 flex-1 gap-8">
+-        <div
+-          data-nav-start
+-          className="flex min-h-0 min-w-0 flex-1 flex-col lg:max-w-md xl:max-w-xl"
+-        >
+-          {list}
+-        </div>
+-        {wide && (
+-          <aside
+-            data-ui="live-side"
+-            className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 pb-6"
++    <div className={cn('overflow-hidden', FIT_WINDOW)}>
++      <div
++        ref={root}
++        data-ui="live-tv"
++        data-view="list"
++        className={PAGE}
++        style={frame.style}
++        onKeyDown={onDigit}
++      >
++        {numberShown}
++        {header}
++        {!wide && docked && (
++          <Preview playing onPress={expandPlayback} className="flex-none" />
++        )}
++        <div className="flex min-h-0 flex-1 gap-8">
++          <div
++            data-nav-start
++            className="flex min-h-0 min-w-0 flex-1 flex-col lg:max-w-md xl:max-w-xl"
+           >
+-            <Preview
+-              channel={shown}
+-              programme={
+-                shownProgrammes ? airingAt(shownProgrammes, now) : undefined
+-              }
+-              playing={docked}
+-              onPress={() =>
+-                docked ? expandPlayback() : shown && watch(shown)
+-              }
+-              // A short window keeps room for the programme under it.
+-              className="w-[min(100%,64dvh)] flex-none"
+-            />
+-            {shown && (
+-              <ChannelDetails
++            {list}
++          </div>
++          {wide && (
++            <aside
++              data-ui="live-side"
++              className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 pb-6"
++            >
++              <Preview
+                 channel={shown}
+-                programmes={shownProgrammes}
+-                now={now}
+-                playing={docked && playingId === shown.Id}
+-                onWatch={() => watch(shown)}
++                programme={
++                  shownProgrammes ? airingAt(shownProgrammes, now) : undefined
++                }
++                playing={docked}
++                onPress={() =>
++                  docked ? expandPlayback() : shown && watch(shown)
++                }
++                // A short window keeps room for the programme under it.
++                className="w-[min(100%,calc(var(--live-vh)*64))] flex-none"
+               />
+-            )}
+-          </aside>
+-        )}
++              {shown && (
++                <ChannelDetails
++                  channel={shown}
++                  programmes={shownProgrammes}
++                  now={now}
++                  playing={docked && playingId === shown.Id}
++                  onWatch={() => watch(shown)}
 +                />
 +              )}
-               <Guide
--                className="min-h-0 flex-1"
-+                className="min-h-0 min-w-0 flex-1"
-+                compact={compact}
-+                onGroups={() => setPanel(true)}
-+                onDay={stepDay}
-                 channels={channels}
-                 total={Math.max(total, channels.length)}
-                 schedules={schedules}
++            </aside>
++          )}
++        </div>
+       </div>
+     </div>
+   );
+diff --git a/packages/web/src/components/shell/nav/tv-rail.tsx b/packages/web/src/components/shell/nav/tv-rail.tsx
+index 703ef70fe..41824eb1e 100644
+--- a/packages/web/src/components/shell/nav/tv-rail.tsx
++++ b/packages/web/src/components/shell/nav/tv-rail.tsx
+@@ -8,6 +8,9 @@ import type { RailNames } from '@/lib/settings';
+ import { ENTER_CURRENT, NavEntry } from './common';
+ import { YouIcon } from './account';
+ 
++/** Gives up some height where there are too many for the screen, so all of them show. */
++const FITS = 'min-h-8 flex-[0_1_3rem]';
++
+ /** A TV's navigation down the side, which can open out with names while it has focus. */
+ export function TvRail({
+   items,
+@@ -37,7 +40,7 @@ export function TvRail({
+     'pointer-events-auto w-14 group-focus-within/rail:w-full';
+   // Centres the icon in the docked rail's shut width.
+   const pad = !floating && 'px-4';
+-  const entry = (item: SidebarItem) => {
++  const entry = (item: SidebarItem, last = false) => {
+     const Icon = item.iconType;
+     return (
+       <NavEntry
+@@ -46,7 +49,7 @@ export function TvRail({
+         icon={Icon && <Icon />}
+         onClick={item.onClick}
+         labelClassName={label}
+-        className={cn('w-full', reach, pad)}
++        className={cn('w-full', FITS, reach, pad, last && 'mt-auto')}
+       />
+     );
+   };
+@@ -57,7 +60,7 @@ export function TvRail({
+       icon={<YouIcon />}
+       onClick={you.onClick}
+       labelClassName={label}
+-      className={cn('w-full', reach, pad)}
++      className={cn('w-full', FITS, reach, pad)}
+     />
+   );
+   const divider = <div className="mx-3 my-1 h-px flex-none bg-white/10" />;
+@@ -78,7 +81,7 @@ export function TvRail({
+         {shade}
+         <GlassSurface
+           className={cn(
+-            'flex flex-col gap-1 rounded-[1.875rem] p-1.5 transition-[width] duration-200',
++            'flex max-h-[calc(100dvh-2rem)] flex-col gap-1 rounded-[1.875rem] p-1.5 transition-[width] duration-200',
+             open
+               ? 'w-56'
+               : cn(
+@@ -89,9 +92,9 @@ export function TvRail({
+         >
+           {account}
+           {divider}
+-          {items.map(entry)}
++          {items.map((item) => entry(item))}
+           {divider}
+-          {footerItems.map(entry)}
++          {footerItems.map((item) => entry(item))}
+         </GlassSurface>
+       </nav>
+     );
+@@ -101,12 +104,15 @@ export function TvRail({
+   );
+   const glyph = (
+     item: Pick<SidebarItem, 'id' | 'isCurrent'>,
+-    icon: React.ReactNode
++    icon: React.ReactNode,
++    last = false
+   ) => (
+     <span
+       key={item.id}
+       className={cn(
+-        'flex h-12 flex-none items-center rounded-full px-4',
++        'flex h-12 items-center rounded-full px-4',
++        FITS,
++        last && 'mt-auto',
+         item.isCurrent ? 'bg-white/10 text-white' : 'text-gray-400'
+       )}
+     >
+@@ -138,11 +144,9 @@ export function TvRail({
+           {glyph({ id: 'account' }, <YouIcon />)}
+           {divider}
+           {items.map((item) => glyph(item, item.iconType && <item.iconType />))}
+-          <div className="mt-auto flex flex-col gap-1">
+-            {footerItems.map((item) =>
+-              glyph(item, item.iconType && <item.iconType />)
+-            )}
+-          </div>
++          {footerItems.map((item, i) =>
++            glyph(item, item.iconType && <item.iconType />, i === 0)
++          )}
+         </div>
+       )}
+       <div
+@@ -155,10 +159,8 @@ export function TvRail({
+         {logo}
+         {account}
+         {divider}
+-        {items.map(entry)}
+-        <div className="mt-auto flex flex-col gap-1">
+-          {footerItems.map(entry)}
+-        </div>
++        {items.map((item) => entry(item))}
++        {footerItems.map((item, i) => entry(item, i === 0))}
+       </div>
+     </nav>
+   );
 diff --git a/packages/web/src/features/live-tv/alike.tsx b/packages/web/src/features/live-tv/alike.tsx
 new file mode 100644
 index 000000000..dd743f936
@@ -5303,11 +6335,34 @@ index 000000000..dd743f936
 +    </>
 +  );
 +}
+diff --git a/packages/web/src/features/live-tv/channel-card.tsx b/packages/web/src/features/live-tv/channel-card.tsx
+index 9756ce2ae..4f894c642 100644
+--- a/packages/web/src/features/live-tv/channel-card.tsx
++++ b/packages/web/src/features/live-tv/channel-card.tsx
+@@ -1,4 +1,3 @@
+-import { Badge } from '@aiostreams/ui/badge';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { posterUrl } from '@/lib/artwork/urls';
+ import { airedShare, airingAt } from './live-tv';
+@@ -49,13 +48,6 @@ export function ChannelCard({
+         title={channel.Name ?? ''}
+         subtitle={programme?.Name ?? undefined}
+         progress={programme ? airedShare(programme, now) * 100 : null}
+-        badge={
+-          channel.ChannelNumber ? (
+-            <Badge size="sm" intent="gray-solid">
+-              {channel.ChannelNumber}
+-            </Badge>
+-          ) : undefined
+-        }
+       />
+     </ItemMenu>
+   );
 diff --git a/packages/web/src/features/live-tv/channel-list.tsx b/packages/web/src/features/live-tv/channel-list.tsx
-index e200de1b8..99e1fc947 100644
+index e200de1b8..516d23070 100644
 --- a/packages/web/src/features/live-tv/channel-list.tsx
 +++ b/packages/web/src/features/live-tv/channel-list.tsx
-@@ -5,10 +5,11 @@ import { cn } from '@aiostreams/ui/core/styling';
+@@ -5,13 +5,16 @@ import { cn } from '@aiostreams/ui/core/styling';
  import { useSession } from '@/lib/jellyfin/session';
  import { posterUrl } from '@/lib/artwork/urls';
  import { airTime } from '@/lib/format';
@@ -5320,23 +6375,51 @@ index e200de1b8..99e1fc947 100644
 +import { ChannelMarks } from './channel-marks';
  import { useOpenItemMenu } from '@/components/media/item-menu';
  
- export const ROW_HEIGHT = 76;
-@@ -103,7 +104,9 @@ export function ChannelList({
+-export const ROW_HEIGHT = 76;
++const ROW_HEIGHT = 76;
++/** Over the video on a TV, read from across the room with nothing beside it. */
++const BIG_ROW_HEIGHT = 88;
+ /** Rows drawn past each edge, so a quick scroll shows no gap. */
+ export const OVERSCAN = 6;
+ /** Rows of programmes asked for together. */
+@@ -79,11 +82,16 @@ export function useKeyFocus<T extends { row: number }>(
+   return [focus, go] as const;
+ }
+ 
+-function visibleRows(scrollTop: number, height: number, total: number) {
+-  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
++function visibleRows(
++  scrollTop: number,
++  height: number,
++  total: number,
++  rowHeight: number
++) {
++  const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+   const last = Math.min(
+     total - 1,
+-    Math.ceil((scrollTop + height) / ROW_HEIGHT) + OVERSCAN
++    Math.ceil((scrollTop + height) / rowHeight) + OVERSCAN
+   );
+   return { first, last };
+ }
+@@ -103,7 +111,10 @@ export function ChannelList({
    onActive,
    onPlay,
    onRange,
 +  autoFocus = false,
++  big = false,
    onLeaveUp = () => void move('up'),
 +  onLeft = () => void move('left'),
    className,
  }: {
    channels: BaseItemDto[];
-@@ -116,8 +119,12 @@ export function ChannelList({
+@@ -116,11 +127,17 @@ export function ChannelList({
    onActive?(index: number): void;
    onPlay(channel: BaseItemDto): void;
    onRange(first: number, last: number): void;
 +  /** Takes the keys as it shows, in place of what had them. */
 +  autoFocus?: boolean;
++  big?: boolean;
    /** Up from the first row, which goes to what is above where not given. */
    onLeaveUp?: () => void;
 +  /** Left, which goes to what is beside where not given. */
@@ -5344,19 +6427,46 @@ index e200de1b8..99e1fc947 100644
    className?: string;
  }) {
    const scroller = React.useRef<HTMLDivElement>(null);
-@@ -145,6 +152,11 @@ export function ChannelList({
++  const rowHeight = big ? BIG_ROW_HEIGHT : ROW_HEIGHT;
+   const [view, setView] = React.useState({ top: 0, height: 0 });
+   const openMenu = useOpenItemMenu();
+   const [focus, setFocus] = useKeyFocus(placed, (next) => onActive?.(next.row));
+@@ -145,7 +162,12 @@ export function ChannelList({
      };
    }, []);
  
+-  const { first, last } = visibleRows(view.top, view.height, total);
 +  React.useEffect(() => {
 +    if (autoFocus && scroller.current) focusOn(scroller.current);
 +    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it shows
 +  }, []);
 +
-   const { first, last } = visibleRows(view.top, view.height, total);
++  const { first, last } = visibleRows(view.top, view.height, total, rowHeight);
    const latestRange = React.useRef(onRange);
    latestRange.current = onRange;
-@@ -178,7 +190,9 @@ export function ChannelList({
+   React.useEffect(() => {
+@@ -155,14 +177,14 @@ export function ChannelList({
+   React.useLayoutEffect(() => {
+     const el = scroller.current;
+     if (!el || !el.clientHeight) return;
+-    const top = active * ROW_HEIGHT;
+-    const margin = EDGE_ROWS * ROW_HEIGHT;
++    const top = active * rowHeight;
++    const margin = EDGE_ROWS * rowHeight;
+     if (top - margin < el.scrollTop) el.scrollTop = Math.max(0, top - margin);
+-    else if (top + ROW_HEIGHT + margin > el.scrollTop + el.clientHeight)
+-      el.scrollTop = top + ROW_HEIGHT + margin - el.clientHeight;
+-  }, [active]);
++    else if (top + rowHeight + margin > el.scrollTop + el.clientHeight)
++      el.scrollTop = top + rowHeight + margin - el.clientHeight;
++  }, [active, rowHeight]);
+ 
+-  const pageRows = Math.max(1, Math.floor(view.height / ROW_HEIGHT) - 1);
++  const pageRows = Math.max(1, Math.floor(view.height / rowHeight) - 1);
+   const go = (index: number) =>
+     setFocus({ row: Math.max(0, Math.min(total - 1, index)) });
+   const onKeyDown = (e: React.KeyboardEvent) => {
+@@ -178,7 +200,9 @@ export function ChannelList({
          break;
        case 'ArrowLeft':
        case 'ArrowRight':
@@ -5367,7 +6477,23 @@ index e200de1b8..99e1fc947 100644
          break;
        case 'PageDown':
          go(active + pageRows);
-@@ -245,6 +259,7 @@ export function ChannelList({
+@@ -224,13 +248,14 @@ export function ChannelList({
+           now={now}
+           active={i === active}
+           playing={channel.Id === playingId}
++          big={big}
+         />
+       ) : (
+         <div
+           key={`loading-${i}`}
+           aria-hidden
+           className="absolute inset-x-0 px-2 py-2"
+-          style={{ top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
++          style={{ top: i * rowHeight, height: rowHeight }}
+         >
+           <div className="h-full animate-pulse rounded-xl bg-white/5" />
+         </div>
+@@ -245,6 +270,7 @@ export function ChannelList({
        role="listbox"
        tabIndex={0}
        data-focus="own"
@@ -5375,7 +6501,7 @@ index e200de1b8..99e1fc947 100644
        aria-label={t`Channels`}
        aria-activedescendant={
          channels[active] ? `channel-${channels[active].Id}` : undefined
-@@ -275,7 +290,12 @@ export function ChannelList({
+@@ -275,10 +301,15 @@ export function ChannelList({
            e.clientX || e.clientY || !box
              ? e
              : { clientX: box.left + 24, clientY: box.bottom };
@@ -5388,11 +6514,51 @@ index e200de1b8..99e1fc947 100644
 +        openMenu({ item: channel, programme }, at);
        }}
      >
-       <div className="relative" style={{ height: total * ROW_HEIGHT }}>
-@@ -333,17 +353,14 @@ const ChannelRow = React.memo(function ChannelRow({
-           {channel.ChannelNumber}
-         </span>
-         <div className="relative flex h-11 w-[4.5rem] flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5">
+-      <div className="relative" style={{ height: total * ROW_HEIGHT }}>
++      <div className="relative" style={{ height: total * rowHeight }}>
+         {rows}
+       </div>
+     </div>
+@@ -292,6 +323,7 @@ const ChannelRow = React.memo(function ChannelRow({
+   now,
+   active,
+   playing,
++  big,
+ }: {
+   index: number;
+   channel: BaseItemDto;
+@@ -299,8 +331,11 @@ const ChannelRow = React.memo(function ChannelRow({
+   now: number;
+   active: boolean;
+   playing: boolean;
++  big: boolean;
+ }) {
+   const { client } = useSession();
++  const rowHeight = big ? BIG_ROW_HEIGHT : ROW_HEIGHT;
++  const small = big ? 'text-sm' : 'text-xs';
+   const logo = posterUrl(client, channel, { maxWidth: 96 });
+   const current =
+     (programmes && airingAt(programmes, now)) ??
+@@ -317,7 +352,7 @@ const ChannelRow = React.memo(function ChannelRow({
+       data-active={active || undefined}
+       data-playing={playing || undefined}
+       className="absolute inset-x-0 cursor-pointer px-1 py-1"
+-      style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}
++      style={{ top: index * rowHeight, height: rowHeight }}
+     >
+       <div
+         data-focus-frame={active || undefined}
+@@ -326,24 +361,20 @@ const ChannelRow = React.memo(function ChannelRow({
+           active ? 'bg-white/10' : 'hover:bg-white/5'
+         )}
+       >
+-        <span
+-          data-name="number"
+-          className="w-8 flex-none text-end text-xs tabular-nums text-[--muted]"
+-        >
+-          {channel.ChannelNumber}
+-        </span>
+-        <div className="relative flex h-11 w-[4.5rem] flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5">
 -          {logo ? (
 -            <CachedImage
 -              src={logo}
@@ -5403,7 +6569,12 @@ index e200de1b8..99e1fc947 100644
 -            <span className="text-xs font-semibold text-[--muted]">
 -              {(channel.Name ?? '').slice(0, 3)}
 -            </span>
--          )}
++        <div
++          className={cn(
++            'relative flex flex-none items-center justify-center overflow-hidden rounded-lg bg-white/5',
++            big ? 'h-14 w-[5.5rem]' : 'h-11 w-[4.5rem]'
+           )}
++        >
 +          <ChannelLogo
 +            src={logo}
 +            fallback={
@@ -5415,7 +6586,21 @@ index e200de1b8..99e1fc947 100644
            {playing && (
              <span
                data-name="playing"
-@@ -360,6 +377,7 @@ const ChannelRow = React.memo(function ChannelRow({
+@@ -352,7 +383,12 @@ const ChannelRow = React.memo(function ChannelRow({
+           )}
+         </div>
+         <div className="min-w-0 flex-1">
+-          <p className="flex items-center gap-1.5 truncate text-sm font-semibold">
++          <p
++            className={cn(
++              'flex items-center gap-1.5 truncate font-semibold',
++              big ? 'text-lg leading-tight' : 'text-sm'
++            )}
++          >
+             <span className="truncate">{channel.Name}</span>
+             {channel.UserData?.IsFavorite && (
+               <BiSolidHeart
+@@ -360,10 +396,14 @@ const ChannelRow = React.memo(function ChannelRow({
                  className="flex-none text-xs text-[--muted]"
                />
              )}
@@ -5423,6 +6608,23 @@ index e200de1b8..99e1fc947 100644
            </p>
            {current ? (
              <>
+-              <p data-name="now" className="truncate text-xs text-gray-300">
++              <p
++                data-name="now"
++                className={cn('truncate text-gray-300', small)}
++              >
+                 {current.Name}
+               </p>
+               <div className="mt-1 h-0.5 overflow-hidden rounded-full bg-white/10">
+@@ -377,7 +417,7 @@ const ChannelRow = React.memo(function ChannelRow({
+           {next && (
+             <p
+               data-name="next"
+-              className="mt-0.5 truncate text-xs text-[--muted]"
++              className={cn('mt-0.5 truncate text-[--muted]', small)}
+             >
+               {nextAt && <span className="tabular-nums">{nextAt} </span>}
+               {next.Name}
 diff --git a/packages/web/src/features/live-tv/channel-logo.tsx b/packages/web/src/features/live-tv/channel-logo.tsx
 new file mode 100644
 index 000000000..684757f8d
@@ -6344,10 +7546,10 @@ index 000000000..5be981bd2
 +}
 diff --git a/packages/web/src/features/live-tv/group-panel.tsx b/packages/web/src/features/live-tv/group-panel.tsx
 new file mode 100644
-index 000000000..90b09f4e4
+index 000000000..a3cd9cce5
 --- /dev/null
 +++ b/packages/web/src/features/live-tv/group-panel.tsx
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,149 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -6381,6 +7583,7 @@ index 000000000..90b09f4e4
 +  onPick,
 +  onClose,
 +  onArrange,
++  big = false,
 +  className,
 +}: {
 +  groups: ChannelGroup[];
@@ -6388,6 +7591,7 @@ index 000000000..90b09f4e4
 +  onPick(id: string): void;
 +  onClose(): void;
 +  onArrange?: () => void;
++  big?: boolean;
 +  className?: string;
 +}) {
 +  const list = React.useRef<HTMLDivElement>(null);
@@ -6461,12 +7665,16 @@ index 000000000..90b09f4e4
 +      data-focus-frame={index === active || undefined}
 +      onClick={() => press(index)}
 +      className={cn(
-+        'flex h-10 cursor-pointer items-center gap-3 rounded-lg px-3 text-sm',
++        'flex cursor-pointer items-center gap-3 rounded-lg px-3',
++        big ? 'h-12 text-base' : 'h-10 text-sm',
 +        index === active ? 'bg-white text-black' : 'hover:bg-white/10',
 +        groups[index]?.id === value && 'font-semibold'
 +      )}
 +    >
-+      <Icon className="size-4 flex-none" aria-hidden />
++      <Icon
++        className={cn('flex-none', big ? 'size-5' : 'size-4')}
++        aria-hidden
++      />
 +      <span className="truncate">{label}</span>
 +    </div>
 +  );
@@ -7107,6 +8315,103 @@ index d2c708fc6..b0a40b02d 100644
      })),
      combine: mergeSchedules,
    });
+diff --git a/packages/web/src/features/player/cover.tsx b/packages/web/src/features/player/cover.tsx
+index 7a94515a3..11939244e 100644
+--- a/packages/web/src/features/player/cover.tsx
++++ b/packages/web/src/features/player/cover.tsx
+@@ -3,6 +3,7 @@ import { cn } from '@aiostreams/ui/core/styling';
+ import { useSession } from '@/lib/jellyfin/session';
+ import { backdropUrl, logoUrl } from '@/lib/artwork/urls';
+ import { itemSubtitle, itemTitle } from '@/lib/format';
++import { tvLayout } from '@/lib/device';
+ import { CachedImage } from '@/components/cached-image';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+ 
+@@ -29,7 +30,8 @@ export function Cover({
+   React.useEffect(() => {
+     if (!hidden) setGone(false);
+   }, [hidden]);
+-  if (gone) return null;
++  // A TV can leave the fade unfinished, with the cover over the video.
++  if (gone || (hidden && tvLayout())) return null;
+ 
+   const backdrop = item ? backdropUrl(client, item, { maxWidth: 1920 }) : null;
+   const logoSrc = item ? logoUrl(client, item, { maxWidth: 640 }) : null;
+diff --git a/packages/web/src/features/player/hooks.ts b/packages/web/src/features/player/hooks.ts
+index 70e577100..6d2452bdf 100644
+--- a/packages/web/src/features/player/hooks.ts
++++ b/packages/web/src/features/player/hooks.ts
+@@ -28,10 +28,15 @@ export interface Rest {
+ }
+ 
+ /** `pinned` keeps the controls up past their wait, until it no longer holds. */
+-export function useIdle(ms: number, pinned: () => boolean): Rest {
++export function useIdle(
++  ms: number,
++  pinned: () => boolean,
++  /** False to open with the controls hidden, until something calls for them. */
++  awake = true
++): Rest {
+   const keep = useLatest(pinned);
+   const [rest] = React.useState(() => {
+-    const shown = createLive(true);
++    const shown = createLive(awake);
+     const idle = createLive(false);
+     let away: ReturnType<typeof setTimeout> | undefined;
+     let quiet: ReturnType<typeof setTimeout> | undefined;
+@@ -80,8 +85,10 @@ export function useIdle(ms: number, pinned: () => boolean): Rest {
+     };
+   });
+   React.useEffect(() => {
+-    rest.wake();
++    if (awake) rest.wake();
++    else rest.stir();
+     return rest.stop;
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- as it opens
+   }, [rest]);
+   return rest;
+ }
+diff --git a/packages/web/src/features/player/mini-player.tsx b/packages/web/src/features/player/mini-player.tsx
+index f5f2d6dde..76d9f6a22 100644
+--- a/packages/web/src/features/player/mini-player.tsx
++++ b/packages/web/src/features/player/mini-player.tsx
+@@ -17,7 +17,7 @@ import {
+   expandPlayback,
+ } from '@/lib/playback/session';
+ import { setDockedVideoShown, useDock } from '@/lib/playback/dock';
+-import { useVideoHole, type Box } from '@/lib/playback/video-hole';
++import { fadeMask, useVideoHole, type Box } from '@/lib/playback/video-hole';
+ import { useDocumentPip } from '@/lib/playback/document-pip';
+ import { settings, useSetting, type MiniCorner } from '@/lib/settings';
+ import type { BaseItemDto } from '@/lib/jellyfin/types';
+@@ -691,9 +691,14 @@ function DockedPlayer({
+   const loading = useLoading(player);
+   const shown = !error && !loading && box.width > 0;
+   const radius = React.useMemo(
+-    () => parseFloat(getComputedStyle(dock).borderTopLeftRadius) || 0,
+-    [dock]
++    () =>
++      (parseFloat(getComputedStyle(dock).borderTopLeftRadius) || 0) *
++      // The page it is in can be drawn smaller than it is laid out.
++      (dock.offsetWidth ? box.width / dock.offsetWidth : 1),
++    [dock, box.width]
+   );
++  /** The share of it that fades into the page, which draws that itself over an app's video. */
++  const fade = Number(dock.dataset.fade ?? 0);
+   const setFrame = player?.setFrame;
+   const latestSetFrame = React.useRef(setFrame);
+   latestSetFrame.current = setFrame;
+@@ -732,8 +737,9 @@ function DockedPlayer({
+       transform: `translate(${box.x}px, ${box.y}px)`,
+       borderRadius: `${radius}px`,
+       opacity: shown ? undefined : 0,
++      ...(fade ? fadeMask(box, box, fade) : undefined),
+     });
+-  }, [onVideoPlace, box, radius, shown]);
++  }, [onVideoPlace, box, radius, shown, fade]);
+   return (
+     <div
+       data-ui="docked-player"
 diff --git a/packages/web/src/lib/input/dispatch.ts b/packages/web/src/lib/input/dispatch.ts
 index 4d40d2bd2..c92303987 100644
 --- a/packages/web/src/lib/input/dispatch.ts
@@ -7123,6 +8428,20 @@ index 4d40d2bd2..c92303987 100644
    swallow(e);
    holding = {
      key: e.key,
+diff --git a/packages/web/src/lib/input/regain.ts b/packages/web/src/lib/input/regain.ts
+index 986402ead..48904d2aa 100644
+--- a/packages/web/src/lib/input/regain.ts
++++ b/packages/web/src/lib/input/regain.ts
+@@ -72,6 +72,9 @@ export function regainFocus(): () => void {
+     if (!under || !shown(under)) return;
+     const spot = last.get(under);
+     if (!spot) return;
++    // A player's controls come up with focus, and stay hidden where they were.
++    if (under.querySelector('[data-ui=player-controls]:not([data-visible])'))
++      return;
+     const dy = pageScroll() - spot.scrolled;
+     const { x, y, width, height } = spot.at;
+     const to =
 diff --git a/packages/web/src/lib/playback/live-copies.ts b/packages/web/src/lib/playback/live-copies.ts
 new file mode 100644
 index 000000000..9e93ad3b1
@@ -7214,6 +8533,30 @@ index 000000000..9e93ad3b1
 +    const timer = setInterval(() => void report(), SETTLED_MS);
 +    return () => clearInterval(timer);
 +  }, [started, copy, client, item.Id, source.Id]);
++}
+diff --git a/packages/web/src/styles.css b/packages/web/src/styles.css
+index 00fbc2e4f..ac21f082a 100644
+--- a/packages/web/src/styles.css
++++ b/packages/web/src/styles.css
+@@ -677,3 +677,19 @@ html[data-blur-spoilers]:not([data-tv])
+     opacity: 0;
+   }
+ }
++
++/* A panel is gone the moment Back is pressed: a TV can be slow to tell that it
++   has slid away, and until then nothing under it takes the remote. */
++[data-tv] .UI-Drawer__content[data-state='closed'],
++[data-tv] .UI-Drawer__overlay[data-state='closed'] {
++  animation: none !important;
++  transition: none !important;
++}
++/* Over a video nothing fades on a TV, which can leave a fade unfinished: the
++   controls would stay on the screen, and what covers the wait on the video. */
++html.playing[data-tv] [data-page='player'],
++html.playing[data-tv] [data-page='player'] *,
++html.playing[data-tv] [data-ui='player-cover'],
++html.playing[data-tv] [data-ui='player-cover'] * {
++  transition: none !important;
 +}
 -- 
 2.43.0

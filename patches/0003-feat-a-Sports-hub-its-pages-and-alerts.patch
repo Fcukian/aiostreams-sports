@@ -1,4 +1,4 @@
-From d93cf5255c8abd63f4aa0a2be517650f6bd19caa Mon Sep 17 00:00:00 2001
+From 45b66e45a9deaf2ab7343b657b07d2adcbd26255 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
@@ -6,35 +6,39 @@ Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
 ---
  .../src/app/sports/_components/fix-dialog.tsx | 143 ++++
  .../app/sports/_components/follow-sheet.tsx   | 235 ++++++
- .../src/app/sports/_components/game-card.tsx  | 225 +++++
+ .../src/app/sports/_components/game-card.tsx  | 280 +++++++
  .../src/app/sports/_components/game-sheet.tsx | 353 ++++++++
- .../src/app/sports/_components/games-row.tsx  |  81 ++
- .../app/sports/_components/settings-sheet.tsx | 140 ++++
+ .../src/app/sports/_components/games-row.tsx  |  76 ++
+ .../app/sports/_components/settings-sheet.tsx | 141 ++++
  .../web/src/app/sports/_components/views.tsx  | 239 ++++++
- packages/web/src/app/sports/page.tsx          | 672 +++++++++++++++
+ packages/web/src/app/sports/page.tsx          | 735 +++++++++++++++++
  .../src/features/live-tv/live-reminders.tsx   | 208 ++++-
- packages/web/src/features/sports/days.ts      |  20 +
+ packages/web/src/features/player/keys.ts      |  20 +-
+ .../web/src/features/sports/colours.test.ts   |  34 +
+ packages/web/src/features/sports/colours.ts   |  59 ++
+ packages/web/src/features/sports/days.ts      |  24 +
  .../web/src/features/sports/game-button.tsx   |  65 ++
  .../web/src/features/sports/game-panels.tsx   | 776 ++++++++++++++++++
  .../web/src/features/sports/game-status.tsx   |  32 +
  packages/web/src/features/sports/hold-back.ts |  37 +
- packages/web/src/features/sports/home-row.tsx | 179 ++++
- packages/web/src/features/sports/hub.test.ts  |  76 ++
+ packages/web/src/features/sports/home-row.tsx | 185 +++++
+ packages/web/src/features/sports/hub.test.ts  |  77 ++
+ packages/web/src/features/sports/later.ts     | 115 +++
  .../web/src/features/sports/league-logo.tsx   |  58 ++
  .../web/src/features/sports/pinned-scores.tsx |  56 ++
  packages/web/src/features/sports/pins.ts      | 108 +++
- packages/web/src/features/sports/prefs.ts     |  67 ++
+ packages/web/src/features/sports/prefs.ts     |  66 ++
  packages/web/src/features/sports/region.ts    |  21 +
  packages/web/src/features/sports/relay.ts     | 105 +++
  packages/web/src/features/sports/scoring.ts   |  32 +
- packages/web/src/features/sports/soonest.ts   |  33 +
+ packages/web/src/features/sports/soonest.ts   |  26 +
  .../web/src/features/sports/sports-host.tsx   | 154 ++++
  packages/web/src/features/sports/sports.ts    | 532 ++++++++++++
  .../web/src/features/sports/watch-back.tsx    | 129 +++
  packages/web/src/features/sports/watching.ts  |  23 +
  packages/web/src/lib/kept.test.ts             | 108 +++
  packages/web/src/lib/kept.ts                  | 214 +++++
- 30 files changed, 5087 insertions(+), 34 deletions(-)
+ 34 files changed, 5427 insertions(+), 39 deletions(-)
  create mode 100644 packages/web/src/app/sports/_components/fix-dialog.tsx
  create mode 100644 packages/web/src/app/sports/_components/follow-sheet.tsx
  create mode 100644 packages/web/src/app/sports/_components/game-card.tsx
@@ -43,6 +47,8 @@ Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
  create mode 100644 packages/web/src/app/sports/_components/settings-sheet.tsx
  create mode 100644 packages/web/src/app/sports/_components/views.tsx
  create mode 100644 packages/web/src/app/sports/page.tsx
+ create mode 100644 packages/web/src/features/sports/colours.test.ts
+ create mode 100644 packages/web/src/features/sports/colours.ts
  create mode 100644 packages/web/src/features/sports/days.ts
  create mode 100644 packages/web/src/features/sports/game-button.tsx
  create mode 100644 packages/web/src/features/sports/game-panels.tsx
@@ -50,6 +56,7 @@ Subject: [PATCH 3/8] feat: a Sports hub, its pages and alerts
  create mode 100644 packages/web/src/features/sports/hold-back.ts
  create mode 100644 packages/web/src/features/sports/home-row.tsx
  create mode 100644 packages/web/src/features/sports/hub.test.ts
+ create mode 100644 packages/web/src/features/sports/later.ts
  create mode 100644 packages/web/src/features/sports/league-logo.tsx
  create mode 100644 packages/web/src/features/sports/pinned-scores.tsx
  create mode 100644 packages/web/src/features/sports/pins.ts
@@ -457,16 +464,18 @@ index 000000000..c6eeaedcc
 +}
 diff --git a/packages/web/src/app/sports/_components/game-card.tsx b/packages/web/src/app/sports/_components/game-card.tsx
 new file mode 100644
-index 000000000..8f7506d88
+index 000000000..2fc301e5e
 --- /dev/null
 +++ b/packages/web/src/app/sports/_components/game-card.tsx
-@@ -0,0 +1,225 @@
-+import { t } from '@lingui/core/macro';
-+import { Plural, Trans } from '@lingui/react/macro';
+@@ -0,0 +1,280 @@
++import { plural, t } from '@lingui/core/macro';
++import { Trans } from '@lingui/react/macro';
 +import React from 'react';
-+import { BiPlay, BiSolidBell, BiSolidPin, BiStar } from 'react-icons/bi';
++import { BiPlay, BiSolidBell, BiSolidPin, BiSolidStar } from 'react-icons/bi';
 +import { cn } from '@aiostreams/ui/core/styling';
 +import { CachedImage } from '@/components/cached-image';
++import { clockTime } from '@/lib/format';
++import { paintsOf } from '@/features/sports/colours';
 +import { LeagueLogo } from '@/features/sports/league-logo';
 +import { GameStatus } from '@/features/sports/game-status';
 +import {
@@ -476,18 +485,6 @@ index 000000000..8f7506d88
 +  type SportsGame,
 +  type SportsLeague,
 +} from '@/features/sports/sports';
-+
-+/** A side's colour, darkened so white text reads on any of them. */
-+const deep = (color: string | undefined) =>
-+  `color-mix(in srgb, ${color ?? 'rgb(55 65 81)'} 48%, black)`;
-+
-+/** The home side's colour into the away side's, and out into the card. */
-+const wash = ({ home, away }: SportsGame) =>
-+  home && away
-+    ? {
-+        backgroundImage: `linear-gradient(90deg, ${deep(home.color)}, ${deep(away.color)} 58%, rgb(17 24 39))`,
-+      }
-+    : undefined;
 +
 +export function Crest({
 +  side,
@@ -524,40 +521,70 @@ index 000000000..8f7506d88
 +  );
 +}
 +
-+function SideRow({
++/** A side's half: its badge, and its name in what reads on its colour. */
++function Half({
 +  side,
++  color,
 +  followed,
-+  hideScores,
-+  lost,
 +}: {
 +  side: GameSide;
++  color: string;
 +  followed: boolean;
-+  hideScores: boolean;
-+  lost: boolean;
 +}) {
 +  return (
-+    <div className="flex items-center gap-3">
-+      <Crest side={side} />
-+      <span
-+        className={cn(
-+          'flex min-w-0 flex-1 items-center gap-1.5 text-lg font-semibold',
-+          lost && !hideScores && 'text-gray-300'
-+        )}
-+      >
++    <span
++      className="flex w-[40%] flex-none flex-col items-center gap-2 px-2"
++      style={{ color }}
++    >
++      <Crest
++        side={side}
++        className="size-14 bg-white text-sm text-gray-950 ring-1 ring-black/15"
++      />
++      <span className="flex w-full items-center justify-center gap-1 font-semibold leading-tight">
 +        <span className="truncate">{side.shortName}</span>
 +        {followed && (
-+          <BiStar
-+            className="size-4 flex-none text-yellow-300"
-+            aria-label={t`Following`}
-+          />
++          <BiSolidStar className="size-4 flex-none" aria-label={t`Following`} />
 +        )}
 +      </span>
-+      {side.score !== undefined && (
-+        <span className="text-2xl font-bold tabular-nums">
-+          {hideScores ? '–' : side.score}
-+        </span>
++    </span>
++  );
++}
++
++/** Cricket's are too long to go side by side. */
++const LONG_SCORE = 4;
++
++/** The score between the two, or when it starts. */
++function Middle({
++  game,
++  hideScores,
++}: {
++  game: SportsGame;
++  hideScores: boolean;
++}) {
++  const scores = [game.home?.score, game.away?.score].filter(
++    (score) => score !== undefined
++  );
++  const long = scores.some((score) => score.length > LONG_SCORE);
++  return (
++    <span
++      data-ui="game-middle"
++      className={cn(
++        'absolute left-1/2 top-[38%] flex max-w-[45%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gray-950 px-2.5 py-1 ring-1 ring-white/20 font-bold tabular-nums text-white',
++        long && !hideScores ? 'flex-col gap-0 text-xs' : 'text-xl'
 +      )}
-+    </div>
++    >
++      {game.state === 'pre' && !game.off ? (
++        clockTime(game.start)
++      ) : hideScores || scores.length < 2 || game.off ? (
++        <Trans>v</Trans>
++      ) : (
++        <>
++          <span>{scores[0]}</span>
++          {!long && <span aria-hidden>–</span>}
++          <span>{scores[1]}</span>
++        </>
++      )}
++    </span>
 +  );
 +}
 +
@@ -598,7 +625,9 @@ index 000000000..8f7506d88
 +  const sure = channels?.filter((c) => c.kind === 'showing') ?? [];
 +  const best = sure[0] ?? channels?.[0];
 +  const more = sure.length - 1;
-+  const decided = !!(game.home?.winner || game.away?.winner);
++  const { home, away } = game;
++  const [left, right] = paintsOf(game);
++  const waiting = game.state === 'pre' && !game.off;
 +  return (
 +    <div className="relative">
 +      <button
@@ -611,73 +640,106 @@ index 000000000..8f7506d88
 +          onHold();
 +        }}
 +        aria-label={gameTitle(game)}
-+        className="flex min-h-[11.5rem] w-full flex-col gap-3 rounded-xl bg-gray-900 p-4 text-start transition-[filter] hover:brightness-125"
-+        style={wash(game)}
++        // Its colours would cover a mark drawn inside its edges.
++        data-focus="own"
++        className="flex w-full rounded-xl text-start transition-[filter] hover:brightness-110"
 +      >
-+        <div className="flex w-full items-center justify-between gap-3 text-sm text-gray-300">
-+          <span className="flex min-w-0 items-center gap-2">
-+            <LeagueLogo league={league} fallback={leagueLogo} />
-+            <span className="truncate">
-+              {(day && league?.short) || league?.name || t`From your guide`}
-+            </span>
-+          </span>
-+          <span className="flex flex-none items-center gap-1.5">
-+            {reminded && <BiSolidBell aria-label={t`Reminder set`} />}
-+            {pinned && <BiSolidPin aria-label={t`Score pinned`} />}
-+            <GameStatus game={game} hideScores={hideScores} />
-+            {day && game.state !== 'in' && <span>· {day}</span>}
-+          </span>
-+        </div>
-+        <div className="flex w-full flex-1 flex-col justify-center gap-2">
-+          {game.home && game.away ? (
-+            [game.home, game.away].map((side) => (
-+              <SideRow
-+                key={side.id}
-+                side={side}
-+                followed={followsTeam(side.id)}
-+                hideScores={hideScores}
-+                lost={decided && !side.winner}
++        <span
++          data-focus-frame
++          className="flex min-h-[11.5rem] w-full min-w-0 flex-col overflow-hidden rounded-xl bg-gray-900"
++        >
++          {home && away ? (
++            <span
++              className="relative flex w-full flex-1 items-center justify-between py-3"
++              style={{
++                // Straight from one to the other, on a slant.
++                backgroundImage: `linear-gradient(113deg, ${left.back} 50%, ${right.back} 50%)`,
++              }}
++            >
++              <Half
++                side={home}
++                color={left.text}
++                followed={followsTeam(home.id)}
 +              />
-+            ))
++              <Half
++                side={away}
++                color={right.text}
++                followed={followsTeam(away.id)}
++              />
++              <Middle game={game} hideScores={hideScores} />
++            </span>
 +          ) : (
-+            <span className="line-clamp-2 text-lg font-semibold">
-+              {game.title}
++            <span className="flex w-full flex-1 items-center gap-4 bg-gray-800 p-4">
++              <LeagueLogo
++                league={league}
++                fallback={leagueLogo}
++                className="size-14 rounded-xl text-sm"
++              />
++              <span className="line-clamp-3 min-w-0 flex-1 text-lg font-semibold leading-snug">
++                {game.title}
++              </span>
 +            </span>
 +          )}
-+        </div>
-+        <div className="min-h-5 w-full truncate text-sm text-gray-300">
-+          {game.state === 'post' ? null : !channels &&
-+            !looking &&
-+            day ? null : best ? (
-+            <>
-+              {!sure.length && (
-+                <span className="text-yellow-200">
-+                  <Trans>Maybe on</Trans>{' '}
-+                </span>
-+              )}
-+              <span className="font-medium text-gray-100">
-+                {best.channel.Name}
-+              </span>
-+              {more > 0 && (
++          <span className="flex h-[3.25rem] w-full flex-none items-center gap-2 px-4 text-sm text-gray-300">
++            {home && away && (
++              <LeagueLogo
++                league={league}
++                fallback={leagueLogo}
++                className="size-6"
++              />
++            )}
++            <span className="flex flex-none items-center gap-1.5 font-medium text-gray-100">
++              {/* Its time is between the two already. */}
++              {waiting && home && away ? (
++                (day ?? league?.short)
++              ) : (
 +                <>
-+                  {' '}
-+                  <Plural value={more} one="and # more" other="and # more" />
++                  <GameStatus game={game} hideScores={hideScores} />
++                  {day && game.state !== 'in' && <span>· {day}</span>}
 +                </>
 +              )}
-+            </>
-+          ) : looking ? (
-+            <Trans>Looking through your channels</Trans>
-+          ) : (
-+            <Trans>Not found on your channels</Trans>
-+          )}
-+        </div>
++              {reminded && <BiSolidBell aria-label={t`Reminder set`} />}
++              {pinned && <BiSolidPin aria-label={t`Score pinned`} />}
++            </span>
++            <span className="flex min-w-0 flex-1 justify-end gap-1">
++              {game.state === 'post' ||
++              (!channels && !looking && day) ? null : best ? (
++                <>
++                  <span className="truncate">
++                    {!sure.length && (
++                      <span className="text-yellow-200">
++                        <Trans>Maybe on</Trans>{' '}
++                      </span>
++                    )}
++                    {best.channel.Name}
++                  </span>
++                  {more > 0 && (
++                    <span
++                      className="flex-none"
++                      aria-label={plural(more, {
++                        one: 'and # more',
++                        other: 'and # more',
++                      })}
++                    >
++                      +{more}
++                    </span>
++                  )}
++                </>
++              ) : (
++                <span className="truncate">
++                  {looking ? t`Finding the channel` : t`Not on your channels`}
++                </span>
++              )}
++            </span>
++          </span>
++        </span>
 +      </button>
 +      {game.state === 'post' && !game.off && onHighlights && (
 +        <button
 +          type="button"
 +          data-ui="game-highlights"
 +          onClick={onHighlights}
-+          className="absolute bottom-3 end-3 flex h-9 items-center gap-1.5 rounded-full bg-gray-950/85 ps-3 pe-4 text-sm font-semibold hover:bg-gray-800"
++          className="absolute bottom-2 end-3 flex h-9 items-center gap-1.5 rounded-full bg-white/10 ps-3 pe-4 text-sm font-semibold hover:bg-white/20"
 +        >
 +          <BiPlay className="size-5" aria-hidden />
 +          <Trans>Highlights</Trans>
@@ -1047,11 +1109,11 @@ index 000000000..1904a335b
 +}
 diff --git a/packages/web/src/app/sports/_components/games-row.tsx b/packages/web/src/app/sports/_components/games-row.tsx
 new file mode 100644
-index 000000000..77bbb841f
+index 000000000..b9d06e648
 --- /dev/null
 +++ b/packages/web/src/app/sports/_components/games-row.tsx
-@@ -0,0 +1,81 @@
-+import { Plural, Trans } from '@lingui/react/macro';
+@@ -0,0 +1,76 @@
++import { Trans } from '@lingui/react/macro';
 +import React from 'react';
 +import { BiChevronRight } from 'react-icons/bi';
 +import { MediaRow } from '@/components/media/media-row';
@@ -1076,23 +1138,25 @@ index 000000000..77bbb841f
 +  return next < 0 ? games.length - 1 : next;
 +}
 +
-+/** A team's or league's week, opened on the game that matters now. */
++/** A team's or league's games, opened on the game that matters now. */
 +export function GamesRow({
 +  row: { id, title, note, logo, league, games },
 +  hideTable,
++  loadingMore,
 +  children,
 +}: {
 +  row: SportsRow;
 +  hideTable: boolean;
++  loadingMore: boolean;
 +  children: React.ReactNode;
 +}) {
-+  const count = games.length;
 +  return (
 +    <MediaRow
 +      id={`sports-${id}`}
 +      shape="wide"
 +      itemClass="basis-[min(22rem,86vw)]"
 +      startIndex={opensAt(games)}
++      loadingMore={loadingMore}
 +      action={
 +        league &&
 +        !hideTable && (
@@ -1116,14 +1180,7 @@ index 000000000..77bbb841f
 +            <h2 className="truncate text-xl font-semibold leading-tight">
 +              {title}
 +            </h2>
-+            <p className="truncate text-sm text-[--muted]">
-+              {note} ·{' '}
-+              <Plural
-+                value={count}
-+                one="# game this week"
-+                other="# games this week"
-+              />
-+            </p>
++            <p className="truncate text-sm text-[--muted]">{note}</p>
 +          </div>
 +        </div>
 +      }
@@ -1134,10 +1191,10 @@ index 000000000..77bbb841f
 +}
 diff --git a/packages/web/src/app/sports/_components/settings-sheet.tsx b/packages/web/src/app/sports/_components/settings-sheet.tsx
 new file mode 100644
-index 000000000..12781155d
+index 000000000..971bbf944
 --- /dev/null
 +++ b/packages/web/src/app/sports/_components/settings-sheet.tsx
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,141 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import { Modal } from '@aiostreams/ui/modal';
@@ -1145,7 +1202,6 @@ index 000000000..12781155d
 +import { Switch } from '@/components/switch';
 +import {
 +  DELAYS,
-+  HOME_HOURS,
 +  LEADS,
 +  useSportsPrefs,
 +  type SportsPrefs,
@@ -1236,13 +1292,15 @@ index 000000000..12781155d
 +        )}
 +        <Select
 +          label={t`Your games on the home screen`}
-+          help={t`A row at the top with what you follow that is on now or soon.`}
-+          value={String(prefs.homeHours)}
-+          onValueChange={(value) => setPrefs({ homeHours: Number(value) })}
-+          options={HOME_HOURS.map((hours) => ({
-+            value: String(hours),
-+            label: hours ? t`The next ${hours} hours` : t`Off`,
-+          }))}
++          help={t`A row at the top with the next 10 games of all that you follow, the soonest first.`}
++          value={prefs.homeHours ? 'on' : 'off'}
++          onValueChange={(value) =>
++            setPrefs({ homeHours: value === 'on' ? 48 : 0 })
++          }
++          options={[
++            { value: 'on', label: t`On` },
++            { value: 'off', label: t`Off` },
++          ]}
 +        />
 +        {toggle(
 +          'autoplay',
@@ -1525,10 +1583,10 @@ index 000000000..df14b8ced
 +}
 diff --git a/packages/web/src/app/sports/page.tsx b/packages/web/src/app/sports/page.tsx
 new file mode 100644
-index 000000000..55ba4dd33
+index 000000000..f237f9cb4
 --- /dev/null
 +++ b/packages/web/src/app/sports/page.tsx
-@@ -0,0 +1,672 @@
+@@ -0,0 +1,735 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -1562,6 +1620,7 @@ index 000000000..55ba4dd33
 +  gameTitle,
 +  gameReminder,
 +  useFixChannel,
++  leaguesOfTeam,
 +  useFollowedLeagues,
 +  useFollows,
 +  useGameChannels,
@@ -1574,7 +1633,20 @@ index 000000000..55ba4dd33
 +  watchable,
 +  type SportsGame,
 +} from '@/features/sports/sports';
-+import { dayAt, dayName, dayOffset } from '@/features/sports/days';
++import {
++  dayAt,
++  dayName,
++  dayOffset,
++  DAYS_AHEAD,
++  DAYS_BACK,
++} from '@/features/sports/days';
++import {
++  NEXT,
++  useFilled,
++  useLaterGames,
++  withLater,
++} from '@/features/sports/later';
++import { upTo } from '@/features/sports/soonest';
 +import { usePins } from '@/features/sports/pins';
 +import { useSportsPrefs } from '@/features/sports/prefs';
 +import { noteWatching } from '@/features/sports/watching';
@@ -1602,8 +1674,6 @@ index 000000000..55ba4dd33
 +type View = (typeof VIEWS)[number];
 +const EVERY = 'all';
 +const NO_NAMES: string[] = [];
-+const DAYS_BACK = 1;
-+const DAYS_AHEAD = 6;
 +const GRID =
 +  'grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4';
 +
@@ -1675,7 +1745,7 @@ index 000000000..55ba4dd33
 +  }, [view, sport, region, leagues, follows.leagues, ownLeagues]);
 +  const askedNames = view === 'mine' ? names : NO_NAMES;
 +
-+  // My sports is a week of each team and league; the rest goes by the day.
++  // My sports is all of each team and league, a week to begin with; the rest goes by the day.
 +  const weekly = view === 'mine';
 +  const from = dayAt(weekly ? 0 : day);
 +  const until = dayAt(weekly ? 1 : day + 1);
@@ -1684,6 +1754,30 @@ index 000000000..55ba4dd33
 +    weekly ? dayAt(-DAYS_BACK) : from,
 +    weekly ? dayAt(DAYS_AHEAD) : until,
 +    askedNames
++  );
++  const rowLeagues = React.useMemo(
++    () => [
++      ...follows.teams.map((team) => ({
++        id: team.id,
++        leagues: leaguesOfTeam(team, leagues),
++        has: (g: SportsGame) =>
++          g.home?.id === team.id || g.away?.id === team.id,
++      })),
++      ...follows.leagues.map((id) => ({
++        id,
++        leagues: [id],
++        has: (g: SportsGame) => g.league === id,
++      })),
++    ],
++    [follows.teams, follows.leagues, leagues]
++  );
++  const later = useLaterGames(
++    weekly ? rowLeagues.map((row) => row.leagues) : [],
++    weekly && !!games.data && !games.changing
++  );
++  const known = React.useMemo(
++    () => withLater(games.data?.games ?? [], weekly ? later.games : []),
++    [games.data, later.games, weekly]
 +  );
 +  const past = !weekly && day < 0;
 +  // Yesterday's games are over, so there is nothing to look for.
@@ -1694,14 +1788,14 @@ index 000000000..55ba4dd33
 +    past ? NO_NAMES : askedNames
 +  );
 +  const inDay = (game: SportsGame) => game.start >= from && game.start < until;
-+  const open = (games.data?.games ?? []).find((g) => g.id === openId);
++  const open = known.find((g) => g.id === openId);
 +  // Another day's guides are read once a game of it is opened.
 +  const elsewhere =
 +    open && !inDay(open) && open.state === 'pre' ? open : undefined;
 +  const openDay = elsewhere
 +    ? new Date(elsewhere.start).setHours(0, 0, 0, 0)
 +    : 0;
-+  const later = useGameChannels(
++  const otherDay = useGameChannels(
 +    elsewhere ? [elsewhere.league] : [],
 +    openDay,
 +    openDay + 86_400_000
@@ -1712,7 +1806,7 @@ index 000000000..55ba4dd33
 +  const nameOf = (league: string) =>
 +    byId.get(league)?.name ?? t`From your guide`;
 +
-+  const listed = (games.data?.games ?? []).filter(
++  const listed = known.filter(
 +    (game) =>
 +      (view === 'all' ||
 +        follows.leagues.includes(game.league) ||
@@ -1726,6 +1820,21 @@ index 000000000..55ba4dd33
 +        !!matches[game.id] ||
 +        mine(game))
 +  );
++  const filling = rowLeagues.map(({ id, leagues, has }) => ({
++    id,
++    leagues,
++    ahead: weekly
++      ? listed.filter((g) => g.state !== 'post' && !g.off && has(g)).length
++      : 0,
++  }));
++  useFilled(filling, later);
++  // Opened from home on one that is months off, which has yet to be read.
++  React.useEffect(() => {
++    if (!openId || open || !weekly) return;
++    const league = openId.split(':')[0];
++    const row = rowLeagues.find((r) => r.leagues.includes(league));
++    if (row) later.further(row.leagues);
++  });
 +  const ordered = [
 +    ...listed.filter(mine),
 +    ...listed.filter((game) => !mine(game)),
@@ -1948,13 +2057,17 @@ index 000000000..55ba4dd33
 +          league: undefined,
 +          games: listed.filter((g) => !byId.has(g.league)),
 +        },
-+      ].filter((row) => row.games.length);
++      ]
++        .map((row) => ({ ...row, games: upTo(row.games, NEXT) }))
++        .filter((row) => row.games.length);
 +
 +  const loading =
 +    leaguesQuery.isLoading ||
 +    games.isLoading ||
 +    // A row opens on what is on now, so it waits for its own games.
-+    (weekly && games.changing);
++    (weekly && games.changing) ||
++    // Nothing this week, but there may be after it.
++    (weekly && !rows.length && rowLeagues.some((r) => later.busy(r.leagues)));
 +  const failed =
 +    leaguesQuery.isError ||
 +    games.isError ||
@@ -2079,7 +2192,15 @@ index 000000000..55ba4dd33
 +            />
 +          ) : weekly && rows.length ? (
 +            rows.map((row) => (
-+              <GamesRow key={row.id} row={row} hideTable={hideScores}>
++              <GamesRow
++                key={row.id}
++                row={row}
++                hideTable={hideScores}
++                loadingMore={filling.some(
++                  ({ id, leagues, ahead }) =>
++                    id === row.id && ahead < NEXT && later.busy(leagues)
++                )}
++              >
 +                {row.games.map((game) => card(game, true))}
 +              </GamesRow>
 +            ))
@@ -2101,7 +2222,7 @@ index 000000000..55ba4dd33
 +          ) : (
 +            <p className="text-[--muted]">
 +              {weekly ? (
-+                <Trans>None of what you follow plays this week.</Trans>
++                <Trans>None of what you follow has a game coming up.</Trans>
 +              ) : (
 +                <Trans>No games on this day.</Trans>
 +              )}
@@ -2129,9 +2250,9 @@ index 000000000..55ba4dd33
 +        game={open}
 +        league={open ? nameOf(open.league) : ''}
 +        channels={
-+          open && (elsewhere ? later.data?.matches : matches)?.[open.id]
++          open && (elsewhere ? otherDay.data?.matches : matches)?.[open.id]
 +        }
-+        looking={elsewhere ? later.isLoading : looking}
++        looking={elsewhere ? otherDay.isLoading : looking}
 +        now={now}
 +        hideScores={hideScores}
 +        followsTeam={followsTeam}
@@ -2470,14 +2591,172 @@ index fe7fbff4d..7a11a7aa2 100644
          </>
        }
      />
+diff --git a/packages/web/src/features/player/keys.ts b/packages/web/src/features/player/keys.ts
+index e0399e0f9..555c5d34c 100644
+--- a/packages/web/src/features/player/keys.ts
++++ b/packages/web/src/features/player/keys.ts
+@@ -193,13 +193,16 @@ export function usePlayerKeys(keys: PlayerKeys): void {
+       if (!k().visible() && k().zap?.step) return zapStep(-sign);
+       focusControls();
+     };
+-    /** The skip button while it shows, else the control used last, else play. */
+-    const focusControls = () => {
++    /** Play, where asked for it, else the skip button while it shows, else the control used last. */
++    const focusControls = (onPlay = false) => {
+       const root = k().root.current;
+       const last = lastControl.current;
+       const target =
+-        root?.querySelector<HTMLElement>('[data-ui=skip-segment] button') ??
+-        (last && root?.contains(last) && shownControl(last) ? last : null) ??
++        (!onPlay &&
++          (root?.querySelector<HTMLElement>('[data-ui=skip-segment] button') ??
++            (last && root?.contains(last) && shownControl(last)
++              ? last
++              : null))) ||
+         [
+           ...(root?.querySelectorAll<HTMLElement>('[data-name=play]') ?? []),
+         ].find(shownControl);
+@@ -221,8 +224,10 @@ export function usePlayerKeys(keys: PlayerKeys): void {
+     const actions: Partial<
+       Record<ActionId, (input: string, repeat: boolean) => Outcome>
+     > = {
+-      'player.controls': () => {
++      'player.controls': (_, repeat) => {
+         if (keyboardFocus()) return false;
++        // The press that opened the player, still held.
++        if (repeat) return 'quiet';
+         if (k().endScrub(true)) return;
+         const { skipSegment } = k();
+         if (
+@@ -235,6 +240,11 @@ export function usePlayerKeys(keys: PlayerKeys): void {
+         // Play then takes the next press.
+         if (k().visible() || (k().live && !player().state.paused))
+           return focusControls();
++        // A remote's Select brings up what else there is to do, on play to go on with.
++        if (tvLayout()) {
++          k().togglePlay();
++          return focusControls(true);
++        }
+         return quietly(() => k().togglePlay());
+       },
+       'player.playPause': () =>
+diff --git a/packages/web/src/features/sports/colours.test.ts b/packages/web/src/features/sports/colours.test.ts
+new file mode 100644
+index 000000000..4cde92fb6
+--- /dev/null
++++ b/packages/web/src/features/sports/colours.test.ts
+@@ -0,0 +1,34 @@
++/* eslint-disable lingui/no-unlocalized-strings -- colours to read */
++import { describe, expect, it } from 'vitest';
++import { paintsOf } from './colours';
++
++const side = (color?: string, altColor?: string) =>
++  ({ id: 'a', name: 'A', shortName: 'A', color, altColor }) as never;
++const backs = (home: never, away: never) =>
++  paintsOf({ home, away }).map((p) => p.back);
++
++describe('the colours of a game', () => {
++  it('keeps both where they are told apart', () => {
++    expect(backs(side('#e20520'), side('#144992', '#ffffff'))).toEqual([
++      '#e20520',
++      '#144992',
++    ]);
++  });
++  it('puts the away side in its other one where they clash', () => {
++    expect(backs(side('#d11317'), side('#da020e', '#ffffff'))[1]).toBe(
++      '#ffffff'
++    );
++    expect(backs(side('#d11317'), side('#da020e', '#c8102e'))[1]).toBe(
++      '#64748b'
++    );
++  });
++  it('writes in what reads on each', () => {
++    const texts = (a: string, b: string) =>
++      paintsOf({ home: side(a), away: side(b) }).map((p) => p.text);
++    expect(texts('#f5ae14', '#0a2343')).toEqual(['#0b0c0e', '#ffffff']);
++  });
++  it('has two for sides without any', () => {
++    const [a, b] = backs(side(), side());
++    expect(a).not.toBe(b);
++  });
++});
+diff --git a/packages/web/src/features/sports/colours.ts b/packages/web/src/features/sports/colours.ts
+new file mode 100644
+index 000000000..93edf8fd8
+--- /dev/null
++++ b/packages/web/src/features/sports/colours.ts
+@@ -0,0 +1,59 @@
++import type { GameSide, SportsGame } from '@aiostreams/core';
++
++/** What a side's half is painted in, and what reads on it. */
++export interface Paint {
++  back: string;
++  text: string;
++}
++
++const LIGHT = '#ffffff';
++const DARK = '#0b0c0e';
++/** For a side the feed has no colour of. */
++const PLAIN = ['#374151', '#64748b'];
++/** Any closer, and two halves look like one. */
++const APART = 90;
++
++const parts = (hex: string) =>
++  [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
++
++function brightness(hex: string): number {
++  const [r, g, b] = parts(hex).map((v) => {
++    const s = v / 255;
++    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
++  });
++  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
++}
++
++/** As the eye has it, which tells greens apart best and blues least. */
++function apart(a: string, b: string): number {
++  const [x, y] = [parts(a), parts(b)];
++  const mean = (x[0] + y[0]) / 2;
++  const [r, g, bl] = x.map((v, i) => (v - y[i]) ** 2);
++  return Math.sqrt(
++    (2 + mean / 256) * r + 4 * g + (2 + (255 - mean) / 256) * bl
++  );
++}
++
++const paint = (back: string): Paint => ({
++  back,
++  text: brightness(back) > 0.179 ? DARK : LIGHT,
++});
++
++const coloursOf = (side: GameSide | undefined, plain: string) => [
++  ...[side?.color, side?.altColor].filter((c) => c !== undefined),
++  plain,
++];
++
++/** Both halves, the away side in its other colour where the first ones clash. */
++export function paintsOf({
++  home,
++  away,
++}: Pick<SportsGame, 'home' | 'away'>): [Paint, Paint] {
++  const [own] = coloursOf(home, PLAIN[0]);
++  const others = coloursOf(away, PLAIN[1]);
++  const other =
++    others.find((c) => apart(own, c) > APART) ??
++    // Nothing but the plain one, and it is as close.
++    PLAIN[0];
++  return [paint(own), paint(other)];
++}
 diff --git a/packages/web/src/features/sports/days.ts b/packages/web/src/features/sports/days.ts
 new file mode 100644
-index 000000000..adf9d4a04
+index 000000000..009bc6fbc
 --- /dev/null
 +++ b/packages/web/src/features/sports/days.ts
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,24 @@
 +import { t } from '@lingui/core/macro';
 +import { dayLabel } from '@/lib/format';
++
++/** What a week of games is, around today. */
++export const DAYS_BACK = 1;
++export const DAYS_AHEAD = 6;
 +
 +/** Midnight that many days from today, in the viewer's own time. */
 +export function dayAt(offset: number): number {
@@ -3432,10 +3711,10 @@ index 000000000..34d7f8ccc
 +}
 diff --git a/packages/web/src/features/sports/home-row.tsx b/packages/web/src/features/sports/home-row.tsx
 new file mode 100644
-index 000000000..4a38cd970
+index 000000000..f38c055de
 --- /dev/null
 +++ b/packages/web/src/features/sports/home-row.tsx
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,185 @@
 +import { t } from '@lingui/core/macro';
 +import { Trans } from '@lingui/react/macro';
 +import React from 'react';
@@ -3451,7 +3730,8 @@ index 000000000..4a38cd970
 +import { GameCard } from '@/app/sports/_components/game-card';
 +import { useLiveTvView } from '@/lib/jellyfin/queries';
 +import { navigate, to } from '@/lib/paths';
-+import { dayName, dayOffset } from './days';
++import { dayAt, dayName, dayOffset, DAYS_AHEAD, DAYS_BACK } from './days';
++import { NEXT, useFilled, useLaterGames } from './later';
 +import { usePins } from './pins';
 +import { useSportsPrefs } from './prefs';
 +import { soonest } from './soonest';
@@ -3482,14 +3762,12 @@ index 000000000..4a38cd970
 +    follows.teams.length +
 +    follows.leagues.length +
 +    (follows.names?.length ?? 0);
-+  return any && prefs.homeHours ? (
-+    <FollowedGames hours={prefs.homeHours} />
-+  ) : null;
++  return any && prefs.homeHours ? <FollowedGames /> : null;
 +}
 +
 +const NONE: string[] = [];
 +
-+function FollowedGames({ hours }: { hours: number }) {
++function FollowedGames() {
 +  const shown = useSportsShown();
 +  // Its place is kept from the start, or a remote would land on the row under it.
 +  const deciding = useLiveTvView().isLoading;
@@ -3507,24 +3785,24 @@ index 000000000..4a38cd970
 +  const hour = Math.floor(now / HOUR_MS) * HOUR_MS;
 +  const from = hour - BEGAN_MS;
 +  const middle = from + PART_MS;
-+  const more = hours > 24;
-+  const first = useGames(asked, from, middle, names);
-+  const second = useGames(
-+    more ? asked : NONE,
-+    middle,
-+    middle + PART_MS,
-+    more ? names : NONE
-+  );
++  const end = middle + PART_MS;
++  // As My sports asks for it, so either has it ready for the other.
++  const week = useGames(asked, dayAt(-DAYS_BACK), dayAt(DAYS_AHEAD), names);
++  // Names are only found a day of guides at a time.
++  const tomorrow = useGames(NONE, middle, end, names);
++  const later = useLaterGames([asked], !!week.data);
 +  const games = soonest(
-+    [...(first.data?.games ?? []), ...(second.data?.games ?? [])].filter(
++    [
++      ...(week.data?.games ?? []),
++      ...(tomorrow.data?.games ?? []),
++      ...later.games,
++    ].filter(
 +      (game) =>
 +        mine(game) ||
 +        follows.leagues.includes(game.league) ||
 +        !leagues?.some((l) => l.id === game.league)
 +    ),
-+    mine,
-+    now,
-+    now + hours * HOUR_MS
++    now
 +  );
 +  // Only the leagues that play, as reading guides is the slow part.
 +  const playing = (after: number, before: number) => [
@@ -3535,7 +3813,7 @@ index 000000000..4a38cd970
 +    ),
 +  ];
 +  const near = playing(0, middle);
-+  const far = playing(middle, Infinity);
++  const far = playing(middle, end);
 +  const known = (ids: string[]) =>
 +    ids.filter((id) => leagues?.some((l) => l.id === id));
 +  const today = useGameChannels(
@@ -3544,20 +3822,27 @@ index 000000000..4a38cd970
 +    middle,
 +    near.length ? names : NONE
 +  );
-+  const later = useGameChannels(
++  const next = useGameChannels(
 +    known(far),
 +    middle,
-+    middle + PART_MS,
++    end,
 +    far.length ? names : NONE
 +  );
++  // Beyond those two days no guide is read yet.
++  const foundFor = (game: SportsGame) =>
++    game.start < middle ? today : game.start < end ? next : undefined;
 +  const channelsOf = (game: SportsGame) =>
-+    (game.start < middle ? today : later).data?.matches[game.id];
-+  const looking = (game: SportsGame) =>
-+    (game.start < middle ? today : later).isLoading;
++    foundFor(game)?.data?.matches[game.id];
++  const looking = (game: SportsGame) => !!foundFor(game)?.isLoading;
 +  const listed = games.filter(
 +    (game) =>
-+      !prefs.onlyOnMine || mine(game) || looking(game) || !!channelsOf(game)
++      !prefs.onlyOnMine ||
++      mine(game) ||
++      !foundFor(game) ||
++      looking(game) ||
++      !!channelsOf(game)
 +  );
++  useFilled([{ leagues: asked, ahead: listed.length }], later);
 +  const open = (game: SportsGame) =>
 +    navigate(to.sports('mine', { game: game.id }));
 +  const press = (game: SportsGame) => {
@@ -3578,9 +3863,11 @@ index 000000000..4a38cd970
 +      loading={
 +        deciding ||
 +        leaguesQuery.isLoading ||
-+        first.isLoading ||
-+        second.isLoading
++        week.isLoading ||
++        // Nothing this week, but there may be after it.
++        (!listed.length && later.busy(asked))
 +      }
++      loadingMore={listed.length < NEXT && later.busy(asked)}
 +      action={
 +        <Button
 +          size="sm"
@@ -3593,14 +3880,12 @@ index 000000000..4a38cd970
 +        </Button>
 +      }
 +    >
-+      {listed.map((game) => (
++      {listed.slice(0, NEXT).map((game) => (
 +        <GameCard
 +          key={game.id}
 +          game={game}
 +          league={leagues?.find((l) => l.id === game.league)}
-+          leagueLogo={
-+            first.data?.logos[game.league] ?? second.data?.logos[game.league]
-+          }
++          leagueLogo={week.data?.logos[game.league]}
 +          day={dayName(dayOffset(game.start))}
 +          channels={channelsOf(game)}
 +          looking={looking(game)}
@@ -3617,14 +3902,14 @@ index 000000000..4a38cd970
 +}
 diff --git a/packages/web/src/features/sports/hub.test.ts b/packages/web/src/features/sports/hub.test.ts
 new file mode 100644
-index 000000000..1d3cf7973
+index 000000000..3f3a3803c
 --- /dev/null
 +++ b/packages/web/src/features/sports/hub.test.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,77 @@
 +/* eslint-disable lingui/no-unlocalized-strings -- names and scores to read */
 +import { describe, expect, it } from 'vitest';
 +import { holdBack, type Held } from './hold-back';
-+import { soonest } from './soonest';
++import { soonest, upTo } from './soonest';
 +import { scored, type Scores } from './scoring';
 +import type { SportsGame } from '@aiostreams/core';
 +
@@ -3674,9 +3959,8 @@ index 000000000..1d3cf7973
 +  const H = 3_600_000;
 +  const at = (id: string, hours: number, state = 'pre') =>
 +    ({ ...game('0', '0'), id, state, start: hours * H }) as SportsGame;
-+  const ids = (games: SportsGame[], mine = (_: SportsGame) => false) =>
-+    soonest(games, mine, 0, 48 * H).map((g) => g.id);
-+  it('has what is on first, then what is next, and nothing over or far off', () => {
++  const ids = (games: SportsGame[]) => soonest(games, 0).map((g) => g.id);
++  it('has what is on first, then all that is to come, and nothing over or off', () => {
 +    expect(
 +      ids([
 +        at('late', 40),
@@ -3687,16 +3971,139 @@ index 000000000..1d3cf7973
 +        at('soon', 2),
 +        { ...at('off', 3), off: true },
 +      ])
-+    ).toEqual(['on', 'soon', 'late']);
-+  });
-+  it("keeps followed teams' games when there are too many", () => {
-+    const many = Array.from({ length: 40 }, (_, i) => at(`g${i}`, i + 1));
-+    const kept = ids(many, (g) => g.id === 'g39');
-+    expect(kept).toHaveLength(30);
-+    expect(kept[0]).toBe('g0');
-+    expect(kept.at(-1)).toBe('g39');
++    ).toEqual(['on', 'soon', 'late', 'far']);
 +  });
 +});
++
++describe("a league's row", () => {
++  it('has so many to come, and what is over without counting it', () => {
++    const list = ['post', 'post', 'in', 'pre', 'pre', 'pre'].map(
++      (state, i) => ({ id: String(i), state, off: i === 3 }) as SportsGame
++    );
++    expect(upTo(list, 2).map((g) => g.id)).toEqual(['0', '1', '2', '4']);
++  });
++});
+diff --git a/packages/web/src/features/sports/later.ts b/packages/web/src/features/sports/later.ts
+new file mode 100644
+index 000000000..94d899546
+--- /dev/null
++++ b/packages/web/src/features/sports/later.ts
+@@ -0,0 +1,115 @@
++import React from 'react';
++import { useQueries, type UseQueryResult } from '@tanstack/react-query';
++import type { SportsGame } from '@aiostreams/core';
++import { useSession } from '@/lib/jellyfin/session';
++import { useKey } from '@/lib/jellyfin/queries';
++import { dayAt, DAYS_AHEAD } from './days';
++import { askSports } from './relay';
++
++/*
++ * Games after the coming week, a month at a time and only for a row that
++ * hasn't its share of them yet: the feed turns away whoever asks for a season
++ * of every league at once.
++ */
++
++const MONTHS = 12;
++/** Games to come that a row shows. */
++export const NEXT = 10;
++const FRESH_MS = 30 * 60_000;
++
++/** The month that many ahead, the first of them from where the week ends. */
++export function monthAt(ahead: number, week = dayAt(DAYS_AHEAD)) {
++  const start = new Date(week);
++  const first = (n: number) =>
++    new Date(start.getFullYear(), start.getMonth() + n, 1).getTime();
++  return { from: ahead ? first(ahead) : week, to: first(ahead + 1) };
++}
++
++const allOf = (results: UseQueryResult<SportsGame[]>[]) => ({
++  lists: results.map((r) => r.data),
++  waiting: results.map((r) => r.isLoading),
++});
++
++const idsOf = (leagues: string[]) =>
++  [...new Set(leagues.filter((id) => !id.startsWith('guide/')))].sort().join();
++
++export interface LaterRow {
++  /** Where its games are looked for. */
++  leagues: string[];
++  /** Games it has that are still to come. */
++  ahead: number;
++}
++
++/** `groups` are the leagues of each row, `on` once the week itself is known. */
++export function useLaterGames(groups: string[][], on: boolean) {
++  const { client } = useSession();
++  const key = useKey();
++  const [depths, setDepths] = React.useState<Record<string, number>>({});
++  const all = on ? [...new Set(groups.map(idsOf))].filter(Boolean) : [];
++  const asked = all.flatMap((ids) =>
++    Array.from({ length: depths[ids] ?? 0 }, (_, i) => ({ ids, i }))
++  );
++  const { lists, waiting } = useQueries({
++    queries: asked.map(({ ids, i }) => {
++      const { from, to } = monthAt(i);
++      return {
++        queryKey: [...key, 'sports-later', ids, from, to],
++        queryFn: async ({ signal }: { signal: AbortSignal }) =>
++          (
++            await askSports<{ games: SportsGame[] }>(
++              client,
++              '/AIOStreams/Sports/Games',
++              {
++                Leagues: ids,
++                From: new Date(from).toISOString(),
++                To: new Date(to).toISOString(),
++              },
++              signal
++            )
++          ).games,
++        staleTime: FRESH_MS,
++        // One put off or moved shows so without the page being opened again.
++        refetchInterval: FRESH_MS,
++        retry: 1,
++      };
++    }),
++    combine: allOf,
++  });
++  const games = React.useMemo(() => lists.flatMap((l) => l ?? []), [lists]);
++  const busy = (leagues: string[]) => {
++    const ids = idsOf(leagues);
++    // About to be looked at, where nothing has been yet.
++    if (all.includes(ids) && !depths[ids]) return true;
++    return asked.some((a, i) => a.ids === ids && waiting[i]);
++  };
++  /** Looks a month further for these, unless it is or has all there is. */
++  const further = (leagues: string[]) => {
++    const ids = idsOf(leagues);
++    const depth = depths[ids] ?? 0;
++    if (!all.includes(ids) || depth >= MONTHS || (depth && busy(leagues)))
++      return;
++    setDepths((now) => ({ ...now, [ids]: Math.max(now[ids] ?? 0, depth + 1) }));
++  };
++  return { games, busy, further };
++}
++
++/** Looks further for the rows that are still short of games. */
++export function useFilled(
++  rows: LaterRow[],
++  { further }: ReturnType<typeof useLaterGames>
++) {
++  React.useEffect(() => {
++    for (const { leagues, ahead } of rows) if (ahead < NEXT) further(leagues);
++  });
++}
++
++/** Both lists, each game once, in the order they are played. */
++export function withLater(
++  near: SportsGame[],
++  later: SportsGame[]
++): SportsGame[] {
++  const seen = new Set<string>();
++  return [...near, ...later]
++    .filter((g) => !seen.has(g.id) && !!seen.add(g.id))
++    .sort((a, b) => a.start - b.start);
++}
 diff --git a/packages/web/src/features/sports/league-logo.tsx b/packages/web/src/features/sports/league-logo.tsx
 new file mode 100644
 index 000000000..e852c6164
@@ -3939,10 +4346,10 @@ index 000000000..64fb2889e
 +}
 diff --git a/packages/web/src/features/sports/prefs.ts b/packages/web/src/features/sports/prefs.ts
 new file mode 100644
-index 000000000..e8c96eed0
+index 000000000..c1818ba11
 --- /dev/null
 +++ b/packages/web/src/features/sports/prefs.ts
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,66 @@
 +import { useSession } from '@/lib/jellyfin/session';
 +import { viewerRegion } from './region';
 +import { kept, keptHere, useKept } from '@/lib/kept';
@@ -3964,12 +4371,11 @@ index 000000000..e8c96eed0
 +  onlyOnMine: boolean;
 +  /** Of channels with the same picture, those whose names begin with this go first, as UK. */
 +  region: string;
-+  /** How far ahead home's row looks, in hours; 0 for no row. */
++  /** 0 for no row on home. It was once how many hours ahead the row looked. */
 +  homeHours: number;
 +}
 +
 +export const DELAYS = [0, 15, 30, 60, 120, 180, 300];
-+export const HOME_HOURS = [48, 24, 0];
 +export const LEADS = [1, 5, 10, 15, 30, 60];
 +const DEFAULTS: SportsPrefs = {
 +  scoreDelay: 30,
@@ -4188,31 +4594,22 @@ index 000000000..ac6cfaeed
 +}
 diff --git a/packages/web/src/features/sports/soonest.ts b/packages/web/src/features/sports/soonest.ts
 new file mode 100644
-index 000000000..9bcb7f2d4
+index 000000000..d01ed42fa
 --- /dev/null
 +++ b/packages/web/src/features/sports/soonest.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,26 @@
 +import type { SportsGame } from '@aiostreams/core';
 +
-+const MOST = 30;
-+
-+/** What is on, then what starts before `until`; too many leave out those of teams not followed, the latest first. */
-+export function soonest(
-+  games: SportsGame[],
-+  mine: (game: SportsGame) => boolean,
-+  now: number,
-+  until: number
-+): SportsGame[] {
++/** What is on, then everything still to come, the soonest first. */
++export function soonest(games: SportsGame[], now: number): SportsGame[] {
 +  const seen = new Set<string>();
-+  const soon = games
++  return games
 +    .filter(
 +      (g) =>
 +        !g.off &&
 +        // One whose start just passed is about to be told as on.
 +        (g.state === 'in' ||
-+          (g.state === 'pre' &&
-+            g.start > now - 3_600_000 &&
-+            g.start < until)) &&
++          (g.state === 'pre' && g.start > now - 3_600_000)) &&
 +        !seen.has(g.id) &&
 +        !!seen.add(g.id)
 +    )
@@ -4220,10 +4617,12 @@ index 000000000..9bcb7f2d4
 +      (a, b) =>
 +        Number(b.state === 'in') - Number(a.state === 'in') || a.start - b.start
 +    );
-+  let extra = soon.length - MOST;
-+  if (extra <= 0) return soon;
-+  const kept = [...soon].reverse().filter((g) => mine(g) || extra-- <= 0);
-+  return kept.reverse().slice(0, MOST);
++}
++
++/** Up to so many that are on or to come, with those already over before them. */
++export function upTo(games: SportsGame[], most: number): SportsGame[] {
++  let ahead = 0;
++  return games.filter((g) => g.state === 'post' || (!g.off && ahead++ < most));
 +}
 diff --git a/packages/web/src/features/sports/sports-host.tsx b/packages/web/src/features/sports/sports-host.tsx
 new file mode 100644

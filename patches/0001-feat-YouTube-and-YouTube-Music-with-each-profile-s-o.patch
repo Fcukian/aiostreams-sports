@@ -1,17 +1,17 @@
-From 17e4ad6043482d3e434cc2cb657588a9265bd7fb Mon Sep 17 00:00:00 2001
+From 2bc306f7a0b13e8fa36917fab23c070a55351c38 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:52 +0000
 Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  account
 
 ---
- .../io/github/viren070/aiostreams/YouTube.kt  |  82 ++-
+ .../io/github/viren070/aiostreams/YouTube.kt  |  98 ++-
  .../core/src/jellyfin/music-charts.test.ts    |  37 ++
  packages/core/src/jellyfin/music-charts.ts    |  89 +++
  packages/core/src/jellyfin/youtube.ts         |  48 ++
- packages/desktop/core/src/youtube.rs          | 130 ++++
+ packages/desktop/core/src/youtube.rs          | 167 ++++-
  .../server/src/routes/jellyfin/youtube.ts     |  76 +++
- packages/web/src/app/link/page.tsx            |  50 ++
+ packages/web/src/app/link/page.tsx            |  84 ++-
  packages/web/src/app/music/page.tsx           | 606 ++++++++++++++++++
  packages/web/src/app/youtube/page.tsx         | 454 +++++++++++++
  packages/web/src/components/list-end.tsx      |  40 ++
@@ -30,7 +30,7 @@ Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  packages/web/src/features/music/parse.test.ts | 388 +++++++++++
  packages/web/src/features/music/parse.ts      | 510 +++++++++++++++
  packages/web/src/features/music/parts.tsx     | 250 ++++++++
- packages/web/src/features/music/player.tsx    | 306 +++++++++
+ packages/web/src/features/music/player.tsx    | 315 +++++++++
  packages/web/src/features/music/plays.ts      |  81 +++
  packages/web/src/features/music/queue.ts      | 205 ++++++
  packages/web/src/features/music/songs.ts      | 132 ++++
@@ -40,7 +40,11 @@ Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  .../web/src/features/youtube/parse.test.ts    | 219 +++++++
  packages/web/src/features/youtube/parse.ts    | 338 ++++++++++
  packages/web/src/lib/hosts/shell/youtube.ts   |  12 +-
- 35 files changed, 6937 insertions(+), 2 deletions(-)
+ packages/web/src/lib/hosts/youtube.ts         |  15 +-
+ .../src/lib/playback/original-audio.test.ts   |  26 +
+ .../web/src/lib/playback/original-audio.ts    |  23 +
+ packages/web/src/lib/playback/stream.ts       |  10 +-
+ 39 files changed, 7081 insertions(+), 28 deletions(-)
  create mode 100644 packages/core/src/jellyfin/music-charts.test.ts
  create mode 100644 packages/core/src/jellyfin/music-charts.ts
  create mode 100644 packages/core/src/jellyfin/youtube.ts
@@ -72,9 +76,11 @@ Subject: [PATCH 1/8] feat: YouTube and YouTube Music, with each profile's own
  create mode 100644 packages/web/src/features/youtube/lists.ts
  create mode 100644 packages/web/src/features/youtube/parse.test.ts
  create mode 100644 packages/web/src/features/youtube/parse.ts
+ create mode 100644 packages/web/src/lib/playback/original-audio.test.ts
+ create mode 100644 packages/web/src/lib/playback/original-audio.ts
 
 diff --git a/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt b/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
-index 145d2056b..5effb1232 100644
+index 145d2056b..bdff8dbfb 100644
 --- a/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
 +++ b/packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/YouTube.kt
 @@ -2,6 +2,7 @@ package io.github.viren070.aiostreams
@@ -171,7 +177,30 @@ index 145d2056b..5effb1232 100644
  
      private fun ask(client: Client, videoId: String): Stream? {
          var visitor: String? = null
-@@ -115,6 +185,16 @@ class YouTube(private val send: (JsonObject) -> Unit) {
+@@ -72,13 +142,15 @@ class YouTube(private val send: (JsonObject) -> Unit) {
+     }
+ 
+     /** The original audio's language, which a manifest with dubs doesn't mark. */
+-    private fun originalLanguage(streaming: JsonObject): String? =
+-        (streaming["adaptiveFormats"] as? JsonArray)?.firstNotNullOfOrNull { format ->
+-            val track = (format as? JsonObject)?.get("audioTrack") as? JsonObject
+-            // Such as `en-US.4`.
+-            track?.takeIf { it["audioIsDefault"]?.jsonPrimitive?.booleanOrNull == true }
+-                ?.get("id")?.jsonPrimitive?.contentOrNull?.substringBefore('.')
+-        }
++    private fun originalLanguage(streaming: JsonObject): String? {
++        val tracks = (streaming["adaptiveFormats"] as? JsonArray).orEmpty()
++            .mapNotNull { (it as? JsonObject)?.get("audioTrack") as? JsonObject }
++        // The default can be a dub, where YouTube takes the viewer to want one.
++        val track = tracks.find { it["displayName"]?.jsonPrimitive?.contentOrNull?.contains("original", ignoreCase = true) == true }
++            ?: tracks.find { it["audioIsDefault"]?.jsonPrimitive?.booleanOrNull == true }
++        // Such as `en-US.4`.
++        return track?.get("id")?.jsonPrimitive?.contentOrNull?.substringBefore('.')
++    }
+ 
+     private fun player(client: Client, videoId: String, visitor: String?): JsonObject {
+         val body = buildJsonObject {
+@@ -115,6 +187,16 @@ class YouTube(private val send: (JsonObject) -> Unit) {
  
      private companion object {
          const val TAG = "youtube"
@@ -381,7 +410,7 @@ index 000000000..da40aa935
 +export const forgetYouTubeAccount = (scope: WatchScope): Promise<void> =>
 +  JellyfinRepository.setDisplayPrefs(scope, PREF, PREF, {});
 diff --git a/packages/desktop/core/src/youtube.rs b/packages/desktop/core/src/youtube.rs
-index 4c33d343c..d0e97f642 100644
+index 4c33d343c..84831a7f3 100644
 --- a/packages/desktop/core/src/youtube.rs
 +++ b/packages/desktop/core/src/youtube.rs
 @@ -49,6 +49,106 @@ const CLIENTS: &[Client] = &[
@@ -491,7 +520,33 @@ index 4c33d343c..d0e97f642 100644
  pub struct Stream {
      pub url: String,
      pub original_language: Option<String>,
-@@ -261,3 +361,33 @@ fn player(
+@@ -112,11 +212,20 @@ fn ask(agent: &ureq::Agent, client: &Client, video_id: &str) -> Result<Option<St
+ 
+ /// The original audio's id, such as `en-US.4`, which a manifest with dubs doesn't mark.
+ fn original_audio(streaming: &Value) -> Option<&str> {
+-    streaming["adaptiveFormats"]
+-        .as_array()?
+-        .iter()
+-        .map(|format| &format["audioTrack"])
+-        .find(|track| track["audioIsDefault"] == true)?["id"]
++    let formats = streaming["adaptiveFormats"].as_array()?;
++    let track = |fits: fn(&Value) -> bool| {
++        formats
++            .iter()
++            .map(|format| &format["audioTrack"])
++            .find(|track| fits(track))
++    };
++    // The default can be a dub, where YouTube takes the viewer to want one.
++    track(|t| {
++        t["displayName"]
++            .as_str()
++            .is_some_and(|name| name.to_lowercase().contains("original"))
++    })
++    .or_else(|| track(|t| t["audioIsDefault"] == true))?["id"]
+         .as_str()
+ }
+ 
+@@ -261,3 +370,51 @@ fn player(
          .map_err(|e| e.to_string())?;
      serde_json::from_str(&text).map_err(|e| e.to_string())
  }
@@ -517,6 +572,24 @@ index 4c33d343c..d0e97f642 100644
 +        for path in ["/watch?v=1", "/tv@evil.com", "//evil.com/", "/s/../o", "tv"] {
 +            assert_eq!(url(path), None, "{path}");
 +        }
++    }
++
++    #[test]
++    fn finds_the_original_audio_among_dubs() {
++        let track = |id: &str, name: &str, default: bool| json!({ "audioTrack": { "id": id, "displayName": name, "audioIsDefault": default } });
++        let formats = |tracks: Vec<Value>| json!({ "adaptiveFormats": tracks });
++        let dubbed = formats(vec![
++            json!({ "itag": 137 }),
++            track("hi.10", "Hindi", true),
++            track("en.4", "English original", false),
++        ]);
++        assert_eq!(original_audio(&dubbed), Some("en.4"));
++        let unnamed = formats(vec![
++            track("hi.10", "Hindi", false),
++            track("en.4", "English", true),
++        ]);
++        assert_eq!(original_audio(&unnamed), Some("en.4"));
++        assert_eq!(original_audio(&json!({})), None);
 +    }
 +
 +    #[test]
@@ -608,10 +681,32 @@ index 000000000..180b56a47
 +
 +export default router;
 diff --git a/packages/web/src/app/link/page.tsx b/packages/web/src/app/link/page.tsx
-index d50473a8d..319cecc7f 100644
+index d50473a8d..37c9b5e4c 100644
 --- a/packages/web/src/app/link/page.tsx
 +++ b/packages/web/src/app/link/page.tsx
-@@ -106,6 +106,8 @@ export function LinkPage({
+@@ -10,18 +10,19 @@ import {
+   type PlaybackPrefs,
+ } from '@/lib/jellyfin/user-config';
+ import type { BaseItemDto, SourceInfo } from '@/lib/jellyfin/types';
+-import { currentHost } from '@/lib/hosts';
++import { currentHost, type YouTubeStream } from '@/lib/hosts';
+ import { useAppPip } from '@/lib/hosts/shell/pip';
+ import { useAction } from '@/lib/input';
+ import { settings, useSetting } from '@/lib/settings';
+ import { navigate, to } from '@/lib/paths';
+-import { endNowPlaying } from '@/lib/playback/now-playing';
++import { endNowPlaying, useNowPlaying } from '@/lib/playback/now-playing';
+ import {
+   canMinimise,
+   closePlayback,
+   minimisePlayback,
+   stopPlayback,
+ } from '@/lib/playback/session';
++import { asMade } from '@/lib/playback/original-audio';
+ import { useYouTubeStream } from '@/lib/playback/stream';
+ import { usePlayer } from '@/lib/playback/use-player';
+ import type { EngineFactory } from '@/lib/playback/engine';
+@@ -106,6 +107,8 @@ export function LinkPage({
            view={view}
          />
        );
@@ -620,10 +715,21 @@ index d50473a8d..319cecc7f 100644
      if (link.kind === 'youtube')
        return <YouTubeLink id={link.id} name={link.name} view={view} />;
      if (engineSource)
-@@ -205,6 +207,54 @@ function YouTubeLink({
-   return <LinkPlayer name={name} url={stream.data} view={view} />;
- }
- 
+@@ -202,7 +205,62 @@ function YouTubeLink({
+       </Unplayed>
+     );
+   }
+-  return <LinkPlayer name={name} url={stream.data} view={view} />;
++  return (
++    <LinkPlayer
++      name={name}
++      url={stream.data.url}
++      youTube={stream.data}
++      view={view}
++    />
++  );
++}
++
 +/** YouTube's own player, as its streams open for no other page. */
 +function YouTubeEmbed({
 +  id,
@@ -670,11 +776,49 @@ index d50473a8d..319cecc7f 100644
 +      </div>
 +    </Unplayed>
 +  );
-+}
-+
- const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+ }
  
- /** Opens the release in the app's engine, asking which file where it holds several. */
+ const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+@@ -373,15 +431,25 @@ interface LinkPlayerProps {
+   /** The app's engine serving it, whose stats get a page. */
+   stream?: EngineStream;
+   startMs?: number;
++  /** Where it is a YouTube video, which can come dubbed. */
++  youTube?: YouTubeStream;
+   view: LinkView;
+   /** Loads it again from there. */
+   onReload?(positionMs: number): void;
+ }
+ 
+ function LinkPlayer(props: LinkPlayerProps) {
+-  const prefs = usePlaybackPrefs();
+-  if (prefs.isLoading) return <Waiting name={props.name} view={props.view} />;
+-  return <PlayedLink {...props} prefs={prefs.prefs} />;
++  const { prefs, isLoading } = usePlaybackPrefs();
++  const { youTube } = props;
++  const played = React.useMemo(
++    () =>
++      youTube
++        ? asMade(prefs, youTube.originalLanguage, navigator.language)
++        : prefs,
++    [prefs, youTube]
++  );
++  if (isLoading) return <Waiting name={props.name} view={props.view} />;
++  return <PlayedLink {...props} prefs={played} />;
+ }
+ 
+ /** The host's player beneath the page, else the page's own video, behind the title until the first frame. */
+@@ -429,6 +497,10 @@ function PlayedLink({
+     [stream, onReload, position]
+   );
+   useKeepAwake(player, !hostPlayer);
++  // Without being told, a TV takes it that nothing plays, and its screensaver
++  // comes over the video. It has no id, being nothing of the server's.
++  const told = React.useMemo(() => ({ ...item, Id: '' }), [item]);
++  useNowPlaying(told, player, { onStop: view.stop });
+   const { started, error } = player.state;
+   const pip = useAppPip();
+   const failure = error ?? '';
 diff --git a/packages/web/src/app/music/page.tsx b/packages/web/src/app/music/page.tsx
 new file mode 100644
 index 000000000..39c42cf3e
@@ -5253,13 +5397,14 @@ index 000000000..f674cfa5f
 +}
 diff --git a/packages/web/src/features/music/player.tsx b/packages/web/src/features/music/player.tsx
 new file mode 100644
-index 000000000..507aa952e
+index 000000000..28490f9cb
 --- /dev/null
 +++ b/packages/web/src/features/music/player.tsx
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,315 @@
 +import React from 'react';
 +import { useQuery } from '@tanstack/react-query';
-+import { currentHost } from '@/lib/hosts';
++import { currentHost, type YouTubeStream } from '@/lib/hosts';
++import { asMade } from '@/lib/playback/original-audio';
 +import { useSession } from '@/lib/jellyfin/session';
 +import {
 +  usePlaybackPrefs,
@@ -5312,17 +5457,20 @@ index 000000000..507aa952e
 +/** One that was skipped sooner isn't one that was liked. */
 +const HEARD_MS = 30_000;
 +/** Streams found, for a song that is played again and the one that comes next. */
-+const found = new Map<string, { at: number; url: Promise<string | null> }>();
++const found = new Map<
++  string,
++  { at: number; stream: Promise<YouTubeStream | null> }
++>();
 +
-+function streamOf(id: string): Promise<string | null> {
++function streamOf(id: string): Promise<YouTubeStream | null> {
 +  const known = found.get(id);
-+  if (known && Date.now() - known.at < FRESH_MS) return known.url;
-+  const url = (currentHost().resolveYouTube?.(id) ?? Promise.resolve(null))
-+    .then((stream) => stream?.url ?? null)
-+    .catch(() => null);
-+  found.set(id, { at: Date.now(), url });
++  if (known && Date.now() - known.at < FRESH_MS) return known.stream;
++  const stream = (
++    currentHost().resolveYouTube?.(id) ?? Promise.resolve(null)
++  ).catch(() => null);
++  found.set(id, { at: Date.now(), stream });
 +  if (found.size > 50) found.delete(found.keys().next().value!);
-+  return url;
++  return stream;
 +}
 +
 +export const useVideoOf = (song: MusicItem | undefined, wanted: boolean) =>
@@ -5382,13 +5530,13 @@ index 000000000..507aa952e
 +  React.useEffect(() => {
 +    if (wanted) setId(wanted);
 +  }, [wanted]);
-+  const [stream, setStream] = React.useState<{ id: string; url: string }>();
++  const [stream, setStream] = React.useState<YouTubeStream & { id: string }>();
 +  React.useEffect(() => {
 +    if (!id) return;
 +    let over = false;
-+    void streamOf(id).then((url) => {
++    void streamOf(id).then((found) => {
 +      if (over) return;
-+      if (url) setStream({ id, url });
++      if (found) setStream({ ...found, id });
 +      // A clip that won't open leaves the song playing.
 +      else if (id === song.id) songOver(true);
 +      else setWatching(false);
@@ -5406,8 +5554,13 @@ index 000000000..507aa952e
 +    }, NEXT_MS);
 +    return () => clearTimeout(timer);
 +  }, []);
-+  const prefs = usePlaybackPrefs();
-+  if (!stream || prefs.isLoading) return null;
++  const { prefs, isLoading } = usePlaybackPrefs();
++  const language = stream?.originalLanguage;
++  const played = React.useMemo(
++    () => asMade(prefs, language, navigator.language),
++    [prefs, language]
++  );
++  if (!stream || isLoading) return null;
 +  return (
 +    <Playing
 +      key={stream.id}
@@ -5415,7 +5568,7 @@ index 000000000..507aa952e
 +      id={stream.id}
 +      url={stream.url}
 +      at={at}
-+      prefs={prefs.prefs}
++      prefs={played}
 +      watch={watch}
 +    />
 +  );
@@ -7276,6 +7429,134 @@ index d8158b23b..4d77f6daa 100644
 +  );
 +  return { status, body };
 +}
+diff --git a/packages/web/src/lib/hosts/youtube.ts b/packages/web/src/lib/hosts/youtube.ts
+index e9d6a0294..18b1ee121 100644
+--- a/packages/web/src/lib/hosts/youtube.ts
++++ b/packages/web/src/lib/hosts/youtube.ts
+@@ -54,7 +54,11 @@ interface StreamingData {
+   hlsManifestUrl?: string;
+   formats?: { url?: string }[];
+   adaptiveFormats?: {
+-    audioTrack?: { id?: string; audioIsDefault?: boolean };
++    audioTrack?: {
++      id?: string;
++      displayName?: string;
++      audioIsDefault?: boolean;
++    };
+   }[];
+ }
+ 
+@@ -66,9 +70,12 @@ interface Answer {
+ 
+ /** The original audio's language, which a manifest with dubs doesn't mark. */
+ function originalLanguage(streaming: StreamingData): string | undefined {
+-  const track = streaming.adaptiveFormats?.find(
+-    (format) => format.audioTrack?.audioIsDefault
+-  )?.audioTrack;
++  const tracks =
++    streaming.adaptiveFormats?.flatMap((f) => f.audioTrack ?? []) ?? [];
++  // The default can be a dub, where YouTube takes the viewer to want one.
++  const track =
++    tracks.find((t) => /\boriginal\b/i.test(t.displayName ?? '')) ??
++    tracks.find((t) => t.audioIsDefault);
+   // Such as `en-US.4`.
+   return track?.id?.split('.')[0];
+ }
+diff --git a/packages/web/src/lib/playback/original-audio.test.ts b/packages/web/src/lib/playback/original-audio.test.ts
+new file mode 100644
+index 000000000..5b42a0993
+--- /dev/null
++++ b/packages/web/src/lib/playback/original-audio.test.ts
+@@ -0,0 +1,26 @@
++/* eslint-disable lingui/no-unlocalized-strings -- the names of tests */
++import { expect, it } from 'vitest';
++import { asMade } from './original-audio';
++
++const NONE = { PlayDefaultAudioTrack: true };
++
++it('plays a video in the language it was made in, over a default dub', () => {
++  expect(asMade(NONE, 'en-US', 'en-GB')).toEqual({
++    AudioLanguages: ['en-US', 'en-GB'],
++    PlayDefaultAudioTrack: false,
++  });
++  // Not the dub in the viewer's own language either.
++  expect(
++    asMade({ AudioLanguages: ['eng'] }, 'es', 'en-GB').AudioLanguages?.[0]
++  ).toBe('es');
++});
++
++it("goes by the viewer's languages where the original isn't told", () => {
++  const { AudioLanguages: listed } = asMade(
++    { AudioLanguages: ['fre', 'eng'] },
++    undefined,
++    'en-GB'
++  );
++  expect(listed).toEqual(['fre', 'eng', 'en-GB']);
++  expect(asMade(NONE, undefined, 'en-GB').AudioLanguages).toEqual(['en-GB']);
++});
+diff --git a/packages/web/src/lib/playback/original-audio.ts b/packages/web/src/lib/playback/original-audio.ts
+new file mode 100644
+index 000000000..db6b43865
+--- /dev/null
++++ b/packages/web/src/lib/playback/original-audio.ts
+@@ -0,0 +1,23 @@
++import type { PlaybackPrefs } from '../jellyfin/user-config';
++
++/**
++ * Preferences that play a video as it was made: YouTube dubs some by machine,
++ * and marks one of those as the default. Without knowing which is the original,
++ * the viewer's own languages are the likeliest.
++ */
++export function asMade(
++  prefs: PlaybackPrefs,
++  original: string | undefined,
++  viewer: string
++): PlaybackPrefs {
++  const own = prefs.AudioLanguages?.length
++    ? prefs.AudioLanguages
++    : prefs.AudioLanguagePreference
++      ? [prefs.AudioLanguagePreference]
++      : [];
++  return {
++    ...prefs,
++    AudioLanguages: [...new Set([...(original ? [original] : own), viewer])],
++    PlayDefaultAudioTrack: false,
++  };
++}
+diff --git a/packages/web/src/lib/playback/stream.ts b/packages/web/src/lib/playback/stream.ts
+index ddbc345df..8f13d3404 100644
+--- a/packages/web/src/lib/playback/stream.ts
++++ b/packages/web/src/lib/playback/stream.ts
+@@ -1,6 +1,6 @@
+ import { useQuery } from '@tanstack/react-query';
+ import type { JellyfinClient } from '@/lib/jellyfin/client';
+-import { currentHost } from '@/lib/hosts';
++import { currentHost, type YouTubeStream } from '@/lib/hosts';
+ import type { SourceInfo } from '@/lib/jellyfin/types';
+ 
+ /**
+@@ -61,8 +61,8 @@ export const needsAppPlayer = (source: SourceInfo) =>
+   !!source.aiostreams?.torrent ||
+   !!requiredHeaders(source);
+ 
+-async function youTubeStream(id: string): Promise<string | null> {
+-  return (await currentHost().resolveYouTube?.(id))?.url ?? null;
++async function youTubeStream(id: string): Promise<YouTubeStream | null> {
++  return (await currentHost().resolveYouTube?.(id)) ?? null;
+ }
+ 
+ export async function playerUrl(
+@@ -71,7 +71,9 @@ export async function playerUrl(
+   source: SourceInfo
+ ): Promise<string | null> {
+   const id = source.aiostreams?.ytId;
+-  return id ? youTubeStream(id) : directUrl(client, itemId, source);
++  return id
++    ? ((await youTubeStream(id))?.url ?? null)
++    : directUrl(client, itemId, source);
+ }
+ 
+ /** Asked for on every play, as YouTube's links expire. */
 -- 
 2.43.0
 

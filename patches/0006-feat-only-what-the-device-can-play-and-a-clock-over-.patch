@@ -1,4 +1,4 @@
-From 05f8816fafee409c9c6602d51dd8a2608cb92a92 Mon Sep 17 00:00:00 2001
+From 459dae8f4530406a5a38166745b56d16a1e7b503 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:37:53 +0000
 Subject: [PATCH 6/8] feat: only what the device can play, and a clock over
@@ -13,26 +13,26 @@ Subject: [PATCH 6/8] feat: only what the device can play, and a clock over
  packages/desktop/app/src/main.rs              |   5 +
  packages/desktop/core/src/bridge.rs           |  12 ++
  packages/desktop/core/src/player.rs           |  20 +++
- .../server/src/routes/jellyfin/playback.ts    |  32 ++++-
- packages/web/src/app/player/page.tsx          |  52 ++++++--
- packages/web/src/app/settings/player.tsx      |  46 +++++++
- packages/web/src/features/player/controls.tsx |  56 ++++++++-
- packages/web/src/features/player/live.tsx     | 119 ++++++++++++++++--
+ .../server/src/routes/jellyfin/playback.ts    |  32 +++-
+ packages/web/src/app/player/page.tsx          |  54 +++++--
+ packages/web/src/app/settings/player.tsx      |  46 ++++++
+ packages/web/src/features/player/controls.tsx |  74 +++++++++-
+ packages/web/src/features/player/live.tsx     | 137 ++++++++++++++++--
  .../features/player/picture-in-picture.tsx    |   5 +-
  packages/web/src/lib/hosts/tizen/player.ts    |   2 +
  packages/web/src/lib/playback/controller.ts   |   4 +-
  packages/web/src/lib/playback/link-type.ts    |  13 ++
  packages/web/src/lib/playback/links.ts        |   3 +-
- .../web/src/lib/playback/live-recovery.ts     |  36 +++++-
+ .../web/src/lib/playback/live-recovery.ts     |  36 ++++-
  packages/web/src/lib/playback/picture-size.ts |  11 ++
  .../src/lib/playback/resolution-limit.test.ts |  26 ++++
- .../web/src/lib/playback/resolution-limit.ts  |  15 +++
- packages/web/src/lib/playback/session.ts      |  15 +++
+ .../web/src/lib/playback/resolution-limit.ts  |  15 ++
+ packages/web/src/lib/playback/session.ts      |  15 ++
  packages/web/src/lib/playback/sources.ts      |  18 ++-
  packages/web/src/lib/playback/use-player.ts   |   5 +-
- packages/web/src/lib/playback/video.ts        |  24 ++--
+ packages/web/src/lib/playback/video.ts        |  24 ++-
  packages/web/src/lib/playback/webgpu.ts       |   4 +-
- 27 files changed, 512 insertions(+), 52 deletions(-)
+ 27 files changed, 543 insertions(+), 59 deletions(-)
  create mode 100644 packages/android/app/src/main/kotlin/io/github/viren070/aiostreams/VideoLimits.kt
  create mode 100644 packages/web/src/lib/playback/link-type.ts
  create mode 100644 packages/web/src/lib/playback/picture-size.ts
@@ -286,7 +286,7 @@ index d06db9eac..6fafdd2b2 100644
    // A version the memo has plays without a new search.
    const named = loc.requestedMsid;
 diff --git a/packages/web/src/app/player/page.tsx b/packages/web/src/app/player/page.tsx
-index 4d0a415c4..6c41521c3 100644
+index 4d0a415c4..620be7620 100644
 --- a/packages/web/src/app/player/page.tsx
 +++ b/packages/web/src/app/player/page.tsx
 @@ -4,6 +4,13 @@ import React from 'react';
@@ -324,6 +324,15 @@ index 4d0a415c4..6c41521c3 100644
    const channel = item.data?.Type === 'TvChannel';
    const gone =
      !playing &&
+@@ -340,7 +352,7 @@ export function PlayerPage({
+       prefs: withRememberedPick(playback.prefs, picks.data, item.data),
+       launched: player.kind === 'launched' ? player : undefined,
+       local,
+-      youTube: youTube.data ?? undefined,
++      youTube: youTube.data?.url,
+       engine: opened ? { url: opened.url, stream: opened.stream } : undefined,
+     });
+   }
 @@ -471,17 +483,35 @@ function useNextLiveVersion(
    source: SourceInfo,
    playlist?: string
@@ -476,7 +485,7 @@ index 20e6a1cf9..831c369fd 100644
          side="right"
          label={t`Seek bar previews`}
 diff --git a/packages/web/src/features/player/controls.tsx b/packages/web/src/features/player/controls.tsx
-index 3c56c974a..d1e3089cb 100644
+index 3c56c974a..c7a464b65 100644
 --- a/packages/web/src/features/player/controls.tsx
 +++ b/packages/web/src/features/player/controls.tsx
 @@ -1,3 +1,5 @@
@@ -485,7 +494,37 @@ index 3c56c974a..d1e3089cb 100644
  import { plural, t } from '@lingui/core/macro';
  import { Trans } from '@lingui/react/macro';
  import React from 'react';
-@@ -232,6 +234,11 @@ export function PlayerControls({
+@@ -142,7 +144,11 @@ export function PlayerControls({
+   const root = React.useRef<HTMLDivElement>(null);
+   const bottomBar = React.useRef<HTMLDivElement>(null);
+   // Where no pause screen takes over, the controls stay while paused.
+-  const rest = useIdle(IDLE_MS, () => state.paused && !pauseScreenFits);
++  const rest = useIdle(
++    IDLE_MS,
++    () => state.paused && !pauseScreenFits,
++    !tv || showAtOpen
++  );
+   const { wake, hide, soon, brief } = rest;
+   const [shown] = React.useState(() => createLive(false));
+   // Some TVs' web views report a coarse pointer.
+@@ -203,10 +209,14 @@ export function PlayerControls({
+   // The video appears without the controls, unless it opens paused.
+   const [wakeFirst] = React.useState(showAtOpen && ready);
+   React.useEffect(() => {
+-    if (!ready || latest.current.state.paused) return;
++    if (!ready) return;
++    if (latest.current.state.paused) {
++      if (tv) wake();
++      return;
++    }
+     if (wakeFirst) wake();
+     else hide();
+-  }, [ready, latest, hide, wake, wakeFirst]);
++  }, [ready, latest, hide, wake, wakeFirst, tv]);
+   const wasPaused = React.useRef<boolean | null>(null);
+   React.useEffect(() => {
+     if (!ready) return;
+@@ -232,6 +242,11 @@ export function PlayerControls({
  
    const [seekStep] = useSetting(settings.controls.seekStep);
    const [clock] = useSetting(settings.controls.clock);
@@ -497,19 +536,19 @@ index 3c56c974a..d1e3089cb 100644
    const [burstSeek, seekingTo] = useBurstSeek(player);
    const [shownAt] = React.useState(() => createLive<number | null>(null));
    React.useEffect(() => {
-@@ -375,6 +382,11 @@ export function PlayerControls({
+@@ -375,6 +390,11 @@ export function PlayerControls({
      notice: showNotice,
      togglePlay,
      seekBy: (deltaMs, held) => {
 +      // A channel has nothing to skip through, so Left lists the others.
 +      if (tv && channel && live) {
 +        if (deltaMs < 0 && !held) setChannels(true);
-+        return true;
++        return false;
 +      }
        if (tv) return remoteStep(deltaMs, held);
        seekBy(deltaMs, false);
        return false;
-@@ -513,6 +525,7 @@ export function PlayerControls({
+@@ -513,6 +533,7 @@ export function PlayerControls({
        player={player}
        item={item}
        paused={state.paused}
@@ -517,7 +556,7 @@ index 3c56c974a..d1e3089cb 100644
        waiting={state.waiting && !state.error}
        onPointerType={(type) => setTouch(!tv && type === 'touch')}
        under={<div className="absolute inset-0 touch-none" {...gestures} />}
-@@ -547,7 +560,7 @@ export function PlayerControls({
+@@ -547,7 +568,7 @@ export function PlayerControls({
            data-ui="player-top-end"
            className="ms-auto flex items-center gap-3"
          >
@@ -526,7 +565,7 @@ index 3c56c974a..d1e3089cb 100644
            {onMinimise && (
              <ControlButton
                name="mini-player"
-@@ -739,6 +752,7 @@ export function PlayerControls({
+@@ -739,6 +760,7 @@ export function PlayerControls({
              {barButton(buttons.next)}
            </div>
            {!touch && !tv && <Volume player={player} />}
@@ -534,7 +573,7 @@ index 3c56c974a..d1e3089cb 100644
            <OptionButtons
              player={player}
              onMenu={onMenu}
-@@ -828,6 +842,7 @@ function ControlsLayer({
+@@ -828,6 +850,7 @@ function ControlsLayer({
    player,
    item,
    paused,
@@ -542,7 +581,7 @@ index 3c56c974a..d1e3089cb 100644
    waiting,
    onPointerType,
    under,
-@@ -844,6 +859,8 @@ function ControlsLayer({
+@@ -844,6 +867,8 @@ function ControlsLayer({
    player: PlayerController;
    item: BaseItemDto;
    paused: boolean;
@@ -551,7 +590,18 @@ index 3c56c974a..d1e3089cb 100644
    waiting: boolean;
    onPointerType(type: string): void;
    under: React.ReactNode;
-@@ -890,6 +907,8 @@ function ControlsLayer({
+@@ -873,7 +898,9 @@ function ControlsLayer({
+           'player-controls group/controls peer fixed inset-0 z-10 select-none',
+           !visible && 'cursor-none'
+         )}
+-        onFocus={() => {
++        onFocus={(e) => {
++          // A panel opened from them, as the channels are, passes its own on.
++          if (!e.currentTarget.contains(e.target)) return;
+           if (!quietTouch.current) rest.wake();
+         }}
+         onPointerMove={(e) => {
+@@ -890,6 +917,8 @@ function ControlsLayer({
        >
          {under}
          {paused && <PauseScreen item={item} shown={pauseScreen} />}
@@ -560,7 +610,7 @@ index 3c56c974a..d1e3089cb 100644
          {children}
        </div>
      </ControlsShown.Provider>
-@@ -1055,7 +1074,7 @@ export function PlayerTime({
+@@ -1055,7 +1084,7 @@ export function PlayerTime({
    );
  }
  
@@ -569,7 +619,7 @@ index 3c56c974a..d1e3089cb 100644
    const [now, setNow] = React.useState(() => new Date());
    React.useEffect(() => {
      let timer = 0;
-@@ -1066,6 +1085,11 @@ function PlayerClock() {
+@@ -1066,6 +1095,11 @@ function PlayerClock() {
      timer = window.setTimeout(next, 60_000 - (Date.now() % 60_000));
      return () => window.clearTimeout(timer);
    }, []);
@@ -581,7 +631,7 @@ index 3c56c974a..d1e3089cb 100644
    return (
      <p
        data-ui="player-clock"
-@@ -1076,6 +1100,34 @@ function PlayerClock() {
+@@ -1076,6 +1110,34 @@ function PlayerClock() {
    );
  }
  
@@ -617,7 +667,7 @@ index 3c56c974a..d1e3089cb 100644
    durationMs,
    rate,
 diff --git a/packages/web/src/features/player/live.tsx b/packages/web/src/features/player/live.tsx
-index 8cf7907fa..568359238 100644
+index 8cf7907fa..b2874e4b8 100644
 --- a/packages/web/src/features/player/live.tsx
 +++ b/packages/web/src/features/player/live.tsx
 @@ -8,19 +8,33 @@ import {
@@ -680,7 +730,7 @@ index 8cf7907fa..568359238 100644
          {from && to && (
            <span className="ms-auto flex-none tabular-nums text-gray-300">
              {from} – {to}
-@@ -227,9 +252,41 @@ export function ChannelsSheet({
+@@ -227,9 +252,44 @@ export function ChannelsSheet({
    open: boolean;
    onClose(): void;
  }) {
@@ -692,9 +742,12 @@ index 8cf7907fa..568359238 100644
 +  const shownGroup = group ?? lastGroup();
 +  const groupName =
 +    groups.find((g) => g.id === shownGroup)?.name ?? t`All channels`;
++  // On opening, so what it shows stays as it slides away.
 +  React.useEffect(() => {
-+    if (!open) setChoosing(false);
++    if (open) setChoosing(false);
 +  }, [open]);
++  // Alone over the video, and read from across the room.
++  const big = tvLayout();
 +  const pages = useChannelPages(group ?? '', { enabled: open && !!group });
 +  const picked = React.useMemo(
 +    () => pages.data?.pages.flatMap((p) => p.Items ?? []) ?? [],
@@ -724,14 +777,18 @@ index 8cf7907fa..568359238 100644
    const playingAt = Math.max(
      0,
      lineup.findIndex((c) => c.Id === item.Id)
-@@ -243,15 +300,37 @@ export function ChannelsSheet({
+@@ -243,20 +303,51 @@ export function ChannelsSheet({
        onOpenChange={(next) => !next && onClose()}
        title={t`Channels`}
        headerClass="sr-only"
 -      side="right"
 +      side={tvLayout() ? 'left' : 'right'}
        size="md"
-       contentClass="flex flex-col gap-0 overflow-hidden p-0"
+-      contentClass="flex flex-col gap-0 overflow-hidden p-0"
++      contentClass={cn(
++        'flex flex-col gap-0 overflow-hidden p-0',
++        big && 'sm:max-w-lg'
++      )}
        closeClass="end-2 top-[calc(0.75rem+env(safe-area-inset-top))]"
 +      onOpenAutoFocus={(e) => {
 +        // The keys start on the playing channel rather than the buttons above.
@@ -752,7 +809,10 @@ index 8cf7907fa..568359238 100644
 +            type="button"
 +            data-ui="sheet-group"
 +            aria-expanded={choosing}
-+            className="flex min-w-0 items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-sm font-semibold hover:bg-white/20"
++            className={cn(
++              'flex min-w-0 items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 font-semibold hover:bg-white/20',
++              big ? 'px-4 py-1.5 text-base' : 'text-sm'
++            )}
 +            onClick={() => setChoosing(!choosing)}
 +          >
 +            <span className="truncate">{groupName}</span>
@@ -766,16 +826,26 @@ index 8cf7907fa..568359238 100644
          {channel.previous && (
            <button
              type="button"
-@@ -266,8 +345,22 @@ export function ChannelsSheet({
+             data-ui="previous-channel"
+-            className="ms-auto rounded-full bg-white/10 px-3 py-1 text-xs font-semibold hover:bg-white/20"
++            className={cn(
++              'ms-auto rounded-full bg-white/10 px-3 py-1 font-semibold hover:bg-white/20',
++              big ? 'px-4 py-1.5 text-sm' : 'text-xs'
++            )}
+             onClick={() => {
+               onClose();
+               channel.previous?.();
+@@ -266,8 +357,23 @@ export function ChannelsSheet({
            </button>
          )}
        </div>
 -      {open && (
-+      {open && choosing && (
++      {choosing && (
 +        <GroupPanel
 +          className="mx-2 mb-2 min-h-0 flex-1"
 +          groups={groups}
 +          value={shownGroup}
++          big={big}
 +          onPick={(id) => {
 +            setGroup(id);
 +            setChoosing(false);
@@ -783,18 +853,19 @@ index 8cf7907fa..568359238 100644
 +          onClose={() => setChoosing(false)}
 +        />
 +      )}
-+      {open && !choosing && (
++      {!choosing && (
          <ChannelList
 +          key={shownGroup}
 +          autoFocus={!!group}
            className="min-h-0 flex-1 px-2 pb-[env(safe-area-inset-bottom)]"
            channels={lineup}
            total={lineup.length}
-@@ -275,11 +368,17 @@ export function ChannelsSheet({
+@@ -275,11 +381,18 @@ export function ChannelsSheet({
            now={now}
            placed={placed}
            playingId={item.Id}
 -          onPlay={(picked) => {
++          big={big}
 +          onPlay={(next) => {
              onClose();
 -            channel.play(picked);
