@@ -5,7 +5,6 @@ import {
   BoundedMap,
   Cache,
   namedTitle,
-  searchCatalogs,
   WatchStateRepository,
   descriptorForWatchRow,
   getWatchStateProvider,
@@ -19,6 +18,7 @@ import {
   liveLayout,
   liveCatalogs,
   encodeItemId,
+  getCatalogPage,
   everyChannel,
   listStations,
   liveView,
@@ -35,8 +35,8 @@ import {
   stationName,
   stopQualityCheck,
   stripInternal,
+  type AIOStreams,
   type Candidate,
-  type ContentKind,
   type JellyfinItem,
   type Wanted,
   type LiveLayout,
@@ -498,9 +498,12 @@ type Titled = Pick<
 interface Known extends Candidate {
   type: string;
 }
+type SearchCatalog = NonNullable<
+  ReturnType<AIOStreams['aioMetadata']>
+>['searches'][number];
 
 const titles = Cache.getInstance<string, { item: Titled | null }>(
-  'jellyfin-guide-titles',
+  'jellyfin-guide-posters',
   20_000
 );
 const finding = new Map<string, Promise<Titled | null>>();
@@ -547,94 +550,112 @@ const pictured = (item: JellyfinItem | null | undefined) =>
     ? titledOf(item!)
     : undefined;
 
-/** The first of the user's sources to have a title of that name decides it. */
+/** What AIOMetadata finds by a name, as soon as one of its searches has it. */
 async function searchedTitle(
-  ctx: JellyfinRequestContext,
+  engine: AIOStreams,
+  searches: SearchCatalog[],
   wanted: Wanted,
   name: string
-): Promise<Titled | undefined> {
-  const engine = await ctx.engine();
-  const found: (Candidate & { preview: MetaPreview })[] = [];
-  let done = false;
+): Promise<Known | undefined> {
+  const found: Known[] = [];
   const best = () => namedTitle(wanted, found, name);
   await new Promise<void>((resolve) => {
     let grace: NodeJS.Timeout | undefined;
+    const limit = setTimeout(() => finish(), TITLE_WAIT_MS);
     const finish = () => {
-      done = true;
       clearTimeout(grace);
       clearTimeout(limit);
       resolve();
     };
-    const limit = setTimeout(finish, TITLE_WAIT_MS);
-    const kinds: ContentKind[] =
-      wanted.movie === undefined
-        ? ['movie', 'series']
-        : [wanted.movie ? 'movie' : 'series'];
-    void searchCatalogs(engine, name, 20, kinds, ctx.userData, {
-      enough: () => done,
-      found: (items) => {
-        if (done) return;
-        for (const preview of items)
-          if (preview.name && preview.poster)
+    const asked = searches
+      .filter(
+        (c) =>
+          wanted.movie === undefined ||
+          c.type.endsWith('movie') === wanted.movie
+      )
+      .map(async (catalog) => {
+        const { items } = await getCatalogPage(engine, catalog, {
+          startIndex: 0,
+          limit: 20,
+          search: name,
+          singlePage: true,
+        });
+        for (const item of items)
+          if (item.name)
             found.push({
-              id: preview.id,
-              name: preview.name,
-              movie: preview.type === 'movie',
+              id: item.id,
+              type: item.type,
+              name: item.name,
+              movie: item.type.endsWith('movie'),
               year:
-                Number(/\d{4}/.exec(String(preview.releaseInfo ?? ''))?.[0]) ||
+                Number(/\d{4}/.exec(String(item.releaseInfo ?? ''))?.[0]) ||
                 undefined,
-              preview,
             });
         const pick = best();
         if (!pick) return;
         // Of the kind it most likely is, or the only one it can be.
         if (pick.movie === (wanted.movie ?? !!wanted.long)) finish();
         else grace ??= setTimeout(finish, OTHER_KIND_MS);
-      },
-    }).then(finish, finish);
+      });
+    void Promise.allSettled(asked).then(finish);
   });
-  const pick = best();
-  if (!pick) return undefined;
-  const [item] = await itemsFromPreviews(ctx, [pick.preview]);
-  return pictured(item);
+  return best();
 }
 
 const never = new Promise<never>(() => undefined);
 
+/**
+ * The title with the poster of its page in AIOMetadata, which has the style
+ * the user set there; its search results leave that out by default.
+ */
 async function titleOf(
   ctx: JellyfinRequestContext,
   wanted: Wanted,
   own: Known | undefined
 ): Promise<Titled | null> {
-  if (own) {
-    const item = pictured(
-      await itemFromDescriptor(ctx, {
-        k: own.movie ? 'movie' : 'series',
-        t: own.type,
-        i: own.id,
-      }).catch(() => null)
+  const engine = await ctx.engine();
+  const source = engine.aioMetadata();
+  if (!source) return null;
+  const pageOf = async (title: Known) => {
+    const { data } = await engine.getMeta(
+      title.type,
+      title.id,
+      source.instanceId
     );
+    if (!data) return undefined;
+    const [item] = await itemsFromPreviews(ctx, [
+      { ...data, type: title.type } as MetaPreview,
+    ]);
+    return pictured(item);
+  };
+  if (own) {
+    const item = await pageOf(own).catch(() => undefined);
     const apart =
       own.movie && wanted.year && item?.ProductionYear
         ? Math.abs(wanted.year - Number(item.ProductionYear))
         : 0;
     if (item && apart <= 1) return item;
   }
-  const whole = searchedTitle(ctx, wanted, wanted.name);
-  const parts = Promise.all(
-    wanted.others.map((name) => searchedTitle(ctx, wanted, name))
-  ).then((all) => all.find((item) => !!item));
+  const search = (name: string) =>
+    searchedTitle(engine, source.searches, wanted, name);
+  const whole = search(wanted.name);
+  const parts = Promise.all(wanted.others.map(search)).then((all) =>
+    all.find((title) => !!title)
+  );
   // Its whole name says more than a part of it, but isn't waited on for long.
   const found = await Promise.race([
-    whole.then((item) => item ?? never),
-    parts.then(async (item) => {
-      if (!item) return never;
+    whole.then((title) => title ?? never),
+    parts.then(async (title) => {
+      if (!title) return never;
       await new Promise((wake) => setTimeout(wake, OTHER_KIND_MS));
-      return item;
+      return title;
     }),
     Promise.all([whole, parts]).then(([first, part]) => first ?? part),
   ]);
-  return found ?? null;
+  if (!found) return null;
+  const item = await pageOf(found);
+  if (!item) throw new Error('no title page');
+  return item;
 }
 
 /** The film or show a guide's programme is, kept for every device to ask for. */
@@ -680,7 +701,8 @@ router.get(
         .finally(() => finding.delete(key));
       finding.set(key, asked);
     }
-    res.json({ item: await asked });
+    // One that failed is asked for again, not kept as having none.
+    res.json({ item: await asked.catch(() => null) });
   })
 );
 

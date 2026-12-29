@@ -1048,11 +1048,15 @@ export async function getStreams(
 export async function getMeta(
   ctx: AIOStreamsContext,
   type: string,
-  id: string
+  id: string,
+  /** Asks this addon alone. */
+  instanceId?: string
 ): Promise<AIOStreamsResponse<ParsedMeta | null>> {
   logger.debug({ type, id }, 'handling meta request');
 
-  const candidates = getMetaCandidates(ctx, type, id);
+  const candidates = getMetaCandidates(ctx, type, id).filter(
+    (c) => !instanceId || c.instanceId === instanceId
+  );
 
   if (candidates.length === 0) {
     logger.warn({ type, id }, 'no supported addon found for meta request');
