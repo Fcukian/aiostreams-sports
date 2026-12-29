@@ -88,6 +88,11 @@ class MainActivity : ComponentActivity() {
     private val screen = PlayerWindow(this)
     private val renderer by lazy { RendererChoice(this, byDefault = onTv()) { webViewUsable(this) } }
     private val levels by lazy { Levels(this) }
+    /** Leaving a TV's app closes it, so it starts afresh the next time. */
+    private val leave = Leave {
+        finishAndRemoveTask()
+        stopService(Intent(this, PlaybackService::class.java))
+    }
     private val backHold = BackHold {
         if (page.connected) page.send(buildJsonObject { put("type", "back-held") })
     }
@@ -312,7 +317,10 @@ class MainActivity : ComponentActivity() {
             } else {
                 AppLog.i("page", pageText(message))
             }
-            "exit" -> moveTaskToBack(true)
+            "exit" -> {
+                moveTaskToBack(true)
+                if (onTv()) runOnUiThread { leave.gone() }
+            }
             "splash-shown" -> removeSplash()
             "links-ready" -> {
                 // For a page without a splash of its own.
@@ -719,13 +727,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        leave.back()
         if (started) updater.onResume()
         // Not in onStart, which runs before the lifecycle reaches STARTED.
         noteDoing()
     }
 
+    /** What the app opens itself, such as another player or an installer, is come back from. */
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(intent, requestCode, options)
+        leave.opening()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (onTv()) leave.leaving()
         if (started) pip.onUserLeaveHint()
     }
 
@@ -754,6 +771,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        leave.hidden()
         if (!started) return
         if (renderer.chosen) renderer.worked()
         val background = player.session.item?.background == true
