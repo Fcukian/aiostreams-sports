@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { parseAccount, parsePage, signInClient, signInScript } from './parse';
+import {
+  parseAccount,
+  parseNext,
+  parsePage,
+  signInClient,
+  signInScript,
+} from './parse';
 
 /* eslint-disable lingui/no-unlocalized-strings -- YouTube's answers */
 const text = (t: string) => ({ runs: [{ text: t }] });
@@ -216,4 +222,51 @@ it('takes the first client of the script', () => {
     )
   ).toEqual({ id: '1-a.apps.googleusercontent.com', secret: 'tv' });
   expect(signInClient('clientId:""')).toBeUndefined();
+});
+
+it('reads what plays after a video', () => {
+  const tile = (id: string, title: string) => ({
+    tileRenderer: {
+      onSelectCommand: { watchEndpoint: { videoId: id } },
+      metadata: { tileMetadataRenderer: { title: { simpleText: title } } },
+    },
+  });
+  const answer = {
+    contents: {
+      singleColumnWatchNextResults: {
+        autoplay: {
+          autoplay: {
+            sets: [
+              { mode: 'LOOP_ONE' },
+              {
+                mode: 'NORMAL',
+                autoplayVideoRenderer: {
+                  autonavEndpointRenderer: {
+                    endpoint: { watchEndpoint: { videoId: 'second' } },
+                  },
+                },
+              },
+            ],
+          },
+        },
+        pivot: {
+          sectionListRenderer: {
+            contents: [
+              {
+                shelfRenderer: {
+                  content: {
+                    horizontalListRenderer: {
+                      items: [tile('first', 'One'), tile('second', 'Two')],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+  expect(parseNext(answer).map((item) => item.title)).toEqual(['Two', 'One']);
+  expect(parseNext({})).toEqual([]);
 });

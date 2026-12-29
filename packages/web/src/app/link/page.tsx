@@ -2,7 +2,7 @@ import { useSleepStop } from '@/lib/playback/sleep';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiArrowBack, BiCog, BiRefresh } from 'react-icons/bi';
+import { BiArrowBack, BiCog, BiRefresh, BiSkipNext } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { formatBytes } from '@aiostreams/ui/core/format';
 import { useSession } from '@/lib/jellyfin/session';
@@ -39,6 +39,9 @@ import { useLatest } from '@/hooks/use-latest';
 import { PlayerControls } from '@/features/player/controls';
 import { Cover } from '@/features/player/cover';
 import { PlayerFailure } from '@/features/player/failure';
+import { asksFirst, countPlayedOn } from '@/features/player/next-episode';
+import { UpNextScreen } from '@/features/youtube/up-next-screen';
+import { playsOn, useTubeNext } from '@/features/youtube/up-next';
 import { MiniPlayer } from '@/features/player/mini-player';
 import {
   pageEngines,
@@ -60,11 +63,14 @@ export function LinkPage({
   text,
   name,
   startMs,
+  request,
   mini,
 }: {
   text: string;
   name?: string;
   startMs?: number;
+  /** What asked for it, such as the YouTube page, which plays on. */
+  request?: string;
   mini: boolean;
 }) {
   const link = React.useMemo(() => {
@@ -112,7 +118,14 @@ export function LinkPage({
     if (link.kind === 'youtube' && !currentHost().resolveYouTube)
       return <YouTubeEmbed id={link.id} name={link.name} view={view} />;
     if (link.kind === 'youtube')
-      return <YouTubeLink id={link.id} name={link.name} view={view} />;
+      return (
+        <YouTubeLink
+          id={link.id}
+          name={link.name}
+          view={view}
+          on={playsOn(request)}
+        />
+      );
     if (engineSource)
       return <EngineLink source={engineSource} name={link.name} view={view} />;
   }
@@ -188,27 +201,77 @@ function WaitingCover({
   return <Cover item={item} status={status} />;
 }
 
+/** Videos played on to with nobody there, after which it waits to be told. */
+const UNATTENDED = 20;
+
 function YouTubeLink({
   id,
   name,
   view,
+  on,
 }: {
   id: string;
   name: string;
   view: LinkView;
+  /** Plays on to another once it ends. */
+  on: boolean;
 }) {
   const stream = useYouTubeStream(id);
+  const { prefs } = usePlaybackPrefs();
+  const { next, previous, loading, play } = useTubeNext(id, on);
+  const [ended, setEnded] = React.useState(false);
+  const over = ended && !next && !loading;
+  const stop = useLatest(view.stop);
+  React.useEffect(() => {
+    if (over) stop.current();
+  }, [over, stop]);
+  const autoplay = prefs.EnableNextEpisodeAutoPlay !== false;
+  // Small, there is no room to ask in.
+  const straight = ended && view.mini && autoplay && next;
+  const latestPlay = useLatest(play);
+  React.useEffect(() => {
+    if (straight) latestPlay.current(straight);
+  }, [straight, latestPlay]);
+  const following = {
+    onEnded: on ? () => setEnded(true) : undefined,
+    onNext: next && (() => play(next)),
+    onPrevious: previous && (() => play(previous)),
+  };
+  if (ended && next && !view.mini)
+    return (
+      <UpNextScreen
+        item={next}
+        waits={!autoplay || asksFirst(UNATTENDED)}
+        onPlay={() => {
+          countPlayedOn();
+          play(next);
+        }}
+        onBack={view.stop}
+      />
+    );
+  if (ended && loading) return <Waiting name={name} view={view} />;
   if (stream.isLoading) return <Waiting name={name} view={view} />;
   if (!stream.data) {
     const failed = t`This video didn't load.`;
     return (
       <Unplayed name={name} error={failed} view={view}>
-        <PlayerFailure message={failed} onBack={view.stop} />
+        <PlayerFailure
+          message={failed}
+          onBack={view.stop}
+          action={
+            next && {
+              label: t`Play the next one`,
+              icon: <BiSkipNext />,
+              run: () => play(next),
+            }
+          }
+        />
       </Unplayed>
     );
   }
   return (
     <LinkPlayer
+      {...following}
       name={name}
       url={stream.data.url}
       youTube={stream.data}
@@ -438,6 +501,10 @@ interface LinkPlayerProps {
   view: LinkView;
   /** Loads it again from there. */
   onReload?(positionMs: number): void;
+  /** In place of stopping. */
+  onEnded?: () => void;
+  onNext?: () => void;
+  onPrevious?: () => void;
 }
 
 function LinkPlayer(props: LinkPlayerProps) {
@@ -462,6 +529,9 @@ function PlayedLink({
   startMs = 0,
   view,
   onReload,
+  onEnded,
+  onNext,
+  onPrevious,
   prefs,
 }: LinkPlayerProps & { prefs: PlaybackPrefs }) {
   const { client } = useSession();
@@ -486,7 +556,7 @@ function PlayedLink({
     source,
     url,
     startMs,
-    onEnded: view.stop,
+    onEnded: onEnded ?? view.stop,
     prefs,
     subtitleStyle,
     stream,
@@ -538,6 +608,9 @@ function PlayedLink({
               player={controls}
               onBack={view.back}
               onMinimise={view.minimise}
+              onNext={onNext}
+              onPrevious={onPrevious}
+              steps={onNext || onPrevious ? 'playlist' : undefined}
             />
           )
         }

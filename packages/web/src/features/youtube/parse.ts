@@ -278,6 +278,44 @@ export function parsePage(answer: unknown): TubePage {
   return page;
 }
 
+/**
+ * What YouTube plays after a video, best first: the one it moves on to itself,
+ * then the others it suggests.
+ */
+export function parseNext(answer: unknown): TubeItem[] {
+  const watch = at(answer, 'contents', 'singleColumnWatchNextResults');
+  const others = parsePage(at(watch, 'pivot'))
+    .rows.flatMap((row) => row.items)
+    .filter((item) => item.kind === 'video' && !item.short && !item.live);
+  const sets = list(at(watch, 'autoplay', 'autoplay', 'sets')).length
+    ? list(at(watch, 'autoplay', 'autoplay', 'sets'))
+    : list(at(watch, 'autoplay', 'sets'));
+  const set = sets.find((s) => at(s, 'mode') === 'NORMAL') ?? sets[0];
+  const id = [
+    at(set, 'autoplayVideoRenderer', 'autonavEndpointRenderer'),
+    at(set, 'autoplayVideoRenderer', 'autoplayEndpointRenderer'),
+    at(set, 'nextVideoRenderer', 'maybeHistoryEndpointRenderer'),
+  ]
+    .map((to) => string(at(to, 'endpoint', 'watchEndpoint', 'videoId')))
+    .find(Boolean);
+  if (!id) return others;
+  const preview = at(
+    set,
+    'nextVideoRenderer',
+    'maybeHistoryEndpointRenderer',
+    'item',
+    'previewButtonRenderer'
+  );
+  const first: TubeItem = others.find((item) => item.id === id) ?? {
+    kind: 'video',
+    id,
+    title: textOf(at(preview, 'title')),
+    lines: [textOf(at(preview, 'byline'))].filter(Boolean),
+    picture: pictureOf(at(preview, 'thumbnail')),
+  };
+  return [first, ...others.filter((item) => item.id !== id)];
+}
+
 /** Whose account it is, from the list of the account's channels. */
 export function parseAccount(answer: unknown): {
   name?: string;
