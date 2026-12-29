@@ -1,7 +1,11 @@
 export * from './types.js';
 export { SPORTS_LEAGUES, sportsLeague } from './leagues.js';
 export { matchGame, type ChannelMatch } from './match.js';
-export { sportsChannels, type SportsChannel } from './channels.js';
+export {
+  sportsChannels,
+  stillReading,
+  type SportsChannel,
+} from './channels.js';
 export {
   gameDetails,
   leagueClips,

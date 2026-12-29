@@ -338,6 +338,11 @@ export function useGames(
   };
 }
 
+/** How often the channels are asked for again while the server reads the rest. */
+const READING_MS = 4_000;
+/** In a row, should the server never finish. */
+const MOST_ASKS = 15;
+
 export function useGameChannels(
   leagues: string[],
   from: number,
@@ -359,7 +364,12 @@ export function useGameChannels(
       to,
     ],
     queryFn: ({ signal }) =>
-      askSports<{ matches: Record<string, GameChannel[]>; searched: number }>(
+      askSports<{
+        matches: Record<string, GameChannel[]>;
+        searched: number;
+        /** Channels are still being read, so more may be found. */
+        reading?: boolean;
+      }>(
         client,
         '/AIOStreams/Sports/Channels',
         {
@@ -373,6 +383,10 @@ export function useGameChannels(
       ),
     enabled: !!names || !!own,
     staleTime: 5 * 60_000,
+    refetchInterval: ({ state }) =>
+      state.data?.reading && state.dataUpdateCount % MOST_ASKS
+        ? READING_MS
+        : false,
   });
 }
 
