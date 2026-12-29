@@ -42,6 +42,7 @@ import {
   type Twins,
 } from './twins.js';
 import { NoPicture, probeLive } from './live-probe.js';
+import { likeliest } from './sports/likeliest.js';
 import { userDoc, userKey } from './user-doc.js';
 
 /*
@@ -75,7 +76,7 @@ const NO_QUALITY: LiveQuality = { rev: '', at: 0, channels: {} };
 
 /** A copy that was down is tried last for this long, and then in its place again. */
 const DOWN_MS = 30 * 60_000;
-const MOST_SEEN = 5_000;
+const MOST_SEEN = 10_000;
 
 const qualities = userDoc<LiveQuality>(
   'aiostreams:live-quality',
@@ -660,8 +661,12 @@ const BETWEEN_MS = 1_500;
 /** Someone watching keeps the provider's connection to themselves this long after the player last spoke. */
 const WATCHING_MS = 45_000;
 const PAUSE_MS = 10_000;
-/** This many in a row that don't answer is a provider refusing, not channels that are down. */
+const AGAIN_MS = 4_000;
+/** After this many in a row that don't answer, one known to is tried, to tell a provider refusing from channels that are down. */
 const REFUSED = 5;
+/** Refused, it tries again this often, this many times. */
+const REFUSED_MS = 60_000;
+const REFUSED_TRIES = 10;
 const AT_ONCE = 2;
 const RECENT_MS = 7 * 24 * 3_600_000;
 
@@ -677,6 +682,8 @@ export interface QualityCheck {
 }
 
 interface Job extends QualityCheck {
+  /** Carries on while someone watches, on a connection to spare. */
+  anyway: boolean;
   stopped: boolean;
 }
 
@@ -691,7 +698,7 @@ export function noteWatching(uuid: string, on = true): void {
 export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
   const job = jobs.get(userKey(everyone(user)));
   if (!job) return undefined;
-  const { stopped: _, ...shown } = job;
+  const { stopped: _, anyway: __, ...shown } = job;
   return shown;
 };
 
@@ -719,8 +726,8 @@ export const toCheck =
   };
 
 /**
- * Looks at each copy's picture, one at a time and never while someone watches,
- * as a provider allows only so many connections.
+ * Looks at each copy's picture, one at a time and, unless told `anyway`, never
+ * while someone watches, as a provider allows only so many connections.
  */
 export function startQualityCheck(
   user: WatchScope,
@@ -728,30 +735,58 @@ export function startQualityCheck(
   streamOf: (
     channel: MetaPreview
   ) => Promise<{ url: string; headers?: Record<string, string> } | undefined>,
-  quality: LiveQuality
+  quality: LiveQuality,
+  anyway = false
 ): QualityCheck {
   const key = userKey(everyone(user));
   const running = [...jobs.values()].filter((j) => j.running).length;
   const now = jobs.get(key);
-  if (now?.running) return now;
+  if (now?.running) {
+    now.anyway ||= anyway;
+    return now;
+  }
   if (running >= AT_ONCE)
     throw new Error('Other checks are running, so try again later');
-  const copies = stations.flatMap((s) => s.copies).filter(toCheck(quality));
+  const order = new Map(
+    likeliest(
+      stations.map((s) => s.listed),
+      [],
+      Infinity
+    ).map((listed, i) => [liveChannelKey(listed.meta), i])
+  );
+  // Sport first, as a long list takes hours.
+  const copies = [...stations]
+    .sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0))
+    .flatMap((s) => s.copies)
+    .filter(toCheck(quality));
   const job: Job = {
     done: 0,
     total: copies.length,
     running: true,
     waiting: false,
     down: 0,
+    anyway,
     stopped: false,
   };
   jobs.set(key, job);
   void (async () => {
     /** Held back until one answers, so a provider's refusal marks none down. */
-    let silent: string[] = [];
+    let silent: Copy[] = [];
+    /** One that answered, for telling whether the provider still does. */
+    let good = stations
+      .flatMap((s) => s.copies)
+      .find((c) => c.measured && !c.down)?.listed.meta;
+    const again = new Set<Copy>();
+    const markDown = async () => {
+      for (const { key } of silent) {
+        await noteQuality(user, key, { down: true });
+        job.down++;
+      }
+    };
     for (const copy of copies) {
       while (
         !job.stopped &&
+        !job.anyway &&
         Date.now() - (watching.get(user.uuid) ?? 0) < WATCHING_MS
       ) {
         job.waiting = true;
@@ -760,36 +795,56 @@ export function startQualityCheck(
       job.waiting = false;
       if (job.stopped) break;
       let why = '';
-      const look = async () => {
+      const look = async (meta = copy.listed.meta) => {
         try {
-          const stream = await streamOf(copy.listed.meta);
+          const stream = await streamOf(meta);
           if (!stream) throw new NoPicture('it has no stream');
           return await probeLive(stream.url, stream.headers);
         } catch (err) {
           why = err instanceof NoPicture ? err.message : 'something went wrong';
-          if (!(err instanceof NoPicture) || err.refused) {
-            // The connection just let go of can count for a while yet.
-            await sleep(PAUSE_MS);
-            return null;
-          }
-          return undefined;
+          return !(err instanceof NoPicture) || err.refused ? null : undefined;
         }
       };
       let seen = await look();
-      if (seen === null && !job.stopped) seen = await look();
+      if (seen === null && !job.stopped) {
+        // The connection just let go of can count for a while yet.
+        await sleep(AGAIN_MS);
+        seen = await look();
+      }
       if (!seen) {
         logger.info({ channel: copy.listed.meta.name, why }, 'live TV check');
-        silent.push(copy.key);
+        silent.push(copy);
         if (silent.length >= REFUSED) {
-          job.refused = why;
-          break;
+          const reason = why;
+          let tries = 0;
+          if (good) await sleep(PAUSE_MS);
+          let answers = !!good && !!(await look(good));
+          while (good && !answers && !job.stopped && tries < REFUSED_TRIES) {
+            job.waiting = true;
+            tries++;
+            await sleep(REFUSED_MS);
+            answers = !!(await look(good));
+          }
+          job.waiting = false;
+          if (!answers) {
+            if (!job.stopped) job.refused = reason;
+            break;
+          }
+          // Turned away rather than down, they get another turn at the end.
+          if (tries)
+            for (const missed of silent) {
+              if (again.has(missed)) continue;
+              again.add(missed);
+              copies.push(missed);
+              job.total++;
+            }
+          else await markDown();
+          silent = [];
         }
       } else {
-        for (const down of silent) {
-          await noteQuality(user, down, { down: true });
-          job.down++;
-        }
+        await markDown();
         silent = [];
+        good = copy.listed.meta;
         await noteQuality(user, copy.key, seen);
       }
       job.done++;
