@@ -2,8 +2,10 @@ package io.github.viren070.aiostreams
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.util.Rational
@@ -77,10 +79,11 @@ class PictureInPicture(private val activity: Activity, private val video: View) 
     companion object {
         private const val MAX_RATIO = 2.39f
 
-        /** Android 7 had it on TVs only, without the window's shape. */
+        /** Not on TVs, where leaving closes the app. */
         @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.O)
         fun supported(context: Context) =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
+                context.getSystemService(UiModeManager::class.java).currentModeType != Configuration.UI_MODE_TYPE_TELEVISION
     }
 }
