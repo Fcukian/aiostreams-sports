@@ -77,7 +77,7 @@ const NUMBER_PAGES = 20;
 const DAY_MS = 86_400_000;
 /** The days ahead the guide offers, as far as servers keep programmes. */
 const GUIDE_DAYS = 7;
-/** Moving through the list waits this long before the details follow. */
+/** Moves closer together than this are a scroll, whose details wait for its end. */
 const DETAILS_DELAY_MS = 150;
 
 const PAGE = cn(
@@ -211,6 +211,7 @@ export function LiveTvPage({
   // The guide and the list move the keys themselves, and the page follows
   // once they rest, so a press redraws only them.
   const following = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  const movedAt = React.useRef(0);
   React.useEffect(() => () => clearTimeout(following.current), []);
   // The page puts the keys somewhere on opening, on a typed number and on
   // another day; a view opens where the page last followed them to.
@@ -228,10 +229,14 @@ export function LiveTvPage({
     rememberChannel(channels[row]?.Id);
     keysAt.current = { row, at: time };
     clearTimeout(following.current);
-    following.current = setTimeout(() => {
+    const show = () => {
       setActive(row);
       setAt(time);
-    }, DETAILS_DELAY_MS);
+    };
+    const since = performance.now() - movedAt.current;
+    movedAt.current = performance.now();
+    if (since > DETAILS_DELAY_MS) show();
+    else following.current = setTimeout(show, DETAILS_DELAY_MS);
   };
 
   /** The channel's index, loading on to it with `pages` left to read. */
@@ -617,6 +622,7 @@ export function LiveTvPage({
                     onRange={onRange}
                     onLeaveUp={leaveUp}
                     reminded={reminded}
+                    posters={layout === 'slim'}
                   />
                 </div>
               )

@@ -6,7 +6,7 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { FilterBar } from '@/components/filter-bar';
 import { ChannelMarks } from '@/features/live-tv/channel-marks';
 import { RollingText } from '@/features/live-tv/rolling-text';
-import { useTitleOf } from '@/features/live-tv/find-and-stream';
+import { useTitleOf } from '@/features/live-tv/programme-title';
 import { airedShare, endOf, startOf } from '@/features/live-tv/live-tv';
 import { airTime, dayLabel, duration, episodeCode } from '@/lib/format';
 import type { BaseItemDto } from '@/lib/jellyfin/types';

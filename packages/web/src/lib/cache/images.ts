@@ -86,6 +86,20 @@ function useArtworkSaved(): boolean {
   return enabled && artwork;
 }
 
+/** Has an image at hand for an `<img>` still to come. */
+export function warmImage(src: string) {
+  if (
+    urls.has(src) ||
+    !settings.cache.enabled.read() ||
+    !settings.cache.categories.artwork.read()
+  )
+    return;
+  const lookup = lookUp(src);
+  // Held, so an `<img>` that comes and goes doesn't call it off.
+  lookup.users++;
+  void lookup.url.finally(() => lookup.users--);
+}
+
 /**
  * What an `<img>` should load for `src`, or undefined while it is looked up.
  * Nothing is looked up until `wanted`.

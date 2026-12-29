@@ -1,3 +1,4 @@
+import { useTitlesAhead } from '@/features/live-tv/programme-title';
 import { t } from '@lingui/core/macro';
 import React from 'react';
 import { BiBell } from 'react-icons/bi';
@@ -154,6 +155,7 @@ export function Guide({
   onRange,
   onFromStart,
   onLeaveUp,
+  posters,
   onGroups,
   onDay,
   compact,
@@ -173,6 +175,8 @@ export function Guide({
   /** Up from the first row, which the page sends on to what is above. */
   /** Plays a programme its channel keeps from its start. */
   onFromStart(programme: BaseItemDto): void;
+  /** Posters of what is on show over the guide. */
+  posters?: boolean;
   onLeaveUp(): void;
   /** Left from what is on now. */
   onGroups?: () => void;
@@ -378,6 +382,12 @@ export function Guide({
       />
     );
   }
+
+  const ahead: (BaseItemDto | undefined)[] = [];
+  if (posters)
+    for (let i = first; i <= last; i++)
+      ahead.push(programmeAt(schedules.get(channels[i]?.Id ?? ''), now));
+  useTitlesAhead(ahead);
 
   const nowX = now >= dayStart && now < dayEnd ? xOf(now, dayStart) : null;
   return (
