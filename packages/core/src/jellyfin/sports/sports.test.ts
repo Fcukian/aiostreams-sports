@@ -1,4 +1,4 @@
-import { likeliest } from './likeliest.js';
+import { couldBeGame, likeliest } from './likeliest.js';
 import type { ListedChannel } from '../livetv.js';
 import { describe, expect, it } from 'vitest';
 import { feedDates, parseGames } from './parse.js';
@@ -204,6 +204,13 @@ describe('the feed', () => {
 describe('choosing the channels to read', () => {
   const listed = (name: string) =>
     ({ meta: { type: 'tv', id: name, name } }) as ListedChannel;
+  it('keeps what could be a game, whatever its title says', () => {
+    const of = (title: string, minutes: number) =>
+      couldBeGame({ start: 0, end: minutes * 60_000, title });
+    expect(of('Premier League', 150)).toBe(true);
+    expect(of('Everton vs Man City', 30)).toBe(true);
+    expect(of('News', 30)).toBe(false);
+  });
   it('takes a sports brand whose name alone says nothing', () => {
     const all = ['UK: Dave', 'MY: Astro', 'MY: Astro Football', 'CA: Kids'].map(
       listed

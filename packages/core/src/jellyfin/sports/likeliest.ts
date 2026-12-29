@@ -7,9 +7,15 @@ export const SPORTY =
 const GENERAL =
   /\b(bbc (one|two)|itv ?[14]?|channel 4|channel 5|5|s4c|stv|quest|amazon|prime video|paramount|peacock|abc|cbs|nbc|fox|fs1|fs2|tbs|usa network|golf|rte ?[12]?|virgin media)\b/i;
 /** Two sides in a name, as event channels have. */
-export const VERSUS = /\b(vs?\.?|@)\s/i;
+const VERSUS = /\b(vs?\.?|@)\s/i;
 /** Groups where a sports channel often sits by its picture alone. */
 export const PICTURE = /\b(4k|uhd|8k)\b/i;
+
+const SHORTEST_GAME_MS = 60 * 60_000;
+
+/** Long enough for a game, or naming two sides. */
+export const couldBeGame = (p: { start: number; end: number; title: string }) =>
+  p.end - p.start >= SHORTEST_GAME_MS || VERSUS.test(p.title);
 
 /** Its country and first word, as `MY: Astro` has of `MY: Astro Football`. */
 export const brandOf = (name: string): string | undefined =>
