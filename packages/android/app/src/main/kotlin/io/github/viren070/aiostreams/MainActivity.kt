@@ -87,6 +87,9 @@ class MainActivity : ComponentActivity() {
     private val screen = PlayerWindow(this)
     private val renderer by lazy { RendererChoice(this, byDefault = onTv()) { webViewUsable(this) } }
     private val levels by lazy { Levels(this) }
+    private val backHold = BackHold {
+        if (page.connected) page.send(buildJsonObject { put("type", "back-held") })
+    }
     private val watchNext by lazy { WatchNext(this) }
     private val trustedRoots by lazy { MpvEngine.trustedRoots(this).toByteArray() }
     /** Run once the notification question is answered, either way. */
@@ -235,6 +238,7 @@ class MainActivity : ComponentActivity() {
         // says `exit` on its first page.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (backHold.up()) return
                 when {
                     page.connected -> page.send(buildJsonObject { put("type", "back") })
                     page.goBack() -> Unit
@@ -243,6 +247,7 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                if (onTv()) return backHold.down()
                 page.send(buildJsonObject {
                     put("type", "back-gesture")
                     put("event", "start")
@@ -259,6 +264,7 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun handleOnBackCancelled() {
+                backHold.up()
                 page.send(buildJsonObject {
                     put("type", "back-gesture")
                     put("event", "cancel")
@@ -716,8 +722,11 @@ class MainActivity : ComponentActivity() {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         (started && mini.onTouch(event)) || super.dispatchTouchEvent(event)
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        (started && buttons.handle(event)) || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val pressed = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+        if (pressed && event.keyCode == KeyEvent.KEYCODE_BACK && onTv()) backHold.down()
+        return (started && buttons.handle(event)) || super.dispatchKeyEvent(event)
+    }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)

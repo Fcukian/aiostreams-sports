@@ -1,4 +1,5 @@
 import { t } from '@lingui/core/macro';
+import { dispatch } from '@/lib/input/dispatch';
 import type { Host } from '..';
 import { backGesture, backPressed } from './back-slide';
 import { appBridge, ask } from './bridge';
@@ -10,7 +11,10 @@ export function followPhoneApp(backSwipes: boolean): () => void {
     appBridge()?.subscribe((m) => {
       if (m.type === 'fullscreen') fullscreen = m.value;
       else if (m.type === 'back') backPressed();
-      else if (m.type === 'back-gesture' && backSwipes) backGesture(m);
+      else if (m.type === 'back-held') {
+        // Nothing here is held for, so it is a press.
+        if (!dispatch('Hold+Back')) backPressed();
+      } else if (m.type === 'back-gesture' && backSwipes) backGesture(m);
     }) ?? (() => {})
   );
 }

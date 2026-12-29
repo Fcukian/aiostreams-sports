@@ -397,6 +397,8 @@ export function LiveTvPage({
     setPanel(false);
     requestAnimationFrame(focusChannels);
   };
+  // Wherever the guide is by then, what plays over it is one hold away.
+  useAction('live.fullScreen', () => expandPlayback(), docked);
   // Back closes the groups, then returns to now, and only then leaves.
   useAction(
     'back',
