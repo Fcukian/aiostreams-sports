@@ -1,5 +1,6 @@
 import type { AIOStreams } from '../../main/index.js';
 import { Cache } from '../../utils/cache.js';
+import { createLogger } from '../../logging/logger.js';
 import {
   listChannels,
   liveCatalogs,
@@ -8,13 +9,15 @@ import {
   type Programme,
 } from '../livetv.js';
 import { genreOptions } from '../library.js';
-import { likeliest, PICTURE, SPORTY, VERSUS } from './likeliest.js';
+import { couldBeGame, likeliest, PICTURE, SPORTY } from './likeliest.js';
 import type { GuideChannel } from './match.js';
 
 export interface SportsChannel extends GuideChannel {
   listed: ListedChannel;
   programmes: Programme[];
 }
+
+const logger = createLogger('sports');
 
 const LISTED = 10_000;
 /** Read before anything is answered. */
@@ -26,10 +29,15 @@ const HOUR_MS = 3_600_000;
 
 const held = Cache.getInstance<string, SportsChannel[]>(
   'jellyfin-sports-channels',
-  200,
+  24,
   'memory',
   { clone: false }
 );
+/** Answers given while the rest of the guides are still being read. */
+const partial = new WeakSet<SportsChannel[]>();
+export const stillReading = (channels: SportsChannel[]) =>
+  partial.has(channels);
+
 const loading = new Map<string, Promise<SportsChannel[]>>();
 
 /** The user's hidden channels, which aren't read. */
@@ -62,7 +70,10 @@ async function guided(
   }));
 }
 
-/** Of the channels nothing marks as sport, those whose guide has two sides meet. */
+/**
+ * The channels nothing marks as sport, whose guides are matched as any other's.
+ * What is too short to hold a game is dropped, as there are thousands of them.
+ */
 async function sweep(
   engine: AIOStreams,
   scope: string,
@@ -73,10 +84,8 @@ async function sweep(
   const out: SportsChannel[] = [];
   for (let at = 0; at < left.length; at += SWEEP) {
     const some = left.slice(at, at + SWEEP);
-    for (const c of await guided(engine, scope, some, from, to)) {
-      const programmes = c.programmes.filter((p) => VERSUS.test(p.title));
-      if (programmes.length) out.push({ ...c, programmes });
-    }
+    for (const c of await guided(engine, scope, some, from, to))
+      out.push({ ...c, programmes: c.programmes.filter(couldBeGame) });
   }
   return out;
 }
@@ -146,15 +155,16 @@ export async function sportsChannels(
     load = read(engine, scope, start, end, only, shown)
       .then(async ({ channels, left }) => {
         await held.set(key, channels, TTL);
-        // Not waited for: what it finds is there the next time.
-        if (left.length)
+        // Not waited for: the page asks again until all are in.
+        if (left.length) {
+          partial.add(channels);
           void sweep(engine, scope, left, start, end)
-            .then((more) =>
-              more.length
-                ? held.set(key, [...channels, ...more], TTL)
-                : undefined
-            )
-            .catch(() => undefined);
+            .then((more) => held.set(key, [...channels, ...more], TTL))
+            .catch((error: Error) => {
+              partial.delete(channels);
+              logger.debug({ error: error.message }, 'guides left unread');
+            });
+        }
         return channels;
       })
       .finally(() => loading.delete(key));

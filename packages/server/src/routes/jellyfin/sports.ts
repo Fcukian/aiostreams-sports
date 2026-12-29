@@ -30,6 +30,7 @@ import {
   stationMeta,
   SPORTS_LEAGUES,
   sportsChannels,
+  stillReading,
   sportsGame,
   sportsGames,
   sportsLeague,
@@ -319,7 +320,11 @@ router.get(
         return list.length ? [[game.id, list]] : [];
       })
     );
-    res.json({ matches, searched: channels.length });
+    res.json({
+      matches,
+      searched: channels.length,
+      reading: stillReading(channels),
+    });
   })
 );
 
