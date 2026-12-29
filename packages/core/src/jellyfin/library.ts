@@ -991,7 +991,12 @@ export async function searchCatalogs(
   term: string,
   limit: number,
   kinds?: ContentKind[],
-  userData?: UserData
+  userData?: UserData,
+  /** Told of each catalog's answer as it comes, in place of them all at the end. */
+  heard?: {
+    found(items: MetaPreview[]): void;
+    enough(): boolean;
+  }
 ): Promise<MetaPreview[]> {
   const wanted = kinds ? new Set(kinds) : null;
   if (wanted && !wanted.size) return [];
@@ -1012,6 +1017,24 @@ export async function searchCatalogs(
           types.some((t) => wanted.has(sniffedKind(t, evidence[i]!.leaves)))
         );
       });
+  if (heard) {
+    const pool = pLimit(SEARCH_CONCURRENCY);
+    await Promise.allSettled(
+      catalogs.map((c) =>
+        pool(async () => {
+          if (heard.enough()) return;
+          const page = await getCatalogPage(engine, c, {
+            startIndex: 0,
+            limit,
+            search: term,
+            singlePage: true,
+          });
+          heard.found(page.items);
+        })
+      )
+    );
+    return [];
+  }
   return searchEach(
     engine,
     catalogs,

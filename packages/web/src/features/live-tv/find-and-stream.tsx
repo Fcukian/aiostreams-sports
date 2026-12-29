@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { BiSearchAlt } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { ContextMenuItem } from '@aiostreams/ui/context-menu';
@@ -9,7 +9,7 @@ import { Modal } from '@aiostreams/ui/modal';
 import { CachedImage } from '@/components/cached-image';
 import { posterUrl } from '@/lib/artwork/urls';
 import { useSession } from '@/lib/jellyfin/session';
-import { useEpisodesOf, useItemOptions, useKey } from '@/lib/jellyfin/queries';
+import { useEpisodesOf, useKey } from '@/lib/jellyfin/queries';
 import { settings } from '@/lib/settings';
 import { createLive, useLive } from '@/lib/live-value';
 import { itemPath, navigate, to, versionsPath } from '@/lib/paths';
@@ -42,7 +42,7 @@ const asking = createLive<Asking | null>(null);
 export const findable = (programme: BaseItemDto | undefined) =>
   !!programme?.Name && !programme.IsNews && !programme.IsSports;
 
-const wantedFor = (programme: BaseItemDto) =>
+export const wantedFor = (programme: BaseItemDto) =>
   wantedOf({
     title: programme.Name ?? '',
     overview: programme.Overview ?? undefined,
@@ -110,48 +110,6 @@ function useTitleSearch() {
     });
     return (found.Items ?? []).map(foundOf);
   };
-}
-
-/** Moving through the guide asks for nothing until it rests. */
-const REST_MS = 500;
-const KEPT_MS = 6 * 60 * 60_000;
-
-/** The film or show a programme surely is, once the guide rests on it. */
-export function useTitleOf(
-  programme: BaseItemDto | undefined
-): BaseItemDto | undefined {
-  const search = useTitleSearch();
-  const itemOptions = useItemOptions();
-  const queries = useQueryClient();
-  const key = useKey();
-  const id = findable(programme) ? programme?.Id : undefined;
-  const [rested, setRested] = React.useState<string>();
-  React.useEffect(() => {
-    const timer = setTimeout(() => setRested(id ?? undefined), REST_MS);
-    return () => clearTimeout(timer);
-  }, [id]);
-  const wanted = id && programme ? wantedFor(programme) : undefined;
-  return (
-    useQuery({
-      // The same show on another day needn't be looked for again.
-      queryKey: [...key, 'title-of', wanted?.name, wanted?.year, wanted?.movie],
-      queryFn: async (): Promise<BaseItemDto | null> => {
-        for (const reading of [wanted!.name, ...wanted!.others]) {
-          const { sure } = pickTitle(wanted!, await search(reading), reading);
-          if (!sure) continue;
-          // Lists leave out what a title's own page has.
-          return queries
-            .fetchQuery(itemOptions(sure.item.Id!))
-            .catch(() => sure.item);
-        }
-        return null;
-      },
-      enabled: !!wanted?.name && rested === id,
-      staleTime: KEPT_MS,
-      gcTime: KEPT_MS,
-      retry: false,
-    }).data ?? undefined
-  );
 }
 
 /** Finds the film or show a programme is among the user's own sources. */
