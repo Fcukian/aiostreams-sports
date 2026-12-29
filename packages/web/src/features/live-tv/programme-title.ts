@@ -33,7 +33,7 @@ function useTitleOptions() {
       const { name, others, year, movie, long } = wanted ?? {};
       return {
         // The same show on another day needn't be looked for again.
-        queryKey: [...key, 'title-of', name, year, movie, long],
+        queryKey: [...key, 'poster-of', name, year, movie, long],
         queryFn: () =>
           lookUp.run(idOf(name, year, movie, long), () =>
             client.get<{ item: BaseItemDto | null }>(

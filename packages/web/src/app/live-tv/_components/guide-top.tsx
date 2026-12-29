@@ -185,11 +185,7 @@ function SlimDetails(on: GuideFocus) {
   const rating = title?.CommunityRating;
   return (
     <>
-      <ProgrammeArt
-        channel={on.channel}
-        programme={on.programme}
-        title={title}
-      />
+      <ProgrammeArt channel={on.channel} title={title} />
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 px-5">
         <h2
           ref={heading}

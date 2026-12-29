@@ -19,28 +19,24 @@ import { clockTime } from '@/lib/format';
 import { useSession } from '@/lib/jellyfin/session';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
 
-/** The title's poster, else the guide's own picture, else the channel's logo. */
+/** The title's poster, else the channel's logo. */
 export function ProgrammeArt({
   channel,
-  programme,
   title,
 }: {
   channel: BaseItemDto;
-  programme: BaseItemDto | undefined;
   /** The film or show the programme is, where that is sure. */
   title: BaseItemDto | undefined;
 }) {
   const { client } = useSession();
-  const [failed, setFailed] = React.useState<string[]>([]);
+  const [failed, setFailed] = React.useState<string>();
   const size = { maxWidth: POSTER_WIDTH };
-  const art = [
-    title && posterUrl(client, title, size),
-    programme && posterUrl(client, programme, size),
-  ].find((url) => !!url && !failed.includes(url));
+  const poster = title && posterUrl(client, title, size);
+  const art = poster !== failed ? poster : undefined;
   return (
     <span
       data-ui="programme-art"
-      data-poster={(!!art && !!title) || undefined}
+      data-poster={!!art || undefined}
       className="flex h-full w-24 flex-none items-center justify-center overflow-hidden bg-white/5"
     >
       {art ? (
@@ -48,7 +44,7 @@ export function ProgrammeArt({
           key={art}
           src={art}
           alt=""
-          onError={() => setFailed((was) => [...was, art])}
+          onError={() => setFailed(art)}
           className="h-full w-full object-cover"
         />
       ) : (
