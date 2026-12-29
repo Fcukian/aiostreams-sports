@@ -100,8 +100,8 @@ export class AIOStreams {
     return _getCatalog(this.ctx, type, id, extras);
   }
 
-  public async getMeta(type: string, id: string) {
-    return _getMeta(this.ctx, type, id);
+  public async getMeta(type: string, id: string, instanceId?: string) {
+    return _getMeta(this.ctx, type, id, instanceId);
   }
 
   public async getSubtitles(type: string, id: string, extras?: string) {
@@ -147,6 +147,31 @@ export class AIOStreams {
       (c) => `${instanceId}.${c.id}` === id && c.type === type
     );
     return catalog ? { ...catalog, id } : undefined;
+  }
+
+  /** AIOMetadata where the user has it, with what it can search. */
+  public aioMetadata():
+    { instanceId: string; searches: Manifest['catalogs'] } | undefined {
+    this.checkInitialised();
+    const found = Object.entries(this.ctx.manifests).find(
+      ([, manifest]) =>
+        manifest?.id === 'com.aio.metadata' ||
+        /aio\s?metadata/i.test(manifest?.name ?? '')
+    );
+    if (!found?.[1]) return undefined;
+    const [instanceId, manifest] = found;
+    return {
+      instanceId,
+      searches: manifest.catalogs
+        .filter(
+          (c) =>
+            /^(?:anime\.)?(?:movie|series)$/.test(c.type) &&
+            c.extra?.some((e) => e.name === 'search') &&
+            // Those find people and moods, not names.
+            !/people|gemini|va_search|genre_search/.test(c.id)
+        )
+        .map((c) => ({ ...c, id: `${instanceId}.${c.id}` })),
+    };
   }
 
   /** An addon's catalogs answer the `date` extra with each channel's programmes. */
