@@ -2,6 +2,11 @@ import { Router, type Request } from 'express';
 import {
   buildChannelItem,
   buildProgramItem,
+  BoundedMap,
+  Cache,
+  namedTitle,
+  searchCatalogs,
+  WatchStateRepository,
   descriptorForWatchRow,
   getWatchStateProvider,
   editLiveLayout,
@@ -30,14 +35,22 @@ import {
   stationName,
   stopQualityCheck,
   stripInternal,
+  type Candidate,
+  type ContentKind,
   type JellyfinItem,
+  type Wanted,
   type LiveLayout,
   type MetaPreview,
   type Station,
 } from '@aiostreams/core';
 import { jf, param, qb, qi, qlist, qs } from './context.js';
 import type { JellyfinRequestContext } from './context.js';
-import { stationItems, decodeForRequest, itemFromDescriptor } from './items.js';
+import {
+  stationItems,
+  decodeForRequest,
+  itemFromDescriptor,
+  itemsFromPreviews,
+} from './items.js';
 import { send } from './library.js';
 
 /*
@@ -460,6 +473,214 @@ router.get(
         listed: c.key === station.key,
       })),
     });
+  })
+);
+
+/** How long a kind nothing decides between waits for the other's answer. */
+const OTHER_KIND_MS = 800;
+const TITLE_WAIT_MS = 15_000;
+const FOUND_TTL = 14 * 24 * 3600;
+/** A source may only have been slow, or gain it later. */
+const UNFOUND_TTL = 3600;
+const WATCHED_READ = 1000;
+const WATCHED_MS = 60_000;
+
+type Titled = Pick<
+  JellyfinItem,
+  | 'Id'
+  | 'Name'
+  | 'Type'
+  | 'ProductionYear'
+  | 'Genres'
+  | 'CommunityRating'
+  | 'ImageTags'
+>;
+interface Known extends Candidate {
+  type: string;
+}
+
+const titles = Cache.getInstance<string, { item: Titled | null }>(
+  'jellyfin-guide-titles',
+  20_000
+);
+const finding = new Map<string, Promise<Titled | null>>();
+const watched = new BoundedMap<string, { at: number; rows: Promise<Known[]> }>(
+  50
+);
+
+/** What the user has watched or begun, the latest first, by name. */
+function watchedTitles(ctx: JellyfinRequestContext): Promise<Known[]> {
+  const kept = watched.get(ctx.userId);
+  if (kept && Date.now() - kept.at < WATCHED_MS) return kept.rows;
+  const rows = WatchStateRepository.listHistory(ctx.uuid, [ctx.watch.profile], {
+    limit: WATCHED_READ,
+  })
+    .then((all) =>
+      all.flatMap((row): Known[] => {
+        const movie = row.kind === 'movie';
+        const name =
+          movie || row.kind === 'series'
+            ? row.snapshot?.name
+            : row.snapshot?.seriesName;
+        return name
+          ? [{ id: row.baseId, type: row.mediaType, name, movie }]
+          : [];
+      })
+    )
+    .catch(() => []);
+  watched.set(ctx.userId, { at: Date.now(), rows });
+  return rows;
+}
+
+const titledOf = (item: JellyfinItem): Titled => ({
+  Id: item.Id,
+  Name: item.Name,
+  Type: item.Type,
+  ProductionYear: item.ProductionYear,
+  Genres: item.Genres,
+  CommunityRating: item.CommunityRating,
+  ImageTags: item.ImageTags,
+});
+
+const pictured = (item: JellyfinItem | null | undefined) =>
+  (item?.ImageTags as { Primary?: string } | undefined)?.Primary
+    ? titledOf(item!)
+    : undefined;
+
+/** The first of the user's sources to have a title of that name decides it. */
+async function searchedTitle(
+  ctx: JellyfinRequestContext,
+  wanted: Wanted,
+  name: string
+): Promise<Titled | undefined> {
+  const engine = await ctx.engine();
+  const found: (Candidate & { preview: MetaPreview })[] = [];
+  let done = false;
+  const best = () => namedTitle(wanted, found, name);
+  await new Promise<void>((resolve) => {
+    let grace: NodeJS.Timeout | undefined;
+    const finish = () => {
+      done = true;
+      clearTimeout(grace);
+      clearTimeout(limit);
+      resolve();
+    };
+    const limit = setTimeout(finish, TITLE_WAIT_MS);
+    const kinds: ContentKind[] =
+      wanted.movie === undefined
+        ? ['movie', 'series']
+        : [wanted.movie ? 'movie' : 'series'];
+    void searchCatalogs(engine, name, 20, kinds, ctx.userData, {
+      enough: () => done,
+      found: (items) => {
+        if (done) return;
+        for (const preview of items)
+          if (preview.name && preview.poster)
+            found.push({
+              id: preview.id,
+              name: preview.name,
+              movie: preview.type === 'movie',
+              year:
+                Number(/\d{4}/.exec(String(preview.releaseInfo ?? ''))?.[0]) ||
+                undefined,
+              preview,
+            });
+        const pick = best();
+        if (!pick) return;
+        // Of the kind it most likely is, or the only one it can be.
+        if (pick.movie === (wanted.movie ?? !!wanted.long)) finish();
+        else grace ??= setTimeout(finish, OTHER_KIND_MS);
+      },
+    }).then(finish, finish);
+  });
+  const pick = best();
+  if (!pick) return undefined;
+  const [item] = await itemsFromPreviews(ctx, [pick.preview]);
+  return pictured(item);
+}
+
+const never = new Promise<never>(() => undefined);
+
+async function titleOf(
+  ctx: JellyfinRequestContext,
+  wanted: Wanted,
+  own: Known | undefined
+): Promise<Titled | null> {
+  if (own) {
+    const item = pictured(
+      await itemFromDescriptor(ctx, {
+        k: own.movie ? 'movie' : 'series',
+        t: own.type,
+        i: own.id,
+      }).catch(() => null)
+    );
+    const apart =
+      own.movie && wanted.year && item?.ProductionYear
+        ? Math.abs(wanted.year - Number(item.ProductionYear))
+        : 0;
+    if (item && apart <= 1) return item;
+  }
+  const whole = searchedTitle(ctx, wanted, wanted.name);
+  const parts = Promise.all(
+    wanted.others.map((name) => searchedTitle(ctx, wanted, name))
+  ).then((all) => all.find((item) => !!item));
+  // Its whole name says more than a part of it, but isn't waited on for long.
+  const found = await Promise.race([
+    whole.then((item) => item ?? never),
+    parts.then(async (item) => {
+      if (!item) return never;
+      await new Promise((wake) => setTimeout(wake, OTHER_KIND_MS));
+      return item;
+    }),
+    Promise.all([whole, parts]).then(([first, part]) => first ?? part),
+  ]);
+  return found ?? null;
+}
+
+/** The film or show a guide's programme is, kept for every device to ask for. */
+router.get(
+  '/AIOStreams/LiveTv/Title',
+  jf(async (req, res, ctx) => {
+    const name = qs(req, 'Name')?.trim();
+    if (!name) {
+      res.status(400).json({ Message: 'Name is required' });
+      return;
+    }
+    const movie = qb(req, 'Movie');
+    const year = qi(req, 'Year', 0);
+    const wanted: Wanted = {
+      name,
+      others: [qs(req, 'Cut'), qs(req, 'After')].filter(
+        (x): x is string => !!x
+      ),
+      ...(year && { year }),
+      movie,
+      long: qb(req, 'Long') ?? false,
+    };
+    // What the user has watched decides between titles of one name.
+    const mine = await watchedTitles(ctx);
+    const own = [wanted.name, ...wanted.others]
+      .map((part) => namedTitle(wanted, mine, part))
+      .find((title) => !!title);
+    const key = `${ctx.userId}|${ctx.scope()}|${JSON.stringify(wanted)}|${own?.id ?? ''}`;
+    const kept = await titles.get(key).catch(() => undefined);
+    if (kept) {
+      res.json(kept);
+      return;
+    }
+    let asked = finding.get(key);
+    if (!asked) {
+      asked = titleOf(ctx, wanted, own)
+        .then(async (item) => {
+          await titles
+            .set(key, { item }, item ? FOUND_TTL : UNFOUND_TTL)
+            .catch(() => undefined);
+          return item;
+        })
+        .finally(() => finding.delete(key));
+      finding.set(key, asked);
+    }
+    res.json({ item: await asked });
   })
 );
 

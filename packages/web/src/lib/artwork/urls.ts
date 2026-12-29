@@ -6,6 +6,9 @@ import type { BaseItemDto } from '@/lib/jellyfin/types';
 /** `maxWidth` is the widest the image is drawn at, in CSS pixels. */
 type Size = { maxWidth?: number };
 
+/** About as wide as the app's cards, so what is saved for one serves the other. */
+export const POSTER_WIDTH = 200;
+
 const STEPS = [
   120, 160, 240, 320, 400, 480, 640, 800, 960, 1280, 1600, 1920, 2560, 3840,
 ];

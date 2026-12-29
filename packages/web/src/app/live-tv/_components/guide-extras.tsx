@@ -14,7 +14,7 @@ import {
   type GameSide,
   type SportsGame,
 } from '@/features/sports/sports';
-import { posterUrl } from '@/lib/artwork/urls';
+import { POSTER_WIDTH, posterUrl } from '@/lib/artwork/urls';
 import { clockTime } from '@/lib/format';
 import { useSession } from '@/lib/jellyfin/session';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
@@ -32,7 +32,7 @@ export function ProgrammeArt({
 }) {
   const { client } = useSession();
   const [failed, setFailed] = React.useState<string[]>([]);
-  const size = { maxWidth: 240 };
+  const size = { maxWidth: POSTER_WIDTH };
   const art = [
     title && posterUrl(client, title, size),
     programme && posterUrl(client, programme, size),
