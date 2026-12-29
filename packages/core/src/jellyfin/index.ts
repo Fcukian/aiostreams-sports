@@ -17,6 +17,7 @@ export * from './people.js';
 export * from './similar.js';
 export * from './season-ids.js';
 export * from './tmdb-titles.js';
+export { franchiseOf, type Franchise } from './franchise.js';
 export * from './suggestions/index.js';
 export * from './livetv.js';
 export * from './sports/index.js';
