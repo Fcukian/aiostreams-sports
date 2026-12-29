@@ -178,6 +178,13 @@ export function zapTo(next: Playback): void {
   playOn(next);
 }
 
+/** A link the player moves on to, as a title is by {@link playOn}. */
+export function playLinkOn(link: string, name: string, request?: string): void {
+  if (onPlayerPage())
+    navigate(to.link(link, { name, request }), { replace: true });
+  else set({ link, name, request, mini: true });
+}
+
 /** A title the player moves on to: its page shows it, or the mini player plays it on. */
 export function playOn(next: Playback): void {
   if (onPlayerPage())

@@ -45,6 +45,8 @@ export function useAskTube() {
   };
 }
 
+export const tubeLink = (id: string) => `https://www.youtube.com/watch?v=${id}`;
+
 /** A list a screen at a time. `undefined` asks for nothing. */
 export function useTubeList(list: TubeList | undefined) {
   const userId = useSession().user.Id!;
