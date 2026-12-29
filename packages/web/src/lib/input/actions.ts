@@ -46,6 +46,13 @@ export const ACTIONS = {
   },
   help: { label: msg`Keyboard shortcuts`, group: 'general', keys: ['?'] },
 
+  'live.fullScreen': {
+    label: msg`Full screen`,
+    help: msg`Fills the screen with the channel playing over the guide.`,
+    group: 'live',
+    keys: ['Hold+Back', 'Hold+Escape', 'Hold+GamepadB'],
+  },
+
   'nav.up': {
     label: msg`Up`,
     group: 'navigation',

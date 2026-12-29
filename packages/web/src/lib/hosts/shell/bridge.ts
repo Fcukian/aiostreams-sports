@@ -140,6 +140,8 @@ export type ShellMessage =
   | { type: 'player-frame'; event: 'tap' | 'grabbed' }
   | { type: 'player-frame'; event: 'moving' | 'moved'; x: number; y: number }
   | { type: 'back' }
+  /** A remote's Back held down, in place of `back`. */
+  | { type: 'back-held' }
   /** A system back swipe under way; `back` follows if it lands. */
   | { type: 'back-gesture'; event: 'start'; fromRight: boolean }
   | { type: 'back-gesture'; event: 'move'; progress: number }
