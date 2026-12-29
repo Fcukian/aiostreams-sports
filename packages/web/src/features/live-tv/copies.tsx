@@ -197,7 +197,9 @@ export function useQualityCheck() {
   };
   return {
     check,
-    start: (group: string) => void send({ Group: group }),
+    /** `anyway` carries on while something plays. */
+    start: (group: string, anyway: boolean) =>
+      void send({ Group: group, Anyway: anyway }),
     stop: () => void send({ Stop: true }),
   };
 }

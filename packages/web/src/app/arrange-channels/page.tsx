@@ -45,6 +45,7 @@ import {
 } from '@/features/live-tv/layout';
 import { ChannelMarks, marksOf } from '@/features/live-tv/channel-marks';
 import { AlikeDialog } from '@/features/live-tv/alike';
+import { Switch } from '@/components/switch';
 import { CopiesDialog, useQualityCheck } from '@/features/live-tv/copies';
 import { openLayoutDialog } from '@/features/live-tv/layout-dialogs';
 import { ArrangeList, type ArrangeRow } from './_components/arrange-list';
@@ -116,6 +117,7 @@ export function ArrangeChannelsPage({
   const [options, setOptions] = React.useState<Options | null>(null);
   const [resetting, setResetting] = React.useState(false);
   const [checking, setChecking] = React.useState(false);
+  const [anyway, setAnyway] = React.useState(true);
   const [copiesOf, setCopiesOf] = React.useState<BaseItemDto>();
   const [comparing, setComparing] = React.useState(false);
   const compares = useFeature('liveAlike');
@@ -263,7 +265,7 @@ export function ArrangeChannelsPage({
               {!quality.check?.running
                 ? t`Check quality`
                 : quality.check.waiting
-                  ? t`Paused while you watch`
+                  ? t`Paused at ${checked} of ${toCheck}`
                   : t`Checking ${checked} of ${toCheck}`}
             </BarButton>
             <BarButton icon={<BiReset />} onClick={() => setResetting(true)}>
@@ -515,7 +517,7 @@ export function ArrangeChannelsPage({
         open={checking}
         onOpenChange={setChecking}
         title={t`Check the quality of ${groupName}?`}
-        description={t`The server opens each channel for a few seconds to see its real picture. It takes one connection from your provider while it runs, and pauses while you watch something.`}
+        description={t`The server opens each channel for a few seconds to see its real picture. It takes one connection from your provider while it runs, starts with the sports channels, and skips any it checked this week. A long list takes hours, and you can close the app meanwhile.`}
         contentClass="max-w-md"
         footer={
           <>
@@ -531,14 +533,22 @@ export function ArrangeChannelsPage({
               className="rounded-full"
               onClick={() => {
                 setChecking(false);
-                quality.start(group);
+                quality.start(group, anyway);
               }}
             >
               <Trans>Check</Trans>
             </Button>
           </>
         }
-      />
+      >
+        <Switch
+          side="right"
+          label={t`Carry on while something plays`}
+          help={t`Needs a connection to spare from your provider. Off, it pauses whenever anyone watches anything.`}
+          value={anyway}
+          onValueChange={setAnyway}
+        />
+      </Modal>
       <Modal
         data-ui="dialog"
         data-name="arrange-reset"

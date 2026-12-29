@@ -65,8 +65,6 @@ const MAX_LIMIT = 500;
 /** Channels read for a request that names none, such as what is on now. */
 const UNNAMED_CHANNELS = 100;
 const MAX_FAVOURITES = 200;
-/** Stations one quality check looks at, which takes a few seconds each. */
-const MOST_CHECKED = 300;
 
 const keyOf = liveChannelKey;
 
@@ -791,7 +789,7 @@ router.post(
     try {
       const check = startQualityCheck(
         ctx.watch,
-        listed.slice(0, MOST_CHECKED),
+        listed,
         async (meta) => {
           const answer = await engine.getStreams(meta.id, meta.type);
           const stream = answer.data?.streams.find((s) => !!s.url);
@@ -799,9 +797,12 @@ router.post(
             ? { url: stream.url, headers: stream.requestHeaders }
             : undefined;
         },
-        quality
+        quality,
+        flag(req, 'Anyway')
       );
-      res.json({ check: { ...check, stopped: undefined } });
+      res.json({
+        check: { ...check, stopped: undefined, anyway: undefined },
+      });
     } catch (err) {
       res
         .status(409)
