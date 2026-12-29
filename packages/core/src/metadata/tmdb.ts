@@ -245,6 +245,21 @@ const TitleListSchema = z.object({
   ),
 });
 
+const COLLECTION_CACHE_TTL = 3 * 24 * 60 * 60;
+const CollectionOwnerSchema = z.object({
+  belongs_to_collection: z.object({ id: z.number() }).nullish(),
+});
+const CollectionSchema = z.object({
+  name: z.string(),
+  parts: z.array(z.object({ id: z.number() })),
+});
+
+export interface TMDBCollection {
+  name: string;
+  /** TMDB ids. */
+  movies: number[];
+}
+
 /** A movie or show as TMDB lists them in credits and recommendations. */
 export interface TMDBTitle {
   tmdbId: number;
@@ -325,6 +340,8 @@ export class TMDBMetadata {
     Cache.getInstance<string, TMDBPerson>('tmdb_person');
   private static readonly recommendationCache: Cache<string, TMDBTitle[]> =
     Cache.getInstance<string, TMDBTitle[]>('tmdb_recommendations');
+  private static readonly collectionCache: Cache<string, TMDBCollection> =
+    Cache.getInstance<string, TMDBCollection>('tmdb_collection');
   private static readonly imdbIdCache: Cache<string, string> =
     Cache.getInstance<string, string>('tmdb_imdb_id');
   public constructor(auth?: { accessToken?: string; apiKey?: string }) {
@@ -515,8 +532,7 @@ export class TMDBMetadata {
     let releaseDate: string | undefined;
     let yearEnd: string | undefined;
     let seasons:
-      | Array<{ season_number: number; episode_count: number }>
-      | undefined;
+      Array<{ season_number: number; episode_count: number }> | undefined;
     let allTitles: MetadataTitle[] = [];
     let originalLanguage: string | undefined;
     let country: string | undefined;
@@ -897,6 +913,24 @@ export class TMDBMetadata {
     };
     await TMDBMetadata.personCache.set(key, person, PERSON_CACHE_TTL);
     return person;
+  }
+
+  /** The films TMDB puts in one series with a film. */
+  public async getCollectionOf(tmdbId: number): Promise<TMDBCollection> {
+    return TMDBMetadata.collectionCache.wrap(
+      async () => {
+        const film = await this.getJson(`/movie/${tmdbId}`);
+        const { belongs_to_collection: owner } = CollectionOwnerSchema.parse(
+          film ?? {}
+        );
+        const json = owner && (await this.getJson(`/collection/${owner.id}`));
+        if (!json) return { name: '', movies: [] };
+        const { name, parts } = CollectionSchema.parse(json);
+        return { name, movies: parts.map((part) => part.id) };
+      },
+      String(tmdbId),
+      COLLECTION_CACHE_TTL
+    );
   }
 
   /**

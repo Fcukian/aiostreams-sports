@@ -166,6 +166,76 @@ export const MovieResponseSchema = z.discriminatedUnion('status', [
   TVDBErrorSchema,
 ]);
 
+const FranchiseTitleSchema = z.discriminatedUnion('status', [
+  TVDBSuccessSchema(
+    z.looseObject({
+      lists: z
+        .array(
+          z.looseObject({
+            id: z.number(),
+            name: z.string().nullish(),
+            isOfficial: z.boolean().nullish(),
+          })
+        )
+        .nullish(),
+      remoteIds: z
+        .array(
+          z.looseObject({
+            id: z.string().nullish(),
+            sourceName: z.string().nullish(),
+          })
+        )
+        .nullish(),
+    })
+  ),
+  TVDBErrorSchema,
+]);
+
+const FranchiseListSchema = z.discriminatedUnion('status', [
+  TVDBSuccessSchema(
+    z.looseObject({
+      name: z.string().nullish(),
+      entities: z
+        .array(
+          z.looseObject({
+            movieId: z.number().nullish(),
+            seriesId: z.number().nullish(),
+          })
+        )
+        .nullish(),
+    })
+  ),
+  TVDBErrorSchema,
+]);
+
+/** Any record a remote id leads to; only its id matters. */
+const FoundIdsSchema = z.discriminatedUnion('status', [
+  TVDBSuccessSchema(
+    z
+      .array(
+        z.looseObject({
+          movie: z.looseObject({ id: z.number() }).nullish(),
+          series: z.looseObject({ id: z.number() }).nullish(),
+        })
+      )
+      .nullable()
+  ),
+  TVDBErrorSchema,
+]);
+
+export type TVDBKind = 'movie' | 'series';
+
+export interface TVDBFranchise {
+  name: string;
+  titles: { kind: TVDBKind; tvdbId: number }[];
+}
+
+interface TVDBTitleLinks {
+  lists: number[];
+  imdbId?: string;
+  tmdbId?: number;
+}
+
 export type RemoteIdSearchResponse = z.infer<
   typeof RemoteIdSearchResponseSchema
 >;
@@ -182,6 +252,39 @@ export class TVDBMetadata {
       throw new Error('TVDB API key is not set');
     }
     this.api = new TVDBApi(apiKey);
+  }
+
+  /** A title's record by its IMDb id. */
+  public async findTvdbId(
+    kind: TVDBKind,
+    imdbId: string
+  ): Promise<number | undefined> {
+    await this.ensureToken();
+    return (await this.api.findIds(imdbId))[kind];
+  }
+
+  /** The ids other sites know a title by. */
+  public async linksOf(
+    kind: TVDBKind,
+    tvdbId: number
+  ): Promise<TVDBTitleLinks> {
+    await this.ensureToken();
+    return this.api.getLinks(kind, tvdbId);
+  }
+
+  /**
+   * The franchise TheTVDB's editors put a title in: the closest one, where a
+   * film is in both its own and a wider universe.
+   */
+  public async franchiseOf(
+    kind: TVDBKind,
+    tvdbId: number
+  ): Promise<TVDBFranchise | undefined> {
+    const { lists } = await this.linksOf(kind, tvdbId);
+    const found = await Promise.all(lists.map((id) => this.api.getList(id)));
+    return found
+      .filter((list) => list.titles.length > 1)
+      .sort((a, b) => a.titles.length - b.titles.length)[0];
   }
 
   private async ensureToken(): Promise<void> {
@@ -417,6 +520,11 @@ class TVDBApi {
     search: Cache.getInstance<string, z.infer<typeof SearchResultSchema>[]>('tvdb:search'),
     // prettier-ignore
     seriesEpisodes: Cache.getInstance<string, TVDBSeasonEpisode[]>('tvdb:seriesEpisodes'),
+    links: Cache.getInstance<string, TVDBTitleLinks>('tvdb:links'),
+    list: Cache.getInstance<number, TVDBFranchise>('tvdb:list'),
+    foundIds: Cache.getInstance<string, Partial<Record<TVDBKind, number>>>(
+      'tvdb:foundIds'
+    ),
     seriesTranslation: Cache.getInstance<string, string | null>(
       'tvdb:seriesTranslation'
     ),
@@ -463,6 +571,82 @@ class TVDBApi {
     );
 
     this.setToken(token);
+  }
+
+  public async findIds(
+    remoteId: string
+  ): Promise<Partial<Record<TVDBKind, number>>> {
+    return this.cache.foundIds.wrap(
+      async () => {
+        const response = await this.request<z.infer<typeof FoundIdsSchema>>(
+          `/search/remoteid/${encodeURIComponent(remoteId)}`,
+          { schema: FoundIdsSchema, timeout: 5000 }
+        );
+        const found = response.status === 'success' ? response.data : null;
+        return {
+          movie: found?.find((r) => r.movie)?.movie?.id,
+          series: found?.find((r) => r.series)?.series?.id,
+        };
+      },
+      remoteId,
+      7 * 24 * 60 * 60 // 7 days
+    );
+  }
+
+  public async getLinks(kind: TVDBKind, id: number): Promise<TVDBTitleLinks> {
+    return this.cache.links.wrap(
+      async () => {
+        const response = await this.request<
+          z.infer<typeof FranchiseTitleSchema>
+        >(
+          `/${kind === 'movie' ? 'movies' : 'series'}/${id}/extended?short=true`,
+          {
+            schema: FranchiseTitleSchema,
+            timeout: 8000,
+          }
+        );
+        if (response.status !== 'success') return { lists: [] };
+        const { lists, remoteIds } = response.data;
+        const remote = (name: RegExp) =>
+          remoteIds?.find((r) => name.test(r.sourceName ?? ''))?.id ??
+          undefined;
+        const imdbId = remote(/^imdb$/i);
+        return {
+          lists: (lists ?? []).filter((l) => l.isOfficial).map((l) => l.id),
+          imdbId: imdbId?.startsWith('tt') ? imdbId : undefined,
+          tmdbId: Number(remote(/themoviedb/i)) || undefined,
+        };
+      },
+      `${kind}:${id}`,
+      3 * 24 * 60 * 60 // 3 days
+    );
+  }
+
+  public async getList(id: number): Promise<TVDBFranchise> {
+    return this.cache.list.wrap(
+      async () => {
+        const response = await this.request<
+          z.infer<typeof FranchiseListSchema>
+        >(`/lists/${id}/extended`, {
+          schema: FranchiseListSchema,
+          timeout: 8000,
+        });
+        if (response.status !== 'success') return { name: '', titles: [] };
+        return {
+          name: response.data.name ?? '',
+          titles: (response.data.entities ?? []).flatMap(
+            (e): TVDBFranchise['titles'] =>
+              e.movieId
+                ? [{ kind: 'movie', tvdbId: e.movieId }]
+                : e.seriesId
+                  ? [{ kind: 'series', tvdbId: e.seriesId }]
+                  : []
+          ),
+        };
+      },
+      id,
+      3 * 24 * 60 * 60 // 3 days
+    );
   }
 
   public async searchRemoteId(

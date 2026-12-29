@@ -406,6 +406,8 @@ export interface PosterCardProps {
   className?: string;
   /** Played over the poster while the card is hovered or focused. */
   animated?: string;
+  /** Along the foot of the poster. */
+  mark?: React.ReactNode;
 }
 
 function AnimatedPoster({ src }: { src: string }) {
@@ -482,6 +484,14 @@ export function PosterCard(props: PosterCardProps) {
             className="absolute end-2 top-2 z-[2] rounded-full bg-brand-500 px-2 py-0.5 text-xs font-semibold text-white shadow"
           >
             {unwatched}
+          </span>
+        )}
+        {props.mark && (
+          <span
+            data-ui="poster-card-mark"
+            className="absolute inset-x-0 bottom-0 z-[2] bg-white py-1.5 text-center text-xs font-semibold text-gray-950"
+          >
+            {props.mark}
           </span>
         )}
         {progress != null && progress > 0 && <ProgressBar percent={progress} />}

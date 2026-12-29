@@ -617,6 +617,22 @@ export function useShowAhead(
     .catch(() => {});
 }
 
+/** The films and shows of one franchise with a title, itself included. */
+export function useFranchise(itemId: string, enabled: boolean) {
+  const { client } = useSession();
+  return useQuery({
+    queryKey: [...useKey(), 'franchise', itemId],
+    meta: { cache: 'titles' },
+    queryFn: () =>
+      client.get<{ Name: string; Items: BaseItemDto[] }>(
+        `/AIOStreams/Items/${itemId}/Franchise`
+      ),
+    enabled,
+    retry: false,
+    staleTime: 30 * 60_000,
+  });
+}
+
 export function useSimilar(itemId: string, enabled: boolean) {
   const { client, user } = useSession();
   return useQuery({
