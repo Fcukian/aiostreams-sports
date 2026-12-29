@@ -8,6 +8,7 @@ import {
   suggestTitles,
   filmographyPage,
   findPerson,
+  franchiseOf,
   recommendedPreviews,
   searchPeople,
   similarPreviews,
@@ -1518,6 +1519,25 @@ router.get(
       }
     }
     send(req, res, [], 0, 0);
+  })
+);
+
+/** The franchise a film or show is part of, itself included. */
+router.get(
+  '/AIOStreams/Items/:itemId/Franchise',
+  jf(async (req, res, ctx) => {
+    const desc = await decodeItemForRequest(ctx, param(req, 'itemId'));
+    const found =
+      desc?.k === 'movie' || desc?.k === 'series'
+        ? await franchiseOf(
+            await ctx.engine(),
+            ctx.userData,
+            { id: desc.i, type: desc.t, kind: desc.k },
+            await getMeta(ctx, desc.t, desc.i)
+          )
+        : null;
+    const items = found ? await itemsFromPreviews(ctx, found.titles) : [];
+    res.json({ Name: found?.name ?? '', Items: items.map(stripInternal) });
   })
 );
 
