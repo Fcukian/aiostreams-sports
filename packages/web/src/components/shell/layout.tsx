@@ -496,6 +496,7 @@ export function WebLayout() {
             text={playback.link}
             name={playback.name}
             startMs={playback.startMs}
+            request={playback.request}
             mini={playback.mini}
           />
         ) : (

@@ -165,13 +165,14 @@ async function shownChannels(
   to: number
 ) {
   const { layout } = await ctx.live();
-  const found = await sportsChannels(
+  return sportsChannels(
     await ctx.engine(),
     ctx.scope(),
     from - GUIDE_LEAD_MS,
-    to + GUIDE_TAIL_MS
+    to + GUIDE_TAIL_MS,
+    undefined,
+    { rev: layout.rev, test: (meta) => channelShown(layout, meta) }
   );
-  return found.filter((c) => channelShown(layout, c.listed.meta));
 }
 
 /** Events from the user's own guide, a day of it at most. */

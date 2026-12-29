@@ -33,6 +33,7 @@ import {
   type TubeList,
   type TubeView,
 } from '@/features/youtube/lists';
+import { openVideo } from '@/features/youtube/up-next';
 import type { TubeItem, TubeRow } from '@/features/youtube/parse';
 import { goBackInApp, navigate, to } from '@/lib/paths';
 
@@ -40,17 +41,19 @@ const GRID =
   'grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-x-4 gap-y-6';
 const WHOLE = 'whole';
 
-function open(item: TubeItem) {
-  if (item.kind === 'video')
-    navigate(
-      to.link(`https://www.youtube.com/watch?v=${item.id}`, {
-        name: item.title,
-      })
-    );
+function open(item: TubeItem, list?: TubeItem[]) {
+  if (item.kind === 'video') openVideo(item, list);
   else navigate(to.youTube(undefined, { list: item.id, name: item.title }));
 }
 
-function TubeCard({ item }: { item: TubeItem }) {
+function TubeCard({
+  item,
+  list,
+}: {
+  item: TubeItem;
+  /** The playlist it is in, which plays on from it. */
+  list?: TubeItem[];
+}) {
   const round = item.kind === 'channel';
   const mark = item.live ? t`Live` : item.short ? t`Short` : item.length;
   return (
@@ -58,7 +61,7 @@ function TubeCard({ item }: { item: TubeItem }) {
       type="button"
       data-ui="tube-card"
       data-name={item.id}
-      onClick={() => open(item)}
+      onClick={() => open(item, list)}
       className="group block w-full text-start"
     >
       <span
@@ -173,6 +176,7 @@ function List({ list, name }: { list: TubeList; name: string }) {
     } else if (gridMore && !gridWanted) setGridWanted(true);
     else if (grid.hasNextPage && !grid.isFetching) void grid.fetchNextPage();
   };
+  const playlist = 'id' in list && list.id.startsWith('VL') ? rest : undefined;
   const picker = tabs.length > 1 && (
     <FilterChip
       name="within"
@@ -232,7 +236,7 @@ function List({ list, name }: { list: TubeList; name: string }) {
           {!!rest.length && (
             <div className={GRID} data-nav-start={!titled.length || undefined}>
               {rest.map((item) => (
-                <TubeCard key={item.id} item={item} />
+                <TubeCard key={item.id} item={item} list={playlist} />
               ))}
             </div>
           )}

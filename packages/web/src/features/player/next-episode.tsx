@@ -134,7 +134,7 @@ export function countPlayedOn(): void {
 }
 
 /** Whether playing on now would make `limit` titles in a row with nobody there. */
-function asksFirst(limit: number): boolean {
+export function asksFirst(limit: number): boolean {
   return limit > 0 && unattendedTitles() + 1 >= limit;
 }
 

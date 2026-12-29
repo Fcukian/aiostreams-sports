@@ -1,3 +1,5 @@
+import { likeliest } from './likeliest.js';
+import type { ListedChannel } from '../livetv.js';
 import { describe, expect, it } from 'vitest';
 import { feedDates, parseGames } from './parse.js';
 import { matchGame, networkName } from './match.js';
@@ -196,5 +198,18 @@ describe('the feed', () => {
       '202612',
       '202701',
     ]);
+  });
+});
+
+describe('choosing the channels to read', () => {
+  const listed = (name: string) =>
+    ({ meta: { type: 'tv', id: name, name } }) as ListedChannel;
+  it('takes a sports brand whose name alone says nothing', () => {
+    const all = ['UK: Dave', 'MY: Astro', 'MY: Astro Football', 'CA: Kids'].map(
+      listed
+    );
+    expect(
+      likeliest(all, [listed('CA: Kids')], 3).map((c) => c.meta.name)
+    ).toEqual(['MY: Astro Football', 'MY: Astro', 'CA: Kids']);
   });
 });

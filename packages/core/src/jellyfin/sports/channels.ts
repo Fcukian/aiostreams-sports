@@ -8,6 +8,7 @@ import {
   type Programme,
 } from '../livetv.js';
 import { genreOptions } from '../library.js';
+import { likeliest, PICTURE, SPORTY, VERSUS } from './likeliest.js';
 import type { GuideChannel } from './match.js';
 
 export interface SportsChannel extends GuideChannel {
@@ -15,18 +16,12 @@ export interface SportsChannel extends GuideChannel {
   programmes: Programme[];
 }
 
-/** The groups and channels games are looked for on; reading every guide would take minutes. */
-const SPORTY =
-  /sport|football|soccer|futbol|premier|epl|efl|nfl|nba|nhl|mlb|mls|ufc|boxing|ppv|racing|f1|formula|\btnt\b|espn|dazn|bein|eurosport|setanta|viaplay|laliga|champions|event/i;
-/** UK and US channels that show sport among the rest. */
-const GENERAL =
-  /\b(bbc (one|two)|itv ?[14]?|channel 4|channel 5|5|s4c|stv|quest|amazon|prime video|paramount|peacock|abc|cbs|nbc|fox|fs1|fs2|tbs|usa network|golf|rte ?[12]?|virgin media)\b/i;
-/** Two sides in a name, as event channels have. */
-const VERSUS = /\b(vs?\.?|@)\s/i;
-
-const LISTED = 5_000;
-const MAX_CHANNELS = 800;
-const TTL = 5 * 60;
+const LISTED = 10_000;
+/** Read before anything is answered. */
+const MAX_CHANNELS = 1_500;
+/** A few at a time after that, so what the viewer asks for goes between. */
+const SWEEP = 200;
+const TTL = 15 * 60;
 const HOUR_MS = 3_600_000;
 
 const held = Cache.getInstance<string, SportsChannel[]>(
@@ -37,52 +32,22 @@ const held = Cache.getInstance<string, SportsChannel[]>(
 );
 const loading = new Map<string, Promise<SportsChannel[]>>();
 
-async function read(
+/** The user's hidden channels, which aren't read. */
+export interface Shown {
+  /** Changes with what is hidden. */
+  rev: string;
+  test(meta: ListedChannel['meta']): boolean;
+}
+
+const keyOf = (c: ListedChannel) => `${c.meta.type}|${c.meta.id}`;
+
+async function guided(
   engine: AIOStreams,
   scope: string,
+  listed: ListedChannel[],
   from: number,
-  to: number,
-  only?: RegExp
+  to: number
 ): Promise<SportsChannel[]> {
-  const found = new Map<string, ListedChannel>();
-  const add = (channels: ListedChannel[]) => {
-    for (const c of channels) {
-      const key = `${c.meta.type}|${c.meta.id}`;
-      if (!found.has(key)) found.set(key, c);
-    }
-  };
-  // The whole list first, as it gives channels their numbers.
-  const all = await listChannels(engine, scope, {
-    startIndex: 0,
-    limit: LISTED,
-  });
-  const groups = new Set(
-    liveCatalogs(engine)
-      .flatMap(genreOptions)
-      .filter((g) => SPORTY.test(g))
-  );
-  const named = (re: RegExp) =>
-    all.channels.filter((c) => re.test(c.meta.name ?? ''));
-  add(named(SPORTY));
-  for (const genre of groups) {
-    if (found.size >= MAX_CHANNELS) break;
-    add(
-      (
-        await listChannels(engine, scope, {
-          startIndex: 0,
-          limit: MAX_CHANNELS,
-          genre,
-        })
-      ).channels
-    );
-  }
-  add(named(VERSUS));
-  add(named(GENERAL));
-  // A short list is read whole.
-  if (all.channels.length <= MAX_CHANNELS) add(all.channels);
-  const listed = [...found.values()]
-    .filter((c) => !only || only.test(c.meta.name ?? ''))
-    .slice(0, MAX_CHANNELS);
   const guides = await programmesFor(
     engine,
     scope,
@@ -93,8 +58,72 @@ async function read(
   return listed.map((c) => ({
     listed: c,
     name: c.meta.name ?? '',
-    programmes: guides.get(`${c.meta.type}|${c.meta.id}`)?.programmes ?? [],
+    programmes: guides.get(keyOf(c))?.programmes ?? [],
   }));
+}
+
+/** Of the channels nothing marks as sport, those whose guide has two sides meet. */
+async function sweep(
+  engine: AIOStreams,
+  scope: string,
+  left: ListedChannel[],
+  from: number,
+  to: number
+): Promise<SportsChannel[]> {
+  const out: SportsChannel[] = [];
+  for (let at = 0; at < left.length; at += SWEEP) {
+    const some = left.slice(at, at + SWEEP);
+    for (const c of await guided(engine, scope, some, from, to)) {
+      const programmes = c.programmes.filter((p) => VERSUS.test(p.title));
+      if (programmes.length) out.push({ ...c, programmes });
+    }
+  }
+  return out;
+}
+
+async function read(
+  engine: AIOStreams,
+  scope: string,
+  from: number,
+  to: number,
+  only?: RegExp,
+  shown?: Shown
+): Promise<{ channels: SportsChannel[]; left: ListedChannel[] }> {
+  const kept = (channels: ListedChannel[]) =>
+    channels.filter(
+      (c) =>
+        (!only || only.test(c.meta.name ?? '')) &&
+        (!shown || shown.test(c.meta))
+    );
+  // The whole list first, as it gives channels their numbers.
+  const all = kept(
+    (await listChannels(engine, scope, { startIndex: 0, limit: LISTED }))
+      .channels
+  );
+  const grouped: ListedChannel[] = [];
+  // A short list is read whole, whatever its groups.
+  if (all.length > MAX_CHANNELS) {
+    const groups = new Set(
+      liveCatalogs(engine)
+        .flatMap(genreOptions)
+        .filter((g) => SPORTY.test(g) || PICTURE.test(g))
+    );
+    for (const genre of groups) {
+      if (grouped.length >= MAX_CHANNELS) break;
+      const { channels } = await listChannels(engine, scope, {
+        startIndex: 0,
+        limit: MAX_CHANNELS,
+        genre,
+      });
+      grouped.push(...kept(channels));
+    }
+  }
+  const first = likeliest(all, grouped, MAX_CHANNELS);
+  const taken = new Set(first.map(keyOf));
+  return {
+    channels: await guided(engine, scope, first, from, to),
+    left: only ? [] : all.filter((c) => !taken.has(keyOf(c))),
+  };
 }
 
 /** Channels games can be on, with their programmes in a window. */
@@ -104,18 +133,28 @@ export async function sportsChannels(
   from: number,
   to: number,
   /** Only channels with such names, for a longer window than all could be read for. */
-  only?: RegExp
+  only?: RegExp,
+  shown?: Shown
 ): Promise<SportsChannel[]> {
   const start = Math.floor(from / HOUR_MS) * HOUR_MS;
   const end = Math.ceil(to / HOUR_MS) * HOUR_MS;
-  const key = `${scope}|${start}|${end}${only ? '|only' : ''}`;
+  const key = `${scope}|${start}|${end}${only ? '|only' : ''}|${shown?.rev ?? ''}`;
   const cached = await held.get(key);
   if (cached) return cached;
   let load = loading.get(key);
   if (!load) {
-    load = read(engine, scope, start, end, only)
-      .then(async (channels) => {
+    load = read(engine, scope, start, end, only, shown)
+      .then(async ({ channels, left }) => {
         await held.set(key, channels, TTL);
+        // Not waited for: what it finds is there the next time.
+        if (left.length)
+          void sweep(engine, scope, left, start, end)
+            .then((more) =>
+              more.length
+                ? held.set(key, [...channels, ...more], TTL)
+                : undefined
+            )
+            .catch(() => undefined);
         return channels;
       })
       .finally(() => loading.delete(key));
