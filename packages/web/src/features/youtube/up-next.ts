@@ -21,6 +21,8 @@ export function openVideo(item: TubeItem, list?: TubeItem[]): void {
 export interface TubeNext {
   next?: TubeItem;
   previous?: TubeItem;
+  /** Others like it. */
+  suggested: TubeItem[];
   /** Still being asked for. */
   loading: boolean;
   play(item: TubeItem): void;
@@ -38,11 +40,12 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     staleTime: Infinity,
     retry: 1,
   });
-  if (!on) return { loading: false, play: () => {} };
+  if (!on) return { suggested: [], loading: false, play: () => {} };
   const next = after(id, suggested.data ?? []);
   return {
     next,
     previous: before(id),
+    suggested: (suggested.data ?? []).filter((item) => item.id !== id),
     loading: !next && suggested.isLoading,
     play: (item) => {
       moveTo(item, id);

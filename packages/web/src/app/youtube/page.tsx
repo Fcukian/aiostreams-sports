@@ -1,13 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import {
-  BiArrowBack,
-  BiListUl,
-  BiSearch,
-  BiUser,
-  BiUserCircle,
-} from 'react-icons/bi';
+import { BiArrowBack, BiSearch, BiUser, BiUserCircle } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { Modal } from '@aiostreams/ui/modal';
 import { Skeleton } from '@aiostreams/ui/skeleton';
@@ -33,6 +27,7 @@ import {
   type TubeList,
   type TubeView,
 } from '@/features/youtube/lists';
+import { TubeCard } from '@/features/youtube/card';
 import { openVideo } from '@/features/youtube/up-next';
 import type { TubeItem, TubeRow } from '@/features/youtube/parse';
 import { goBackInApp, navigate, to } from '@/lib/paths';
@@ -44,75 +39,6 @@ const WHOLE = 'whole';
 function open(item: TubeItem, list?: TubeItem[]) {
   if (item.kind === 'video') openVideo(item, list);
   else navigate(to.youTube(undefined, { list: item.id, name: item.title }));
-}
-
-function TubeCard({
-  item,
-  list,
-}: {
-  item: TubeItem;
-  /** The playlist it is in, which plays on from it. */
-  list?: TubeItem[];
-}) {
-  const round = item.kind === 'channel';
-  const mark = item.live ? t`Live` : item.short ? t`Short` : item.length;
-  return (
-    <button
-      type="button"
-      data-ui="tube-card"
-      data-name={item.id}
-      onClick={() => open(item, list)}
-      className="group block w-full text-start"
-    >
-      <span
-        data-focus-frame
-        className="relative block aspect-video overflow-hidden rounded-xl bg-white/5"
-      >
-        {item.picture ? (
-          <img
-            src={item.picture}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            className={cn(
-              'size-full object-cover',
-              round && 'mx-auto aspect-square w-auto rounded-full p-3',
-              item.short && 'object-contain'
-            )}
-          />
-        ) : (
-          <BiListUl className="m-auto mt-[12%] size-12 text-[--muted]" />
-        )}
-        {mark && (
-          <span
-            className={cn(
-              'absolute bottom-2 end-2 rounded px-1.5 py-0.5 text-xs font-semibold text-white',
-              item.live ? 'bg-red-600' : 'bg-black/80'
-            )}
-          >
-            {mark}
-          </span>
-        )}
-        {!!item.watched && (
-          <span className="absolute inset-x-0 bottom-0 h-1 bg-white/30">
-            <span
-              className="block h-full bg-red-600"
-              style={{ width: `${Math.min(100, item.watched)}%` }}
-            />
-          </span>
-        )}
-      </span>
-      <span className="mt-2 line-clamp-2 text-sm font-medium">
-        {item.title}
-      </span>
-      {item.lines.slice(0, 2).map((line) => (
-        <span key={line} className="block truncate text-xs text-[--muted]">
-          {line}
-        </span>
-      ))}
-    </button>
-  );
 }
 
 function Shelf({ row, id }: { row: TubeRow; id: string }) {
@@ -138,7 +64,7 @@ function Shelf({ row, id }: { row: TubeRow; id: string }) {
       }}
     >
       {items.map((item) => (
-        <TubeCard key={item.id} item={item} />
+        <TubeCard key={item.id} item={item} onOpen={() => open(item)} />
       ))}
     </MediaRow>
   );
@@ -236,7 +162,11 @@ function List({ list, name }: { list: TubeList; name: string }) {
           {!!rest.length && (
             <div className={GRID} data-nav-start={!titled.length || undefined}>
               {rest.map((item) => (
-                <TubeCard key={item.id} item={item} list={playlist} />
+                <TubeCard
+                  key={item.id}
+                  item={item}
+                  onOpen={() => open(item, playlist)}
+                />
               ))}
             </div>
           )}
