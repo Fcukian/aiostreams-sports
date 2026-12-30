@@ -31,3 +31,20 @@ jobs:
           [ "$found" = 0 ] || { echo "Already noted $tag"; exit 0; }
           { cat notes.md; echo; echo "From https://github.com/homelessbrian/NuvioPlusIPTV/releases/tag/$tag"; } >body.md
           gh issue create --title "$title" --body-file body.md
+
+      - name: Open an issue for each new release of Nuvio One
+        if: always()
+        env:
+          FROM: zoga2o3-ops/Nuvio-One
+        run: |
+          # The newest listed, as one marked a pre-release is never the latest.
+          gh api "repos/$FROM/releases?per_page=1" --jq '.[0] // empty' >release.json
+          [ -s release.json ] || { echo "No releases yet"; exit 0; }
+          tag=$(jq -r .tag_name release.json | tr -cd 'A-Za-z0-9._-')
+          title="Nuvio One $tag is out"
+          found=$(gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -Fxc "$title" || true)
+          [ "$found" = 0 ] || { echo "Already noted $tag"; exit 0; }
+          jq -r '.body // ""' release.json | tr -d '@#\r' | grep -v '^\s*$' | head -n 60 | cut -c1-500 >notes.md || true
+          [ -s notes.md ] || echo "It has no notes." >notes.md
+          { cat notes.md; echo; echo "From https://github.com/$FROM/releases/tag/$tag"; } >body.md
+          gh issue create --title "$title" --body-file body.md
