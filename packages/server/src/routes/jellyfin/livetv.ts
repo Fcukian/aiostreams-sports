@@ -775,16 +775,19 @@ router.get(
   })
 );
 
-/** Looks at the real picture of a group's copies, or `Stop`s or `Hold`s doing so. */
+/** Keeps a check waiting while several channels play; its own address, as an older server would start one. */
+router.post(
+  '/AIOStreams/LiveTv/HoldCheck',
+  jf((req, res, ctx) => {
+    holdQualityCheck(ctx.watch, flag(req, 'Hold') !== false);
+    res.status(204).end();
+  })
+);
+
+/** Looks at the real picture of a group's copies, or `Stop`s doing so. */
 router.post(
   '/AIOStreams/LiveTv/Check',
   jf(async (req, res, ctx) => {
-    const hold = flag(req, 'Hold');
-    if (hold !== undefined) {
-      holdQualityCheck(ctx.watch, hold);
-      res.status(204).end();
-      return;
-    }
     if (flag(req, 'Stop')) {
       stopQualityCheck(ctx.watch);
       res.json({ check: qualityCheck(ctx.watch) ?? null });

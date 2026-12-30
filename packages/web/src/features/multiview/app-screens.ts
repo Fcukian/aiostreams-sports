@@ -271,7 +271,7 @@ export function useAppScreens(
     if (!several) return;
     const hold = (on: boolean) =>
       void client
-        .post('/AIOStreams/LiveTv/Check', { Hold: on })
+        .post('/AIOStreams/LiveTv/HoldCheck', { Hold: on })
         .catch(() => undefined);
     hold(true);
     const timer = setInterval(() => hold(true), HOLD_MS);
