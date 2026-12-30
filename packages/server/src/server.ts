@@ -36,6 +36,7 @@ import {
   arrConfigured,
   ProwlarrAddon,
   TemplateManager,
+  RoadMapLists,
   SeaDexDataset,
   SceneMappingDataset,
   IdMappingDataset,
@@ -450,6 +451,13 @@ async function initialiseSeaDexDataset() {
   } catch {}
 }
 
+/** Not waited for, as the lists the server ships with do until then. */
+function initialiseRoadMaps() {
+  RoadMapLists.getInstance()
+    .initialise()
+    .catch(() => undefined);
+}
+
 async function initialiseSceneMappingDataset() {
   if (!appConfig.metadata.sceneMappings.enabled) {
     return;
@@ -504,6 +512,7 @@ async function start() {
     await initialiseAnimeDatabase();
     await initialiseSeaDexDataset();
     await initialiseSceneMappingDataset();
+    initialiseRoadMaps();
     await initialiseIdMappingDataset();
     RegexAccess.initialise();
     SelAccess.initialise();

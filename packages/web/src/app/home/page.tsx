@@ -38,6 +38,7 @@ import { FollowHero, Hero } from '@/components/media/hero';
 import { CardPreviewHost } from '@/components/media/card-preview';
 import { MediaRow } from '@/components/media/media-row';
 import { ItemsRow, ROW_PAGE } from '@/components/media/items-row';
+import { HomeRoadMapsRow } from '@/features/road-maps/home-row';
 import { HomeSportsRow } from '@/features/sports/home-row';
 import { ChannelCard } from '@/features/live-tv/channel-card';
 import {
@@ -178,6 +179,7 @@ export function HomePage() {
           nextUp={nextUpIds}
         />
       )}
+      <HomeRoadMapsRow />
       <LiveRow />
       <UpcomingRow />
       {noCatalogs ? (

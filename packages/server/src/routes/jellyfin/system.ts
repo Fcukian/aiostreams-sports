@@ -60,6 +60,8 @@ const FEATURES = {
   /** `/AIOStreams/LiveTv/*`, and `Group` and `WithHidden` on `/LiveTv/Channels`. */
   liveLayout: 1,
   liveAlike: 1,
+  /** `/AIOStreams/RoadMaps/*`. */
+  roadMaps: 1,
   /** CORS lets the `X-AIOStreams-*` headers through. */
   clientHints: 1,
 } as const;

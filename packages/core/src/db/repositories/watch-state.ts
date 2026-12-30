@@ -688,6 +688,57 @@ export class WatchStateRepository {
     return filterKinds(rows.map(toRow), kinds);
   }
 
+  /** Every film and episode played or part played, without what else is kept of each. */
+  static async listSeen(
+    scope: WatchScope
+  ): Promise<
+    Pick<
+      WatchStateRow,
+      | 'kind'
+      | 'mediaType'
+      | 'baseId'
+      | 'matchKey'
+      | 'season'
+      | 'episode'
+      | 'played'
+      | 'positionMs'
+      | 'durationMs'
+      | 'sortAt'
+    >[]
+  > {
+    const rows = await getDb().query<{
+      kind: string;
+      media_type: string;
+      base_id: string;
+      match_key: string | null;
+      season: number | string | null;
+      episode: number | string | null;
+      played: number | string;
+      position_ms: number | string;
+      duration_ms: number | string;
+      sort_at: number | string;
+    }>(
+      sql`SELECT kind, media_type, base_id, match_key, season, episode,
+                 played, position_ms, duration_ms, sort_at
+            FROM watch_state
+           WHERE uuid = ${scope.uuid} AND persona = ${scope.profile}
+             AND (played = 1 OR position_ms > 0)
+             AND kind IN ('movie', 'episode')`
+    );
+    return rows.map((r) => ({
+      kind: r.kind as WatchKind,
+      mediaType: r.media_type,
+      baseId: r.base_id,
+      matchKey: r.match_key ?? '',
+      season: r.season == null ? null : Number(r.season),
+      episode: r.episode == null ? null : Number(r.episode),
+      played: Number(r.played) === 1,
+      positionMs: Number(r.position_ms),
+      durationMs: Number(r.duration_ms),
+      sortAt: Number(r.sort_at),
+    }));
+  }
+
   static async listForSeries(
     scope: WatchScope,
     seriesKey: string
