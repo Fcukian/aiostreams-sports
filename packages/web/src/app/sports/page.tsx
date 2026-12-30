@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiCog, BiHide, BiShow, BiStar } from 'react-icons/bi';
+import { BiCog, BiGridAlt, BiHide, BiShow, BiStar } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { Skeleton } from '@aiostreams/ui/skeleton';
 import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
@@ -56,6 +56,7 @@ import {
   useLaterGames,
   withLater,
 } from '@/features/sports/later';
+import { multiviewOffered } from '@/features/multiview/app-screens';
 import { upTo } from '@/features/sports/soonest';
 import { usePins } from '@/features/sports/pins';
 import { useSportsPrefs } from '@/features/sports/prefs';
@@ -515,6 +516,14 @@ export function SportsPage({
                 onChange={setSport}
               />
             )}
+            {multiviewOffered() && (
+              <BarButton
+                icon={<BiGridAlt />}
+                onClick={() => navigate(to.multiview())}
+              >
+                <Trans>Multiview</Trans>
+              </BarButton>
+            )}
             <BarButton icon={<BiStar />} onClick={() => setFollowing(true)}>
               <Trans>Follow</Trans>
             </BarButton>
@@ -646,6 +655,14 @@ export function SportsPage({
         }}
         onNot={(channel) => open && void notShowing(open, channel)}
         onWatch={(channel) => watch(channel, open)}
+        onTogether={
+          open && multiviewOffered()
+            ? () => {
+                setOpenId(undefined);
+                navigate(to.multiview(open.id));
+              }
+            : undefined
+        }
         // Closed first, as with a channel, or it stays over the player.
         onVideo={(video) => {
           setOpenId(undefined);

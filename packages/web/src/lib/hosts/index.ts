@@ -193,6 +193,40 @@ export interface YouTubeQuestion {
  * The app the page runs in, from the bridge it injects. Anything left out
  * falls back to what a browser does.
  */
+/** A channel shown at once with others, in the app's own pixels. */
+export interface MultiviewScreen {
+  id: string;
+  /** Another for the same id opens it afresh. */
+  token: string;
+  url: string;
+  headers?: Record<string, string>;
+  main: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MultiviewEvent {
+  /** Neither for `closed`, when the app has let go of them all. */
+  id?: string;
+  token?: string;
+  event:
+    'playing' | 'ready' | 'waiting' | 'ended' | 'failed' | 'frames' | 'closed';
+  /** What failed is its link, rather than the device to play it. */
+  link?: boolean;
+  error?: string;
+  /** Frames shown and dropped since the last count. */
+  shown?: number;
+  dropped?: number;
+}
+
+export interface MultiviewHost {
+  /** All of them each time; those that stay the same play on. */
+  show(screens: MultiviewScreen[]): void;
+  listen(listener: (event: MultiviewEvent) => void): () => void;
+}
+
 export interface Host {
   /** `data-host` on the page's root, which custom CSS matches, so it can't change. */
   name: string;
@@ -295,6 +329,8 @@ export interface Host {
   askYouTube?(
     question: YouTubeQuestion
   ): Promise<{ status: number; body: string }>;
+  /** Several live channels at once, apart from the one player. */
+  multiview?: MultiviewHost;
   /** Torrents streamed by the app's own engine. */
   streams?: EngineStreams;
   /** Shows these above the on-screen keyboard's keys, for the field it types into. */

@@ -1,3 +1,4 @@
+import type { MultiviewEvent } from '..';
 import { t } from '@lingui/core/macro';
 import type { AppPlayer, PageMessage, ShellBridge } from '@/bridge';
 import type { HostEvent } from '@/lib/downloads/types';
@@ -152,6 +153,8 @@ export type ShellMessage =
   | { type: 'back-gesture'; event: 'start'; fromRight: boolean }
   | { type: 'back-gesture'; event: 'move'; progress: number }
   | { type: 'back-gesture'; event: 'cancel' }
+  /** One of several channels played at once; `closed` once the app has let go of all. */
+  | ({ type: 'multiview' } & MultiviewEvent)
   /** The engine the Android app plays with now. */
   | { type: 'player-engine'; name: string }
   | { type: 'mpv-config'; text: string }

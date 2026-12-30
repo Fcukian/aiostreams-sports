@@ -45,6 +45,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.viren070.aiostreams.bridge.AppIdentity
 import io.github.viren070.aiostreams.bridge.Page
 import io.github.viren070.aiostreams.downloads.DownloadChannel
+import io.github.viren070.aiostreams.exoplayer.MultiScreens
 import io.github.viren070.aiostreams.logs.AppLog
 import io.github.viren070.aiostreams.mpv.MpvEngine
 import io.github.viren070.aiostreams.natives.EngineHost
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var updater: Updater
     private lateinit var pip: PictureInPicture
     private lateinit var mini: MiniPlayer
+    private lateinit var multi: MultiScreens
     private lateinit var focus: AudioFocus
     private lateinit var passthrough: Passthrough
     private val youtube = YouTube { message -> runOnUiThread { page.send(message) } }
@@ -161,8 +163,10 @@ class MainActivity : ComponentActivity() {
         }
         val splash = View(this).apply { setBackgroundResource(R.drawable.splash) }
         this.splash = splash
+        multi = MultiScreens(this) { page.send(it) }
         setContentView(FrameLayout(this).apply {
             addView(playback.stage, MATCH_PARENT, MATCH_PARENT)
+            addView(multi.stage, MATCH_PARENT, MATCH_PARENT)
             addView(page.view, MATCH_PARENT, MATCH_PARENT)
             addView(splash, MATCH_PARENT, MATCH_PARENT)
         })
@@ -216,8 +220,8 @@ class MainActivity : ComponentActivity() {
         pip = PictureInPicture(this, playback.stage)
         focus = AudioFocus(
             this,
-            pause = { player.change(Change(paused = true)) },
-            resume = { player.change(Change(paused = false)) },
+            pause = { if (multi.active) multi.setPaused(true) else player.change(Change(paused = true)) },
+            resume = { if (multi.active) multi.setPaused(false) else player.change(Change(paused = false)) },
             expectedDrop = frameRates::relinking,
         )
         player.start()
@@ -334,6 +338,7 @@ class MainActivity : ComponentActivity() {
                 mini.place(message)
                 frameRates.framed = message["frame"] is JsonObject
             }
+            "multiview" -> runOnUiThread { showScreens(message) }
             // A TV would blank to switch modes.
             "player-controls" -> if (!onTv()) {
                 message["shown"]?.jsonPrimitive?.booleanOrNull?.let { runOnUiThread { frameRates.controls(it) } }
@@ -538,10 +543,17 @@ class MainActivity : ComponentActivity() {
     private fun onPlayerChanged() {
         val session = player.session
         val playing = session.playWhenReady && session.playbackState != Player.STATE_IDLE
-        screen.keepAwake(playing)
-        focus.update(playing)
+        screen.keepAwake(playing || multi.active)
+        focus.update(playing || multi.active)
         pip.update(playing && session.item?.pip == true, session.videoSize)
         noteDoing()
+    }
+
+    private fun showScreens(message: JsonObject) {
+        PlayerProtocol.screens(message, page.pixelRatio)
+            .onSuccess(multi::show)
+            .onFailure { AppLog.w("multiview", "couldn't read the screens", it) }
+        onPlayerChanged()
     }
 
     private fun noteDoing() {
@@ -774,6 +786,14 @@ class MainActivity : ComponentActivity() {
         leave.hidden()
         if (!started) return
         if (renderer.chosen) renderer.worked()
+        if (multi.active) {
+            multi.show(emptyList())
+            onPlayerChanged()
+            page.send(buildJsonObject {
+                put("type", "multiview")
+                put("event", "closed")
+            })
+        }
         val background = player.session.item?.background == true
         if (!isChangingConfigurations && !isInPictureInPictureMode && !background) player.change(Change(paused = true))
         noteDoing()
@@ -792,6 +812,7 @@ class MainActivity : ComponentActivity() {
         youtube.release()
         ranges.release()
         playback.engine.release()
+        multi.release()
         page.destroy()
         super.onDestroy()
     }

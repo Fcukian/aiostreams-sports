@@ -23,6 +23,14 @@ export const appNowPlaying: NonNullable<Host['nowPlaying']> = {
     }),
 };
 
+const multiview: NonNullable<Host['multiview']> = {
+  show: (screens) => appBridge()?.send({ type: 'multiview', screens }),
+  listen: (listener) =>
+    appBridge()!.subscribe((m) => {
+      if (m.type === 'multiview') listener(m);
+    }),
+};
+
 type WatchNextRows = NonNullable<Host['watchNext']>;
 
 export const appWatchNext = (
@@ -57,6 +65,9 @@ export function appHost(own: Host): Host {
     },
     get gamepad() {
       return appBridge()?.gamepadButtons ? gamepad : undefined;
+    },
+    get multiview() {
+      return appPlayer().features.includes('multiview') ? multiview : undefined;
     },
     licenses: () =>
       ask({ type: 'licenses' }, 'licenses', { timeoutMs: 30_000 }).catch(
