@@ -17,6 +17,8 @@ const StopSchema = z.object({
     .optional(),
   tmdb: z.number().int().positive().optional(),
   tvdb: z.number().int().positive().optional(),
+  /** Where it isn't out yet, or wasn't when it was listed. */
+  releaseDate: z.string().optional(),
   /** Which of the show's seasons this stop is; all of them where unset. */
   seasons: z.array(z.number().int().min(0)).optional(),
   episodeRange: z
@@ -88,6 +90,15 @@ const plainTitle = (stop: RoadStop) =>
         .replace(/\s*\(\)$/, '')
     : (BRITISH[stop.title] ?? stop.title);
 
+function dueOf(node: RoadStop, now: number): number | undefined {
+  const due =
+    Date.parse(node.releaseDate ?? '') ||
+    (node.year && node.year > new Date(now).getUTCFullYear()
+      ? Date.UTC(node.year, 0)
+      : 0);
+  return due > now ? due : undefined;
+}
+
 /** The order asked for where a map has it, else the story's own, else as released. */
 export function orderOf(map: RoadMap, asked?: string): string {
   if (asked && Object.hasOwn(map.routes, asked)) return asked;
@@ -104,7 +115,6 @@ export function stopsAlong(
 ): RoadStop[] {
   const order = map.routes[orderOf(map, route)];
   const byKey = new Map(map.nodes.map((node) => [node.key, node]));
-  const thisYear = new Date(now).getUTCFullYear();
   const stops = order.keys.flatMap((key): RoadStop[] => {
     const node = byKey.get(key);
     if (!node) return [];
@@ -112,10 +122,7 @@ export function stopsAlong(
       {
         ...node,
         title: plainTitle(node),
-        due:
-          node.year && node.year > thisYear
-            ? Date.UTC(node.year, 0)
-            : undefined,
+        due: dueOf(node, now),
       },
     ];
   });
@@ -260,6 +267,13 @@ export function stateOf(
   }
   const show = startedShow(stop, seen);
   if (!show) return { state: 'none', share: 0, at: 0 };
+  // Listed by its year alone, a season can be weeks from starting.
+  if (
+    aired?.length &&
+    stop.seasons?.length &&
+    Math.min(...stop.seasons) > Math.max(...aired.map(([s]) => s))
+  )
+    return { state: 'soon', share: 0, at: 0 };
   let at = 0;
   let latest: SeenRow | undefined;
   for (const row of show.episodes.values())
