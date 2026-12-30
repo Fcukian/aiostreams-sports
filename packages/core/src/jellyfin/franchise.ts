@@ -63,6 +63,24 @@ export function idsLike(opened: string, ids: TitleIds): string[] {
     .flatMap(([, id]) => (id ? [id] : []));
 }
 
+/** A title's page under the first of its ids that has one, with the user's own artwork. */
+export async function titlePage(
+  engine: AIOStreams,
+  type: string,
+  ids: string[]
+): Promise<MetaPreview | null> {
+  const styled = engine.aioMetadata()?.instanceId;
+  for (const id of ids) {
+    if (!engine.canGetMeta(type, id)) continue;
+    const page =
+      (styled && (await engine.getMeta(type, id, styled)).data) ||
+      (await engine.getMeta(type, id)).data;
+    if (page?.name)
+      return { ...page, id, type, videos: undefined } as MetaPreview;
+  }
+  return null;
+}
+
 const sameTitle = (a: Member, b: Member) =>
   a.kind === b.kind &&
   ((!!a.imdb && a.imdb === b.imdb) ||
@@ -158,23 +176,18 @@ export async function franchiseOf(
   if (members.length < 2) return null;
   if (!members.includes(self)) members.push(self);
 
-  const styled = engine.aioMetadata()?.instanceId;
   const pages = await Promise.all(
-    members.slice(0, MOST).map((member) =>
-      pool(async (): Promise<MetaPreview | null> => {
-        const type = member === self ? opened.type : member.kind;
-        const ids = member === self ? [opened.id] : idsLike(opened.id, member);
-        for (const id of ids) {
-          if (!engine.canGetMeta(type, id)) continue;
-          const page =
-            (styled && (await engine.getMeta(type, id, styled)).data) ||
-            (await engine.getMeta(type, id)).data;
-          if (page?.name)
-            return { ...page, id, type, videos: undefined } as MetaPreview;
-        }
-        return null;
-      }).catch(failed('page'))
-    )
+    members
+      .slice(0, MOST)
+      .map((member) =>
+        pool(() =>
+          titlePage(
+            engine,
+            member === self ? opened.type : member.kind,
+            member === self ? [opened.id] : idsLike(opened.id, member)
+          )
+        ).catch(failed('page'))
+      )
   );
   const titles = pages
     .filter((page): page is MetaPreview => !!page)

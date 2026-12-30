@@ -58,6 +58,15 @@ export const to = {
     const query = params.toString();
     return `/music${query ? `?${query}` : ''}`;
   },
+  /** Every franchise, one of them, or the road through it, at one of its stops. */
+  roadMaps: (map?: string, opts: { road?: boolean; at?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (map) params.set('map', map);
+    if (opts.road) params.set('road', '1');
+    if (opts.at) params.set('at', opts.at);
+    const query = params.toString();
+    return `/road-maps${query ? `?${query}` : ''}`;
+  },
   live: (opts: { group?: string; view?: string } = {}) => {
     const params = new URLSearchParams();
     if (opts.group) params.set('group', opts.group);

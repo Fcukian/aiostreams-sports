@@ -21,6 +21,7 @@ import quickConnectRouter from './quickconnect.js';
 import segmentsRouter from './segments.js';
 import stubsRouter from './stubs.js';
 import liveTvRouter from './livetv.js';
+import roadMapsRouter from './road-maps.js';
 import sportsRouter from './sports.js';
 import youtubeRouter from './youtube.js';
 import syncPlayRouter from './syncplay.js';
@@ -234,6 +235,7 @@ export function createJellyfinRouter(): Router {
   router.use(segmentsRouter);
   router.use(liveTvRouter);
   router.use(sportsRouter);
+  router.use(roadMapsRouter);
   router.use(youtubeRouter);
   router.use(stubsRouter);
   router.use((req, res) => {
