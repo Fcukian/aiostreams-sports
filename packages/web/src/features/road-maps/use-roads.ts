@@ -60,7 +60,6 @@ export function useRoads(enabled = true) {
   const { client } = useSession();
   const { prefs } = useRoadPrefs();
   const orders = Object.entries(prefs.orders ?? {})
-    .filter(([, order]) => order !== 'release')
     .map((pair) => pair.join(':'))
     .sort()
     .join(',');
@@ -81,14 +80,15 @@ export function useRoads(enabled = true) {
 export function useRoad(id: string) {
   const { client } = useSession();
   const { prefs } = useRoadPrefs();
-  const order = prefs.orders?.[id] ?? 'release';
+  const order = prefs.orders?.[id];
   return useQuery({
-    queryKey: [...useKey(), 'road-map', id, order],
+    queryKey: [...useKey(), 'road-map', id, order ?? ''],
     meta: { cache: 'titles' },
     queryFn: () =>
-      client.get<Road & { Reading: boolean }>(`/AIOStreams/RoadMaps/${id}`, {
-        Order: order,
-      }),
+      client.get<Road & { Reading: boolean }>(
+        `/AIOStreams/RoadMaps/${id}`,
+        order ? { Order: order } : undefined
+      ),
     placeholderData: keepPreviousData,
     refetchInterval: (query) => again(query.state.data),
   });

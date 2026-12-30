@@ -23,6 +23,7 @@ import { ArrangeChannelsPage } from './app/arrange-channels/page';
 import { SportsPage } from './app/sports/page';
 import { YouTubePage } from './app/youtube/page';
 import { MusicPage } from './app/music/page';
+import { RoadPage } from './app/road-maps/_components/road';
 import { RoadMapsPage } from './app/road-maps/page';
 import { SearchPage } from './app/search/page';
 import { ItemPage } from './app/item/page';
@@ -131,16 +132,13 @@ const sportsRoute = createRoute({
 const roadMapsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/road-maps',
-  validateSearch: (search: Record<string, unknown>) => ({
-    map: search.map == null ? undefined : String(search.map),
-    road: search.road == null ? undefined : true,
-    at: search.at == null ? undefined : String(search.at),
-  }),
-  staticData: {
-    page: ({ search }) => (
-      <RoadMapsPage map={search.map} road={!!search.road} at={search.at} />
-    ),
-  },
+  staticData: { page: () => <RoadMapsPage /> },
+});
+
+const roadMapRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/road-maps/$roadMap',
+  staticData: { page: ({ params }) => <RoadPage id={params.roadMap} /> },
 });
 
 const youTubeRoute = createRoute({
@@ -378,6 +376,7 @@ const routeTree = rootRoute.addChildren([
     arrangeRoute,
     sportsRoute,
     roadMapsRoute,
+    roadMapRoute,
     youTubeRoute,
     musicRoute,
     calendarRoute,
