@@ -26,7 +26,7 @@ import {
   useRoad,
   useStopItems,
 } from '@/features/road-maps/use-roads';
-import { posterUrl } from '@/lib/artwork/urls';
+import { backdropUrl, posterUrl } from '@/lib/artwork/urls';
 import { tvLayout } from '@/lib/device';
 import { duration, ticksToMs } from '@/lib/format';
 import { glideTo } from '@/lib/input/glide';
@@ -136,10 +136,14 @@ function RoadAcross({ road }: { road: Road }) {
   const { Seen: allSeen, Of: allOf } = road;
 
   return (
-    <div
-      className={cn('relative flex flex-col overflow-hidden', FIT_WINDOW)}
-      style={{ backgroundColor: shade(accent, 0.04) }}
-    >
+    <div className={cn('relative flex flex-col overflow-hidden', FIT_WINDOW)}>
+      <Backdrop
+        url={
+          item &&
+          backdropUrl(client, item, { maxWidth: tvLayout() ? 1280 : 1920 })
+        }
+        accent={accent}
+      />
       <div className="relative z-[1] flex flex-none flex-wrap items-start justify-between gap-4 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] lg:pe-10 lg:ps-8 lg:pt-8">
         <div className="flex min-w-0 items-start gap-3">
           {!tvLayout() && (
@@ -157,7 +161,7 @@ function RoadAcross({ road }: { road: Road }) {
             <h1 className="truncate text-3xl font-bold">
               {count > 1 ? chapterName(chapter) : name}
             </h1>
-            <p className="mt-1 text-sm text-[--muted]">
+            <p className="mt-1 text-sm text-gray-300">
               {[years, t`${seen} of ${of} watched`].filter(Boolean).join(' · ')}
             </p>
           </div>
@@ -212,7 +216,7 @@ function RoadAcross({ road }: { road: Road }) {
               .filter(Boolean)
               .join(' · ')}
           </p>
-          <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-sm text-[--muted]">
+          <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-sm text-gray-300">
             {item?.Overview}
           </p>
         </div>
@@ -242,6 +246,66 @@ function RoadAcross({ road }: { road: Road }) {
           </Button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** How long one is stayed on before its picture is asked for, so holding a key loads none. */
+const REST_MS = 350;
+
+/** The picked title's picture behind the road, the last one staying until the next can show. */
+function Backdrop({
+  url,
+  accent,
+}: {
+  url: string | null | undefined;
+  accent: string;
+}) {
+  const [layers, setLayers] = React.useState<string[]>([]);
+  const [shown, setShown] = React.useState<string>();
+  const top = layers.at(-1);
+  React.useEffect(() => {
+    if (!url || url === top) return;
+    const timer = setTimeout(
+      () => setLayers((was) => [...was.slice(-1), url]),
+      top ? REST_MS : 0
+    );
+    return () => clearTimeout(timer);
+  }, [url, top]);
+  const dark = shade(accent, 0.05);
+  return (
+    <div
+      aria-hidden
+      data-ui="road-backdrop"
+      className="pointer-events-none fixed inset-0"
+      style={{ backgroundColor: dark }}
+    >
+      {layers.map((layer) => (
+        <CachedImage
+          key={layer}
+          src={layer}
+          alt=""
+          onLoad={() => setShown(layer)}
+          className={cn(
+            'absolute inset-0 size-full object-cover object-top transition-opacity duration-500',
+            layer === shown || (layer !== top && top !== shown)
+              ? 'opacity-50'
+              : 'opacity-0'
+          )}
+        />
+      ))}
+      <div
+        className="absolute inset-0"
+        style={{
+          background: `linear-gradient(to top, ${dark} 12%, transparent 48%), linear-gradient(to bottom, ${dark} 4%, transparent 34%)`,
+        }}
+      />
+      <div
+        className="absolute inset-0 rtl:-scale-x-100"
+        style={{
+          background: `linear-gradient(to right, ${dark} 3%, transparent 22%)`,
+        }}
+      />
     </div>
   );
 }
