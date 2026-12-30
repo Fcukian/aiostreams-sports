@@ -3,6 +3,7 @@ import { Trans } from '@lingui/react/macro';
 import {
   BiBell,
   BiFootball,
+  BiGridAlt,
   BiPin,
   BiPlay,
   BiSolidBell,
@@ -158,6 +159,7 @@ export function GameSheet({
   onFix,
   onNot,
   onWatch,
+  onTogether,
   onVideo,
   onProgramme,
   onClose,
@@ -183,6 +185,8 @@ export function GameSheet({
   onFix(): void;
   onNot(channel: BaseItemDto): void;
   onWatch(channel: BaseItemDto): void;
+  /** Alongside other games. */
+  onTogether?: () => void;
   onVideo: React.ComponentProps<typeof WatchBack>['onVideo'];
   onProgramme(programme: BaseItemDto): void;
   onClose(): void;
@@ -283,6 +287,11 @@ export function GameSheet({
                     {pinned ? t`Score pinned` : t`Pin score`}
                   </Action>
                 </>
+              )}
+              {onTogether && !!channels?.length && watchable(game, now) && (
+                <Action icon={<BiGridAlt />} onClick={onTogether}>
+                  <Trans>Multiview</Trans>
+                </Action>
               )}
               <Action icon={<BiWrench />} onClick={onFix}>
                 <Trans>Fix channel</Trans>

@@ -95,6 +95,9 @@ export const to = {
     `/play/${itemId}?source=${sourceId}${startMs ? `&start=${Math.round(startMs)}` : ''}${playlist ? `&playlist=${playlist}` : ''}`,
   trailer: (itemId: string, index = 0) =>
     `/play/trailer/${itemId}${index ? `?trailer=${index}` : ''}`,
+  /** Several games at once, `game` picked to begin with. */
+  multiview: (game?: string) =>
+    `/play/multiview${game ? `?game=${encodeURIComponent(game)}` : ''}`,
   /** A pasted address, magnet or info hash, played outside any title. */
   link: (
     text: string,

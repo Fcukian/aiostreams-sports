@@ -695,6 +695,17 @@ export function noteWatching(uuid: string, on = true): void {
   else watching.delete(uuid);
 }
 
+/** Every connection is taken for this long, unless said again. */
+const HOLD_MS = 90_000;
+const holds = new Map<string, number>();
+
+/** Keeps checks waiting even where they carry on, as several channels play at once. */
+export function holdQualityCheck(user: WatchScope, on: boolean): void {
+  const key = userKey(everyone(user));
+  if (on) holds.set(key, Date.now() + HOLD_MS);
+  else holds.delete(key);
+}
+
 export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
   const job = jobs.get(userKey(everyone(user)));
   if (!job) return undefined;
@@ -786,8 +797,9 @@ export function startQualityCheck(
     for (const copy of copies) {
       while (
         !job.stopped &&
-        !job.anyway &&
-        Date.now() - (watching.get(user.uuid) ?? 0) < WATCHING_MS
+        ((holds.get(key) ?? 0) > Date.now() ||
+          (!job.anyway &&
+            Date.now() - (watching.get(user.uuid) ?? 0) < WATCHING_MS))
       ) {
         job.waiting = true;
         await sleep(PAUSE_MS);
