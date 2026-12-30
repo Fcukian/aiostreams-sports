@@ -76,6 +76,7 @@ export type PlayerFeature =
   | 'controlsShown'
   | 'otherEngine'
   | 'pipControls'
+  | 'multiview'
   | 'launch';
 
 export type PlayerOption =

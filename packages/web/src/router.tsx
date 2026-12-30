@@ -28,6 +28,7 @@ import { ItemPage } from './app/item/page';
 import { PersonPage } from './app/person/page';
 import { HistoryPage } from './app/history/page';
 import { DownloadsPage } from './app/downloads/page';
+import { MultiviewPage } from './app/multiview/page';
 import { openPlayback } from './lib/playback/session';
 import { endNowPlaying } from './lib/playback/now-playing';
 import { TrailerPage } from './app/trailer/page';
@@ -306,6 +307,20 @@ function TrailerRouteView(): React.ReactElement {
   );
 }
 
+const multiviewRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/play/multiview',
+  validateSearch: (search: Record<string, unknown>) => ({
+    game: search.game == null ? undefined : String(search.game),
+  }),
+  component: MultiviewRouteView,
+});
+
+function MultiviewRouteView(): React.ReactElement {
+  const { game } = multiviewRoute.useSearch();
+  return <MultiviewPage game={game} />;
+}
+
 const linkRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/play/link',
@@ -358,6 +373,7 @@ const routeTree = rootRoute.addChildren([
     personRoute,
     playRoute,
     trailerRoute,
+    multiviewRoute,
     linkRoute,
   ]),
 ]);

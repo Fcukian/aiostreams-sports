@@ -522,7 +522,7 @@ export function WebLayout() {
 function usePlayerLeaving() {
   const onPlayer = useChildMatches({
     select: (matches) =>
-      /^\/play\/(?!trailer\/)/.test(matches[0]?.pathname ?? ''),
+      /^\/play\/(?!trailer\/|multiview)/.test(matches[0]?.pathname ?? ''),
   });
   const index = useRouterState({
     select: (s) => s.location.state.__TSR_index ?? 0,

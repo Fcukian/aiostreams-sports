@@ -21,6 +21,7 @@ import {
   getCatalogPage,
   everyChannel,
   listStations,
+  holdQualityCheck,
   liveView,
   marksOf,
   noteQuality,
@@ -774,10 +775,16 @@ router.get(
   })
 );
 
-/** Looks at the real picture of a group's copies, or `Stop`s doing so. */
+/** Looks at the real picture of a group's copies, or `Stop`s or `Hold`s doing so. */
 router.post(
   '/AIOStreams/LiveTv/Check',
   jf(async (req, res, ctx) => {
+    const hold = flag(req, 'Hold');
+    if (hold !== undefined) {
+      holdQualityCheck(ctx.watch, hold);
+      res.status(204).end();
+      return;
+    }
     if (flag(req, 'Stop')) {
       stopQualityCheck(ctx.watch);
       res.json({ check: qualityCheck(ctx.watch) ?? null });

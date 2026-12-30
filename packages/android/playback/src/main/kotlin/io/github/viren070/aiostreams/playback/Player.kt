@@ -2,6 +2,7 @@ package io.github.viren070.aiostreams.playback
 
 import android.net.Uri
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -32,6 +33,21 @@ data class LoadRequest(
     val audioLanguages: List<String>,
     val subtitleLanguages: List<String>,
     val subtitleMode: SubtitleMode,
+)
+
+/** One of several channels shown at once, where the page leaves room for it, in the app's pixels. */
+data class Screen(
+    val id: String,
+    /** Another for the same [id] opens it afresh. */
+    val token: String,
+    val url: String,
+    val headers: Map<String, String>,
+    /** The one that is heard. */
+    val main: Boolean,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
 )
 
 /** A track to show, or none at all with a null id. */
@@ -187,7 +203,7 @@ object PlayerProtocol {
         fun list(vararg names: String?) = JsonArray(names.filterNotNull().map { JsonPrimitive(it) })
         put("features", list(
             "audio", "chapters", "stats", "headers", "upscaling", "anyFormat", "miniPlayer", "skips",
-            "controlsShown", "otherEngine", "pictureInPicture".takeIf { pip },
+            "controlsShown", "otherEngine", "pictureInPicture".takeIf { pip }, "multiview".takeIf { tv },
         ))
         put("options", list(
             "engine-choice", "mpv-config", "background-play", "cache-size", "hardware-decoding", "dolby-vision",
@@ -210,6 +226,26 @@ object PlayerProtocol {
             subtitleLanguages = languages(message["subtitleLanguages"]),
             subtitleMode = modes[message.text("subtitleMode")] ?: SubtitleMode.DEFAULT,
         )
+    }
+
+    /** `scale` takes the page's pixels to the app's. */
+    fun screens(message: JsonObject, scale: Float) = runCatching {
+        (message["screens"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { screen ->
+            val url = screen.text("url") ?: error("a screen takes a url")
+            require(isWebUrl(url)) { "only http(s) urls play" }
+            fun pixels(name: String) = ((screen.number(name) ?: 0.0) * scale).roundToInt()
+            Screen(
+                id = screen.text("id") ?: error("a screen takes an id"),
+                token = screen.text("token").orEmpty(),
+                url = url,
+                headers = headers(screen["headers"]),
+                main = screen.flag("main") == true,
+                x = pixels("x"),
+                y = pixels("y"),
+                width = pixels("width"),
+                height = pixels("height"),
+            )
+        }
     }
 
     fun change(message: JsonObject) = runCatching {
