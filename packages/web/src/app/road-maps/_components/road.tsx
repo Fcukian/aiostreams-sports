@@ -4,16 +4,18 @@ import React from 'react';
 import { BiCheck, BiPlay } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { cn } from '@aiostreams/ui/core/styling';
+import { LuffyError } from '@aiostreams/ui/shared/luffy-error';
 import { BackButton } from '@/components/back-button';
 import { CachedImage } from '@/components/cached-image';
 import { ItemMenu } from '@/components/media/item-menu';
-import { FIT_WINDOW } from '@/components/shell/page';
+import { FIT_WINDOW, PageMessage } from '@/components/shell/page';
 import {
   chapterAt,
   chaptersOf,
   pathThrough,
   reachedOf,
   shade,
+  type Chapter,
   type Road,
   type Stop,
 } from '@/features/road-maps/road';
@@ -30,8 +32,8 @@ import { duration, ticksToMs } from '@/lib/format';
 import { glideTo } from '@/lib/input/glide';
 import { useSession } from '@/lib/jellyfin/session';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { itemPath, navigate, to } from '@/lib/paths';
-import { chapterName, NoRoad } from './franchise';
+import { useAction } from '@/lib/input/dispatch';
+import { goBackInApp, itemPath, navigate, to } from '@/lib/paths';
 import { OrderPills } from './order-pills';
 
 /* How the road is laid out, in pixels. */
@@ -53,22 +55,43 @@ const middleOf = (i: number): [number, number] => [
   HEIGHT / 2 + turn(OFF, i),
 ];
 
-export function RoadPage({ id, at }: { id: string; at?: string }) {
+function NoRoad() {
+  return (
+    <PageMessage>
+      <LuffyError title={t`This road map couldn't be read`} className="mt-0">
+        <Button
+          intent="white"
+          className="mt-4 rounded-full"
+          onClick={() => navigate(to.roadMaps(), { replace: true })}
+        >
+          <Trans>All franchises</Trans>
+        </Button>
+      </LuffyError>
+    </PageMessage>
+  );
+}
+
+const chapterName = (chapter: Chapter) => {
+  const first = chapter.from + 1;
+  const last = chapter.to;
+  if (chapter.name) return chapter.name;
+  return first === last ? t`Title ${first}` : t`Titles ${first} to ${last}`;
+};
+
+export function RoadPage({ id }: { id: string }) {
+  // Rather than onto the navigation first, as on the pages it leads to.
+  useAction('back', () => goBackInApp(to.roadMaps()));
   const road = useRoad(id);
-  if (road.data)
-    return <RoadAcross key={road.data.Order} road={road.data} at={at} />;
+  if (road.data) return <RoadAcross key={road.data.Order} road={road.data} />;
   return road.isError ? <NoRoad /> : null;
 }
 
 /** The whole franchise as a road going across, coloured as far as the user has come. */
-function RoadAcross({ road, at }: { road: Road; at?: string }) {
+function RoadAcross({ road }: { road: Road }) {
   const { client } = useSession();
   const play = usePlayStop();
   const { Accent: accent, Stops: stops } = road;
-  const [start] = React.useState(() => {
-    const asked = stops.findIndex((stop) => stop.Key === at);
-    return asked >= 0 ? asked : Math.max(0, road.Next);
-  });
+  const [start] = React.useState(() => Math.max(0, road.Next));
   const [picked, setPicked] = React.useState(start);
   const box = React.useRef<HTMLDivElement>(null);
   const [view, setView] = React.useState({ first: start - 3, last: start + 4 });
@@ -110,20 +133,26 @@ function RoadAcross({ road, at }: { road: Road; at?: string }) {
   const count = chapters.length;
   const name = road.Name;
   const { seen, of, years } = chapter;
+  const { Seen: allSeen, Of: allOf } = road;
 
   return (
     <div
       className={cn('relative flex flex-col overflow-hidden', FIT_WINDOW)}
       style={{ backgroundColor: shade(accent, 0.04) }}
     >
-      <div className="relative z-[1] flex flex-none flex-wrap items-start justify-between gap-4 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] lg:pe-10 lg:ps-0 lg:pt-8">
+      <div className="relative z-[1] flex flex-none flex-wrap items-start justify-between gap-4 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] lg:pe-10 lg:ps-8 lg:pt-8">
         <div className="flex min-w-0 items-start gap-3">
           {!tvLayout() && (
-            <BackButton fallback={to.roadMaps(road.Id)} className="mt-1" />
+            <BackButton fallback={to.roadMaps()} className="mt-1" />
           )}
           <div className="min-w-0">
             <p className="text-sm font-semibold" style={{ color: accent }}>
-              {count > 1 ? t`${name}, part ${number} of ${count}` : name}
+              {[
+                count > 1 ? t`${name}, part ${number} of ${count}` : name,
+                count > 1 && t`${allSeen} of ${allOf} watched`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </p>
             <h1 className="truncate text-3xl font-bold">
               {count > 1 ? chapterName(chapter) : name}
@@ -170,7 +199,7 @@ function RoadAcross({ road, at }: { road: Road; at?: string }) {
           })}
         </div>
       </div>
-      <div className="relative z-[1] flex min-h-[8.5rem] flex-none flex-wrap items-end justify-between gap-4 px-4 pb-6 lg:pe-10 lg:ps-0">
+      <div className="relative z-[1] flex min-h-[8.5rem] flex-none flex-wrap items-end justify-between gap-4 px-4 pb-6 lg:pe-10 lg:ps-8">
         <div className="min-w-0 max-w-2xl flex-1">
           <p className="truncate text-2xl font-bold">{stopName(stop)}</p>
           <p className="mt-1 text-sm text-gray-300">

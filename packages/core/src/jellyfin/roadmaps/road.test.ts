@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import packs from './packs.json' with { type: 'json' };
 import {
   along,
+  orderOf,
   readRoadMaps,
   seenFrom,
   stateOf,
@@ -67,7 +68,12 @@ describe('the lists shipped', () => {
     expect(titles.filter((title) => /\(.*season/i.test(title))).toEqual([]);
     expect(titles).toContain('Avatar: The Last Airbender (Live Action)');
   });
-  it('fall back to the release order', () => {
+  it('go in the order of the story where they have one', () => {
+    const has = (id: string) => orderOf(maps.find((m) => m.id === id)!);
+    expect(has('mcu')).toBe('chronological');
+    expect(has('doctor-who')).toBe('release');
+  });
+  it('fall back to the usual order', () => {
     const mcu = maps.find((m) => m.id === 'mcu')!;
     expect(stopsAlong(mcu, 'toString', NOW)).toEqual(
       stopsAlong(mcu, undefined, NOW)

@@ -13,23 +13,6 @@ import {
 } from '@/features/road-maps/use-roads';
 import { useAction } from '@/lib/input/dispatch';
 import { navigate, to } from '@/lib/paths';
-import { FranchisePage } from './_components/franchise';
-import { RoadPage } from './_components/road';
-
-/** Every franchise, one franchise, or the road through it. */
-export function RoadMapsPage({
-  map,
-  road,
-  at,
-}: {
-  map?: string;
-  road?: boolean;
-  at?: string;
-}) {
-  if (map && road) return <RoadPage key={map} id={map} at={at} />;
-  if (map) return <FranchisePage key={map} id={map} />;
-  return <AllRoads />;
-}
 
 function sections(roads: RoadCard[]) {
   const underWay = roads.filter((road) => road.At && road.State !== 'done');
@@ -53,7 +36,8 @@ function sections(roads: RoadCard[]) {
   ].filter((section) => section.roads.length);
 }
 
-function AllRoads() {
+/** Every franchise, to pick one's road from. */
+export function RoadMapsPage() {
   const shown = useRoadMapsShown();
   const roads = useRoads(shown);
   const { prefs, setOnHome } = useRoadPrefs();
