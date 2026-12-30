@@ -23,6 +23,7 @@ export type Feature =
   | 'reports'
   | 'clientHints'
   | 'sports'
+  | 'roadMaps'
   | 'liveLayout'
   | 'liveAlike';
 

@@ -11,6 +11,7 @@ import {
   BiTv,
   BiFootball,
   BiLogoYoutube,
+  BiMapAlt,
   BiMusic,
   BiGroup,
   BiDownload,
@@ -34,6 +35,7 @@ import { cn } from '@aiostreams/ui/core/styling';
 import { tvLayout, useTouchScreen } from '@/lib/device';
 import { useSession } from '@/lib/jellyfin/session';
 import { useLiveTvShown } from '@/features/live-tv/live-tv';
+import { useRoadMapsShown } from '@/features/road-maps/use-roads';
 import { useSportsShown } from '@/features/sports/sports';
 import { useMusicShown, useYouTubeShown } from '@/features/youtube/account';
 import { useCanSwitch } from '@/lib/profiles';
@@ -222,6 +224,15 @@ export function WebLayout() {
         onClick: go(to.sports()),
       }
     : null;
+  const roadMaps: SidebarItem | null = useRoadMapsShown()
+    ? {
+        id: 'road-maps',
+        name: t`Road maps`,
+        iconType: BiMapAlt,
+        isCurrent: pathname.startsWith('/road-maps'),
+        onClick: go(to.roadMaps()),
+      }
+    : null;
   const youTube: SidebarItem | null = useYouTubeShown()
     ? {
         id: 'youtube',
@@ -293,6 +304,7 @@ export function WebLayout() {
     },
     ...(live ? [live] : []),
     ...(sports ? [sports] : []),
+    ...(roadMaps ? [roadMaps] : []),
     ...(youTube ? [youTube] : []),
     ...(music ? [music] : []),
     calendar,
