@@ -40,6 +40,7 @@ import { PlayerControls } from '@/features/player/controls';
 import { Cover } from '@/features/player/cover';
 import { PlayerFailure } from '@/features/player/failure';
 import { asksFirst, countPlayedOn } from '@/features/player/next-episode';
+import { Recommended } from '@/features/youtube/recommended';
 import { UpNextScreen } from '@/features/youtube/up-next-screen';
 import { playsOn, useTubeNext } from '@/features/youtube/up-next';
 import { MiniPlayer } from '@/features/player/mini-player';
@@ -218,7 +219,7 @@ function YouTubeLink({
 }) {
   const stream = useYouTubeStream(id);
   const { prefs } = usePlaybackPrefs();
-  const { next, previous, loading, play } = useTubeNext(id, on);
+  const { next, previous, suggested, loading, play } = useTubeNext(id, on);
   const [ended, setEnded] = React.useState(false);
   const over = ended && !next && !loading;
   const stop = useLatest(view.stop);
@@ -272,6 +273,7 @@ function YouTubeLink({
   return (
     <LinkPlayer
       {...following}
+      over={<Recommended items={suggested} onPlay={play} />}
       name={name}
       url={stream.data.url}
       youTube={stream.data}
@@ -505,6 +507,8 @@ interface LinkPlayerProps {
   onEnded?: () => void;
   onNext?: () => void;
   onPrevious?: () => void;
+  /** Drawn over the controls. */
+  over?: React.ReactNode;
 }
 
 function LinkPlayer(props: LinkPlayerProps) {
@@ -532,6 +536,7 @@ function PlayedLink({
   onEnded,
   onNext,
   onPrevious,
+  over,
   prefs,
 }: LinkPlayerProps & { prefs: PlaybackPrefs }) {
   const { client } = useSession();
@@ -603,15 +608,18 @@ function PlayedLink({
               }
             />
           ) : (
-            <PlayerControls
-              item={item}
-              player={controls}
-              onBack={view.back}
-              onMinimise={view.minimise}
-              onNext={onNext}
-              onPrevious={onPrevious}
-              steps={onNext || onPrevious ? 'playlist' : undefined}
-            />
+            <>
+              <PlayerControls
+                item={item}
+                player={controls}
+                onBack={view.back}
+                onMinimise={view.minimise}
+                onNext={onNext}
+                onPrevious={onPrevious}
+                steps={onNext || onPrevious ? 'playlist' : undefined}
+              />
+              {over}
+            </>
           )
         }
       </PlayerSurface>
