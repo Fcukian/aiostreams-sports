@@ -44,7 +44,7 @@ export interface Road extends Omit<RoadCard, 'At' | 'Next'> {
 }
 
 export interface RoadPrefs {
-  /** The order picked for a franchise, where not its release order. */
+  /** The order picked for a franchise, where not the one it opens in. */
   orders?: Record<string, string>;
   /** Franchises put on Home, or taken off it. */
   home?: Record<string, boolean>;

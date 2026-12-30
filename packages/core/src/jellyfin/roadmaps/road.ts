@@ -88,15 +88,21 @@ const plainTitle = (stop: RoadStop) =>
         .replace(/\s*\(\)$/, '')
     : (BRITISH[stop.title] ?? stop.title);
 
-/** The stops along one of a map's orders, its release order where it has no such one. */
+/** The order asked for where a map has it, else the story's own, else as released. */
+export function orderOf(map: RoadMap, asked?: string): string {
+  if (asked && Object.hasOwn(map.routes, asked)) return asked;
+  return Object.hasOwn(map.routes, 'chronological')
+    ? 'chronological'
+    : 'release';
+}
+
+/** The stops along one of a map's orders, as `orderOf` picks it. */
 export function stopsAlong(
   map: RoadMap,
   route: string | undefined,
   now: number
 ): RoadStop[] {
-  const order =
-    (route && Object.hasOwn(map.routes, route) && map.routes[route]) ||
-    map.routes.release;
+  const order = map.routes[orderOf(map, route)];
   const byKey = new Map(map.nodes.map((node) => [node.key, node]));
   const thisYear = new Date(now).getUTCFullYear();
   const stops = order.keys.flatMap((key): RoadStop[] => {

@@ -4,6 +4,7 @@ import {
   along,
   idsOf,
   matchedEpisodeOf,
+  orderOf,
   rememberedShowEpisodes,
   RoadMapLists,
   seenFrom,
@@ -172,7 +173,7 @@ const stopCard = (stop: RoadStop) => ({
   Due: stop.due && new Date(stop.due).toISOString(),
 });
 
-/** Every franchise, with how far along the user is; `Orders` is `id:order,...` where not the release order. */
+/** Every franchise, with how far along the user is; `Orders` is `id:order,...` where one was picked. */
 router.get(
   '/AIOStreams/RoadMaps',
   jf(async (req, res, ctx) => {
@@ -217,7 +218,7 @@ const mapOf = (id: string) =>
     .all()
     .find((map) => map.id === id);
 
-/** One franchise's road, in its release order or the `Order` asked for. */
+/** One franchise's road, in the `Order` asked for or its usual one. */
 router.get(
   '/AIOStreams/RoadMaps/:id',
   jf(async (req, res, ctx) => {
@@ -227,8 +228,8 @@ router.get(
       return;
     }
     refreshWatchState(ctx);
-    const asked = qs(req, 'Order');
-    const order = asked && Object.hasOwn(map.routes, asked) ? asked : 'release';
+    const usual = orderOf(map);
+    const order = orderOf(map, qs(req, 'Order'));
     const stops = stopsAlong(map, order, Date.now());
     const seen = await seenBy(ctx);
     const { aired, reading } = await airedFor(ctx, stops, seen);
@@ -238,10 +239,10 @@ router.get(
       ...cardOf(map),
       Reading: reading,
       Order: order,
-      Orders: Object.entries(map.routes).map(([id, route]) => ({
-        Id: id,
-        Name: route.name,
-      })),
+      // The usual one first.
+      Orders: Object.entries(map.routes)
+        .sort(([a], [b]) => +(b === usual) - +(a === usual))
+        .map(([id, route]) => ({ Id: id, Name: route.name })),
       Seen: road.seen,
       Of: road.of,
       State: road.state,
