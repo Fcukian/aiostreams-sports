@@ -53,13 +53,22 @@ describe('the lists shipped', () => {
       for (const order of Object.values(map.routes))
         expect(order.keys.filter((key) => !keys.has(key))).toEqual([]);
       for (const node of map.nodes)
-        expect(node.imdb ?? node.tmdb, `${map.id} ${node.key}`).toBeTruthy();
+        expect(
+          node.imdb ?? node.tmdb ?? node.tvdb,
+          `${map.id} ${node.key}`
+        ).toBeTruthy();
     }
   });
   it('end on a finale that is not out yet', () => {
     const mcu = maps.find((m) => m.id === 'mcu')!;
     const last = stopsAlong(mcu, 'release', NOW).at(-1)!;
     expect(last.due).toBeGreaterThan(NOW);
+  });
+  it('hold back what comes out later', () => {
+    const shrek = maps.find((m) => m.id === 'shrek')!;
+    const last = (now: number) => stopsAlong(shrek, undefined, now).at(-1)!;
+    expect(last(NOW).due).toBe(Date.UTC(2027, 5, 30));
+    expect(last(Date.UTC(2027, 6, 1)).due).toBeUndefined();
   });
   it('leave the season out of a title', () => {
     const titles = maps.flatMap((m) =>
@@ -122,6 +131,10 @@ describe('stateOf', () => {
       leftMs: 15,
       episode: { season: 1, episode: 2 },
     });
+  });
+  it('waits for a season that has not started', () => {
+    const next = show({ seasons: [3] });
+    expect(stateOf(next, seenFrom([episode(1, 1)]), aired).state).toBe('soon');
   });
   it('goes on after the latest rather than back to a gap', () => {
     const seen = seenFrom([episode(2, 1, { at: 5 })]);
