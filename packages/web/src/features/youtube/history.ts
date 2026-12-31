@@ -90,6 +90,18 @@ export const useTellsYouTube = (userId: string) =>
 export const setTellsYouTube = (userId: string, on: boolean) =>
   told.change(userId, () => on);
 
+const onward = kept<boolean>(
+  'tube-autoplay',
+  'aiostreams-web-tube-autoplay',
+  (here, there) => there ?? here
+);
+/** Apart from the one for episodes, as videos are short and many. */
+export const autoplays = (userId: string) => onward.get(userId) ?? true;
+export const useAutoplays = (userId: string) =>
+  useKept(onward, userId, autoplays);
+export const setAutoplays = (userId: string, on: boolean) =>
+  onward.change(userId, () => on);
+
 /** Reported from here on, as YouTube's players do. */
 const FIRST_MS = 10_000;
 const EVERY_MS = 60_000;

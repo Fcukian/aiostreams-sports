@@ -41,7 +41,9 @@ import {
   useWanted,
 } from '@/features/youtube/hidden';
 import {
+  setAutoplays,
   setTellsYouTube,
+  useAutoplays,
   useTellsYouTube,
   useWatched,
 } from '@/features/youtube/history';
@@ -348,6 +350,7 @@ function AccountButton({ name }: { name?: string }) {
   const signOut = useSignOut();
   const userId = useSession().user.Id!;
   const tells = useTellsYouTube(userId);
+  const onward = useAutoplays(userId);
   const hidden = useHidden(userId);
   const who = name ?? t`Your account`;
   return (
@@ -368,6 +371,13 @@ function AccountButton({ name }: { name?: string }) {
           help={t`Tells this YouTube account what the profile watches and plays here, so its recommendations learn from it.`}
           value={tells}
           onValueChange={(on) => setTellsYouTube(userId, on)}
+        />
+        <Switch
+          side="right"
+          label={t`Autoplay`}
+          help={t`Counts down at the end of a video, then plays the next one. Off, it waits for you.`}
+          value={onward}
+          onValueChange={(on) => setAutoplays(userId, on)}
         />
         {(hidden.channels.length > 0 || hidden.videos.length > 0) && (
           <div className="space-y-2">

@@ -46,6 +46,7 @@ import {
   noteLeft,
   resumeAt,
   tellsYouTube,
+  useAutoplays,
   watchedOf,
 } from '@/features/youtube/history';
 import { TubeButtons } from '@/features/youtube/player-buttons';
@@ -268,7 +269,6 @@ function YouTubeLink({
   }));
   const onProgress = useWatching(id, on);
   const stream = useYouTubeStream(id, attempt.n);
-  const { prefs } = usePlaybackPrefs();
   const {
     next,
     previous,
@@ -287,7 +287,7 @@ function YouTubeLink({
   React.useEffect(() => {
     if (over) stop.current();
   }, [over, stop]);
-  const autoplay = prefs.EnableNextEpisodeAutoPlay !== false;
+  const autoplay = useAutoplays(user.Id!);
   // Small, there is no room to ask in.
   const straight = ended && view.mini && autoplay && next;
   const latestPlay = useLatest(play);
