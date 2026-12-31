@@ -4,6 +4,7 @@ import { navigate, to } from '@/lib/paths';
 import { playLinkOn } from '@/lib/playback/session';
 import { askRelated, askTube } from './account';
 import { tubeLink } from './lists';
+import { useWanted } from './hidden';
 import { forgetLeft } from './history';
 import {
   parseAbout,
@@ -79,6 +80,7 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     staleTime: Infinity,
     retry: 1,
   });
+  const wanted = useWanted();
   // Read again as it changes, as what is next goes by it.
   useQueued();
   if (!on)
@@ -89,7 +91,7 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
       loading: false,
       play: () => {},
     };
-  const items = answer.data?.items ?? [];
+  const items = (answer.data?.items ?? []).filter(wanted);
   const next = after(id, items);
   const card = known(id);
   const about = answer.data?.about.length
@@ -101,7 +103,7 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     about: about.join(' · '),
     picture: card?.picture,
     suggested: (related.data?.length
-      ? related.data
+      ? related.data.filter(wanted)
       : related.isLoading
         ? []
         : items

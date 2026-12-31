@@ -5,23 +5,32 @@ import { useHold } from '@/hooks/use-hold';
 import { useSession } from '@/lib/jellyfin/session';
 import { shareOf, useWatched } from './history';
 import { openTubeMenu } from './menu';
+import { isNew } from './fresh';
 import type { TubeItem } from './parse';
 
 /** A video, playlist or channel; held or right-clicked, a video opens its menu. */
 export function TubeCard({
   item,
   playlist,
+  among,
+  history,
   onOpen,
 }: {
   item: TubeItem;
   /** The playlist it is listed in. */
   playlist?: string;
+  /** All of that playlist, in order. */
+  among?: TubeItem[];
+  /** Listed in the account's history, which it can be taken off. */
+  history?: boolean;
   onOpen(): void;
 }) {
   const left = useWatched(useSession().user.Id!)[item.id];
   const watched = left ? shareOf(left) : item.watched;
   const menu =
-    item.kind === 'video' ? () => openTubeMenu({ item, playlist }) : undefined;
+    item.kind === 'video'
+      ? () => openTubeMenu({ item, playlist, among, history })
+      : undefined;
   const hold = useHold(menu);
   const round = item.kind === 'channel';
   const mark = item.live ? t`Live` : item.short ? t`Short` : item.length;
@@ -68,6 +77,14 @@ export function TubeCard({
             )}
           >
             {mark}
+          </span>
+        )}
+        {isNew(item) && !watched && (
+          <span
+            data-ui="tube-new"
+            className="absolute start-2 top-2 rounded bg-white px-1.5 py-0.5 text-xs font-semibold text-black"
+          >
+            {t`New`}
           </span>
         )}
         {!!watched && (

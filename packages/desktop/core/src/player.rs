@@ -319,12 +319,12 @@ impl Player {
         })
     }
 
-    pub fn resolve_youtube(&self, request: String, id: String) {
+    pub fn resolve_youtube(&self, request: String, id: String, height: Option<u32>) {
         let (emit, youtube) = (self.emit.clone(), self.youtube.clone());
         let spawned = std::thread::Builder::new()
             .name("youtube".into())
             .spawn(move || {
-                let stream = crate::youtube::resolve(&id);
+                let stream = crate::youtube::resolve(&id, height);
                 if let Some(s) = &stream
                     && let Some(playable) = &s.playable
                     && let Ok(mut youtube) = youtube.lock()

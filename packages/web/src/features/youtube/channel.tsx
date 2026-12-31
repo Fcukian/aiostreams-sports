@@ -1,12 +1,18 @@
 import { t } from '@lingui/core/macro';
 import React from 'react';
-import { BiBell, BiSolidBellRing } from 'react-icons/bi';
+import { BiBell, BiSearch, BiSolidBellRing } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
+import { TextInput } from '@aiostreams/ui/text-input';
 import { FilterChip } from '@/components/filter-bar';
 import { PillTabs } from '@/components/pill-tabs';
 import { navigate, to } from '@/lib/paths';
 import { useSubscribed, useTubeLibrary } from './library';
-import { useTubeChannel, useTubeList, type TubeList } from './lists';
+import {
+  SEARCH_PART,
+  useTubeChannel,
+  useTubeList,
+  type TubeList,
+} from './lists';
 
 const HOME = 'home';
 
@@ -44,6 +50,8 @@ export function Channel({
   const { banner, picture, about, parts = [] } = page.data ?? {};
   const part = parts.find(({ kind }) => kind === view);
   const [order, setOrder] = React.useState<string>();
+  const [typed, setTyped] = React.useState('');
+  const [find, setFind] = React.useState('');
   const start: TubeList | undefined = part && { channel: id, ask: part.ask };
   const orders = useTubeList(start).data?.pages[0]?.orders ?? [];
   // Asked for by the first one's words, as each answer names them anew.
@@ -57,6 +65,8 @@ export function Channel({
   };
   const go = (next: string) => {
     setOrder(undefined);
+    setTyped('');
+    setFind('');
     navigate(
       to.youTube(next === HOME ? undefined : next, { list: id, name: title }),
       { replace: true }
@@ -100,11 +110,11 @@ export function Channel({
                   label: labels[kind],
                 })),
               ]}
-              value={part?.kind ?? HOME}
+              value={find ? '' : (part?.kind ?? HOME)}
               onChange={go}
             />
           )}
-          {orders.length > 1 && (
+          {orders.length > 1 && !find && (
             <FilterChip
               name="order"
               label={t`Order`}
@@ -122,10 +132,26 @@ export function Channel({
               }
             />
           )}
+          <TextInput
+            type="search"
+            autoComplete="off"
+            enterKeyHint="search"
+            value={typed}
+            onValueChange={setTyped}
+            onKeyDown={(e) => e.key === 'Enter' && setFind(typed.trim())}
+            placeholder={t`Search this channel`}
+            leftIcon={<BiSearch className="text-xl" />}
+            data-ui="tube-channel-search"
+            fieldClass="w-64"
+          />
         </div>
       </header>
       {render(
-        part ? { channel: id, ask: part.ask, order: chosen?.ask } : { id }
+        find
+          ? { channel: id, ask: SEARCH_PART, find }
+          : part
+            ? { channel: id, ask: part.ask, order: chosen?.ask }
+            : { id }
       )}
     </div>
   );

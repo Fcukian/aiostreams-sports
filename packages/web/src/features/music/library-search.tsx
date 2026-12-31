@@ -1,9 +1,9 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { useSession } from '@/lib/jellyfin/session';
 import { Rows } from './cards';
-import { useArtists, useOwnPlaylists } from './library';
+import { useOwnPlaylists } from './library';
+import { useFollowedArtists } from './library-order';
 import { ALBUMS, LIKED, RECENT, useMusicList } from './lists';
 import { plain } from './match';
 import type { MusicItem } from './parse';
@@ -18,12 +18,11 @@ const itemsOf = (list: ReturnType<typeof useMusicList>) =>
 
 /** What a search finds among the profile's own music. */
 export function LibrarySearch({ term }: { term: string }) {
-  const userId = useSession().user.Id!;
   const liked = useMusicList(LIKED, true);
   const recent = useMusicList(RECENT, true);
   const albums = useMusicList(ALBUMS, true);
   const { playlists } = useOwnPlaylists();
-  const artists = useArtists(userId);
+  const artists = useFollowedArtists();
   const { hasNextPage, isFetching, isError, fetchNextPage } = liked;
   const pages = liked.data?.pages.length ?? 0;
   const more = hasNextPage && !isError && pages < MOST_PAGES;

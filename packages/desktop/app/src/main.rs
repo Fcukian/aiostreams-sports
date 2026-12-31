@@ -736,9 +736,13 @@ pub fn handle(
                 p.settings(&settings);
             }
         }
-        Inbound::YoutubeResolve { request, id } => {
+        Inbound::YoutubeResolve {
+            request,
+            id,
+            height,
+        } => {
             if let Some(p) = player.as_ref() {
-                p.resolve_youtube(request, id);
+                p.resolve_youtube(request, id, height);
             }
         }
         Inbound::ReadRange {

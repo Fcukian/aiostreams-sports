@@ -54,9 +54,14 @@ export function GroupPanel({
     if (list.current) focusOn(list.current);
   }, []);
   React.useLayoutEffect(() => {
-    list.current
-      ?.querySelector(`[data-index="${active}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
+    const box = list.current;
+    const row = box?.querySelector<HTMLElement>(`[data-index="${active}"]`);
+    if (!box || !row) return;
+    // Only the list: scrolled into view, it would take the page along.
+    const { offsetTop: top, offsetHeight: height } = row;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (top + height > box.scrollTop + box.clientHeight)
+      box.scrollTop = top + height - box.clientHeight;
   }, [active]);
   const press = (index: number) => {
     if (index === groups.length) onArrange?.();
@@ -137,7 +142,7 @@ export function GroupPanel({
       aria-activedescendant={`live-group-${active}`}
       onKeyDown={onKeyDown}
       className={cn(
-        'over-art overflow-y-auto overscroll-contain rounded-xl bg-[--background] p-1 [scrollbar-width:thin]',
+        'over-art relative overflow-y-auto overscroll-contain rounded-xl bg-[--background] p-1 [scrollbar-width:thin]',
         className
       )}
     >

@@ -6,11 +6,12 @@ let requests = 0;
 /** `skip` has the app try that many ways of asking last. */
 export function resolveYouTube(
   id: string,
-  skip = 0
+  skip = 0,
+  height?: number
 ): Promise<YouTubeStream | null> {
   const request = String(++requests);
   return ask(
-    { type: 'youtube-resolve', request, id, skip },
+    { type: 'youtube-resolve', request, id, skip, height },
     'youtube-resolved',
     {
       timeoutMs: 20_000,

@@ -140,6 +140,9 @@ pub enum Inbound {
     YoutubeResolve {
         request: String,
         id: String,
+        /// The tallest picture worth having, where more than 1080 lines are.
+        #[serde(default)]
+        height: Option<u32>,
     },
     /// Answered with `range-read` carrying the same `request`.
     ReadRange {
