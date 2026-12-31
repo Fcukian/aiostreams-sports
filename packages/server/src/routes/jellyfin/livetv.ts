@@ -35,6 +35,7 @@ import {
   stationGuides,
   stationName,
   stopQualityCheck,
+  streamOfChannel,
   stripInternal,
   type AIOStreams,
   type Candidate,
@@ -800,18 +801,17 @@ router.post(
       const check = startQualityCheck(
         ctx.watch,
         listed,
-        async (meta) => {
-          const answer = await engine.getStreams(meta.id, meta.type);
-          const stream = answer.data?.streams.find((s) => !!s.url);
-          return stream?.url
-            ? { url: stream.url, headers: stream.requestHeaders }
-            : undefined;
-        },
+        streamOfChannel(engine),
         quality,
-        flag(req, 'Anyway')
+        { anyway: flag(req, 'Anyway') }
       );
       res.json({
-        check: { ...check, stopped: undefined, anyway: undefined },
+        check: {
+          ...check,
+          stopped: undefined,
+          anyway: undefined,
+          auto: undefined,
+        },
       });
     } catch (err) {
       res
@@ -820,5 +820,30 @@ router.post(
     }
   })
 );
+
+/**
+ * Whether what a player reports is a channel, live or from its archive. A film
+ * or a show leaves the provider's connections alone.
+ */
+export async function playsChannel(
+  ctx: JellyfinRequestContext,
+  body: unknown
+): Promise<boolean> {
+  const { ItemId, itemId } = (body ?? {}) as Record<string, unknown>;
+  const id = ItemId ?? itemId;
+  // Taken for one where it can't be told, as nothing is lost by waiting.
+  if (!id) return true;
+  try {
+    const d = await decodeForRequest(ctx, String(id));
+    if (d?.kind !== 'descriptor') return true;
+    const { k } = d.descriptor;
+    const type = 't' in d.descriptor ? String(d.descriptor.t) : '';
+    if (k === 'program' || /^(tv|channel)$/.test(type)) return true;
+    if (!type || /^(movie|series|anime)/.test(type)) return false;
+    return liveCatalogs(await ctx.engine()).some((c) => c.type === type);
+  } catch {
+    return true;
+  }
+}
 
 export default router;

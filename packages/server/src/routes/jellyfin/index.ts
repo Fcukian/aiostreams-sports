@@ -20,7 +20,7 @@ import usersRouter from './users.js';
 import quickConnectRouter from './quickconnect.js';
 import segmentsRouter from './segments.js';
 import stubsRouter from './stubs.js';
-import liveTvRouter from './livetv.js';
+import liveTvRouter, { playsChannel } from './livetv.js';
 import roadMapsRouter from './road-maps.js';
 import sportsRouter from './sports.js';
 import youtubeRouter from './youtube.js';
@@ -210,13 +210,21 @@ export function createJellyfinRouter(): Router {
   );
 
   router.use(jellyfinContext);
-  // Quality checks stay off the provider's connections while someone watches.
+  // Quality checks stay off the provider's connections while someone watches a channel.
   router.use((req, _res, next) => {
     if (req.jf && req.method === 'POST') {
-      if (/^\/sessions\/playing(\/progress)?$/i.test(req.path))
-        noteWatching(req.jf.uuid);
-      else if (/^\/sessions\/playing\/stopped$/i.test(req.path))
-        noteWatching(req.jf.uuid, false);
+      const { jf } = req;
+      const said = /^\/sessions\/playing(\/progress|\/stopped)?$/i.exec(
+        req.path
+      );
+      if (said)
+        void playsChannel(jf, req.body).then((live) =>
+          noteWatching(
+            jf.uuid,
+            jf.client.deviceId,
+            live && said[1]?.toLowerCase() !== '/stopped'
+          )
+        );
     }
     next();
   });

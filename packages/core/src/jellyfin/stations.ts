@@ -68,6 +68,8 @@ const QualitySchema = z.object({
       seen: z.number().optional(),
       /** When it last failed to play. */
       down: z.number().optional(),
+      /** What its address came to then, where its addon says. */
+      of: z.string().optional(),
     })
   ),
 });
@@ -76,7 +78,7 @@ const NO_QUALITY: LiveQuality = { rev: '', at: 0, channels: {} };
 
 /** A copy that was down is tried last for this long, and then in its place again. */
 const DOWN_MS = 30 * 60_000;
-const MOST_SEEN = 10_000;
+const MOST_SEEN = 20_000;
 
 const qualities = userDoc<LiveQuality>(
   'aiostreams:live-quality',
@@ -129,6 +131,7 @@ export interface Seen {
   fps?: number;
   surround?: boolean;
   down?: boolean;
+  of?: string;
 }
 
 /** What playing or checking a copy showed of it. */
@@ -140,9 +143,11 @@ export async function noteQuality(
   await qualities.edit(everyone(scope), (quality) => {
     const now = Date.now();
     const { [channel]: was, ...rest } = quality.channels;
+    const of = seen.of ?? was?.of;
     const next = seen.down
-      ? { ...was, down: now }
+      ? { ...was, down: now, of }
       : {
+          of,
           height: seen.height ?? was?.height,
           fps: seen.fps ?? was?.fps,
           surround: seen.surround ?? was?.surround,
@@ -155,6 +160,7 @@ export async function noteQuality(
       !was.down &&
       was.height === next.height &&
       was.fps === next.fps &&
+      was.of === of &&
       was.surround === next.surround
     )
       return quality;
@@ -394,7 +400,11 @@ export async function liveView(
     void refreshTwins(engine, scope, user, layout, () =>
       everyChannel(engine, scope)
     );
-  return { engine, scope, layout, quality, twins, stations };
+  const view = { engine, scope, layout, quality, twins, stations };
+  void checkWhatIsNew(view, user).catch((error) =>
+    logger.warn({ error }, 'could not check new channels')
+  );
+  return view;
 }
 
 export interface Alike {
@@ -668,7 +678,9 @@ const REFUSED = 5;
 const REFUSED_MS = 60_000;
 const REFUSED_TRIES = 10;
 const AT_ONCE = 2;
-const RECENT_MS = 7 * 24 * 3_600_000;
+/** One nobody asked for leaves the provider alone this long after anyone watched. */
+const QUIET_MS = 5 * 60_000;
+const AUTO_MS = 6 * 3_600_000;
 
 export interface QualityCheck {
   done: number;
@@ -684,16 +696,31 @@ export interface QualityCheck {
 interface Job extends QualityCheck {
   /** Carries on while someone watches, on a connection to spare. */
   anyway: boolean;
+  /** Started by itself, for what is new. */
+  auto: boolean;
   stopped: boolean;
 }
 
 const jobs = new Map<string, Job>();
-const watching = new Map<string, number>();
+/** When each of a user's devices last said it plays a channel. */
+const watching = new Map<string, Map<string, number>>();
+const lastWatched = new Map<string, number>();
 
-export function noteWatching(uuid: string, on = true): void {
-  if (on) watching.set(uuid, Date.now());
+/** A device plays a channel, or has gone on to something else. */
+export function noteWatching(uuid: string, device: string, on = true): void {
+  const devices = watching.get(uuid) ?? new Map<string, number>();
+  if (on) {
+    devices.set(device, Date.now());
+    lastWatched.set(uuid, Date.now());
+  } else devices.delete(device);
+  if (devices.size) watching.set(uuid, devices);
   else watching.delete(uuid);
 }
+
+export const someoneWatches = (uuid: string, now = Date.now()): boolean =>
+  [...(watching.get(uuid)?.values() ?? [])].some(
+    (at) => now - at < WATCHING_MS
+  );
 
 /** Every connection is taken for this long, unless said again. */
 const HOLD_MS = 90_000;
@@ -709,7 +736,7 @@ export function holdQualityCheck(user: WatchScope, on: boolean): void {
 export const qualityCheck = (user: WatchScope): QualityCheck | undefined => {
   const job = jobs.get(userKey(everyone(user)));
   if (!job) return undefined;
-  const { stopped: _, anyway: __, ...shown } = job;
+  const { stopped: _, anyway: __, auto: ___, ...shown } = job;
   return shown;
 };
 
@@ -720,17 +747,35 @@ export function stopQualityCheck(user: WatchScope): void {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** What tells a channel's stream from another put in its place, where its addon says. */
+const addressOf = (meta: MetaPreview): string | undefined => {
+  const { stream } = (meta.behaviorHints ?? {}) as { stream?: unknown };
+  return typeof stream === 'string' ? stream : undefined;
+};
+
+type Checked = Pick<Copy, 'key' | 'listed'>;
+
+/** Whether a copy came, or its stream was changed for another, since it was last looked at. */
+export const isNew =
+  (quality: LiveQuality) =>
+  ({ key, listed }: Checked): boolean => {
+    const known = quality.channels[key];
+    if (!known?.seen && !known?.down) return true;
+    const of = addressOf(listed.meta);
+    return !!of && !!known.of && of !== known.of;
+  };
+
 /**
  * Whether a check has anything to learn of a copy. One that was only played
  * told its size, but not its sound, and not always how smooth it is.
  */
 export const toCheck =
-  (quality: LiveQuality, now = Date.now()) =>
-  ({ key }: Pick<Copy, 'key'>): boolean => {
-    const known = quality.channels[key];
+  (quality: LiveQuality) =>
+  (copy: Checked): boolean => {
+    const known = quality.channels[copy.key];
     return (
       !known?.seen ||
-      known.seen < now - RECENT_MS ||
+      isNew(quality)(copy) ||
       known.fps === undefined ||
       known.surround === undefined
     );
@@ -747,12 +792,14 @@ export function startQualityCheck(
     channel: MetaPreview
   ) => Promise<{ url: string; headers?: Record<string, string> } | undefined>,
   quality: LiveQuality,
-  anyway = false
+  { anyway = false, auto = false } = {}
 ): QualityCheck {
   const key = userKey(everyone(user));
   const running = [...jobs.values()].filter((j) => j.running).length;
   const now = jobs.get(key);
-  if (now?.running) {
+  // One that began by itself, for a few, gives way to one asked for.
+  if (now?.running && now.auto && !auto) now.stopped = true;
+  else if (now?.running) {
     now.anyway ||= anyway;
     return now;
   }
@@ -769,7 +816,7 @@ export function startQualityCheck(
   const copies = [...stations]
     .sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0))
     .flatMap((s) => s.copies)
-    .filter(toCheck(quality));
+    .filter(auto ? isNew(quality) : toCheck(quality));
   const job: Job = {
     done: 0,
     total: copies.length,
@@ -777,6 +824,7 @@ export function startQualityCheck(
     waiting: false,
     down: 0,
     anyway,
+    auto,
     stopped: false,
   };
   jobs.set(key, job);
@@ -789,18 +837,27 @@ export function startQualityCheck(
       .find((c) => c.measured && !c.down)?.listed.meta;
     const again = new Set<Copy>();
     const markDown = async () => {
-      for (const { key } of silent) {
-        await noteQuality(user, key, { down: true });
+      for (const { key, listed } of silent) {
+        const of = addressOf(listed.meta);
+        await noteQuality(user, key, { down: true, of });
         job.down++;
       }
     };
+    const began = Date.now();
+    const busy = () => {
+      if ((holds.get(key) ?? 0) > Date.now()) return true;
+      if (job.anyway) return false;
+      if (someoneWatches(user.uuid)) return true;
+      const last = Math.max(began, lastWatched.get(user.uuid) ?? 0);
+      return job.auto && Date.now() - last < QUIET_MS;
+    };
+    const probe = async (meta: MetaPreview) => {
+      const stream = await streamOf(meta);
+      if (!stream) throw new NoPicture('it has no stream');
+      return probeLive(stream.url, stream.headers);
+    };
     for (const copy of copies) {
-      while (
-        !job.stopped &&
-        ((holds.get(key) ?? 0) > Date.now() ||
-          (!job.anyway &&
-            Date.now() - (watching.get(user.uuid) ?? 0) < WATCHING_MS))
-      ) {
+      while (!job.stopped && busy()) {
         job.waiting = true;
         await sleep(PAUSE_MS);
       }
@@ -809,9 +866,7 @@ export function startQualityCheck(
       let why = '';
       const look = async (meta = copy.listed.meta) => {
         try {
-          const stream = await streamOf(meta);
-          if (!stream) throw new NoPicture('it has no stream');
-          return await probeLive(stream.url, stream.headers);
+          return await probe(meta);
         } catch (err) {
           why = err instanceof NoPicture ? err.message : 'something went wrong';
           return !(err instanceof NoPicture) || err.refused ? null : undefined;
@@ -857,11 +912,17 @@ export function startQualityCheck(
         await markDown();
         silent = [];
         good = copy.listed.meta;
-        await noteQuality(user, copy.key, seen);
+        await noteQuality(user, copy.key, {
+          ...seen,
+          of: addressOf(copy.listed.meta),
+        });
       }
       job.done++;
       await sleep(BETWEEN_MS);
     }
+    // The last few, once another shows that the provider still answers.
+    if (silent.length && good && !job.stopped && !job.refused && !busy())
+      if (await probe(good).catch(() => undefined)) await markDown();
   })()
     .catch((err) =>
       logger.warn(
@@ -874,4 +935,59 @@ export function startQualityCheck(
       job.waiting = false;
     });
   return job;
+}
+
+/** Where a channel plays from, asked of its addon. */
+export const streamOfChannel =
+  (engine: AIOStreams) =>
+  async ({
+    id,
+    type,
+  }: MetaPreview): Promise<
+    { url: string; headers?: Record<string, string> } | undefined
+  > => {
+    const answer = await engine.getStreams(id, type);
+    const stream = answer.data?.streams.find((s) => !!s.url);
+    return stream?.url
+      ? { url: stream.url, headers: stream.requestHeaders }
+      : undefined;
+  };
+
+const looked = new Map<string, number>();
+
+/**
+ * Checks what came or changed since the last check, once in a while and when
+ * nobody watches. Only for a user who has had their channels checked, as a
+ * whole list is theirs to begin.
+ */
+export async function checkWhatIsNew(
+  view: LiveView,
+  user: WatchScope
+): Promise<void> {
+  const key = userKey(everyone(user));
+  const { quality, engine } = view;
+  const known = quality.channels;
+  if (Date.now() - (looked.get(key) ?? 0) < AUTO_MS || jobs.get(key)?.running)
+    return;
+  if (!Object.values(known).some((c) => c.surround !== undefined)) return;
+  looked.set(key, Date.now());
+  const stations = await listStations(view);
+  const copies = stations.flatMap((s) => s.copies);
+  // More than are kept would seem new again and again.
+  if (copies.length > MOST_SEEN) return;
+  const unnoted = copies.flatMap(({ key, listed }) => {
+    const of = addressOf(listed.meta);
+    return of && known[key] && !known[key].of ? [[key, of] as const] : [];
+  });
+  if (unnoted.length)
+    await qualities.edit(everyone(user), (doc) => {
+      const channels = { ...doc.channels };
+      for (const [key, of] of unnoted)
+        if (channels[key]) channels[key] = { ...channels[key], of };
+      return { ...doc, channels };
+    });
+  if (copies.some(isNew(quality)))
+    startQualityCheck(user, stations, streamOfChannel(engine), quality, {
+      auto: true,
+    });
 }

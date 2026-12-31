@@ -190,7 +190,7 @@ export function useQualityCheck() {
       );
       queries.setQueryData([...key, 'live-check'], check);
       if (check && !check.running && !check.total)
-        toast(t`Everything here was checked this week`);
+        toast(t`Everything here has been checked`);
     } catch {
       toast.error(t`Could not start the check`);
     }
