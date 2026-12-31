@@ -149,6 +149,7 @@ const youTubeRoute = createRoute({
     list: search.list == null ? undefined : String(search.list),
     name: search.name == null ? undefined : String(search.name),
     q: search.q == null ? undefined : String(search.q),
+    filters: search.filters == null ? undefined : String(search.filters),
   }),
   staticData: {
     page: ({ search }) => (
@@ -157,6 +158,7 @@ const youTubeRoute = createRoute({
         list={search.list}
         name={search.name}
         term={search.q}
+        filters={search.filters}
       />
     ),
   },

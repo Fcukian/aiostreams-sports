@@ -4,8 +4,15 @@ import { navigate, to } from '@/lib/paths';
 import { playLinkOn } from '@/lib/playback/session';
 import { askRelated, askTube } from './account';
 import { tubeLink } from './lists';
-import { parseAbout, parseNext, type TubeItem } from './parse';
-import { after, before, begin, known, moveTo } from './run';
+import { forgetLeft } from './history';
+import {
+  parseAbout,
+  parseNext,
+  parseWatch,
+  type TubeItem,
+  type TubeWatch,
+} from './parse';
+import { after, before, begin, known, moveTo, useQueued } from './run';
 
 /** Marks a video opened from the YouTube page, which plays on to another. */
 const TUBE = 'tube';
@@ -18,6 +25,18 @@ export function openVideo(item: TubeItem, list?: TubeItem[]): void {
   navigate(to.link(tubeLink(item.id), { name: item.title, request: TUBE }));
 }
 
+/** A channel's page; from the player it takes its place, which stops the video. */
+export const openChannel = (id: string, name?: string): void =>
+  navigate(to.youTube(undefined, { list: id, name }), {
+    replace: /^#\/play\//.test(window.location.hash),
+  });
+
+/** Plays one from its first second, wherever it was left. */
+export function openAfresh(userId: string, item: TubeItem): void {
+  forgetLeft(userId, item.id);
+  openVideo({ ...item, watched: undefined });
+}
+
 export interface TubeNext {
   next?: TubeItem;
   previous?: TubeItem;
@@ -26,6 +45,9 @@ export interface TubeNext {
   picture?: string;
   /** Others like it, whoever is watching. */
   suggested: TubeItem[];
+  /** What YouTube would have the account watch after it. */
+  forYou: TubeItem[];
+  watch?: TubeWatch;
   /** Still being asked for. */
   loading: boolean;
   play(item: TubeItem): void;
@@ -40,7 +62,11 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     enabled: on,
     queryFn: async () => {
       const answer = await askTube(client, userId, 'next', { videoId: id });
-      return { items: parseNext(answer), about: parseAbout(answer) };
+      return {
+        items: parseNext(answer),
+        about: parseAbout(answer),
+        watch: parseWatch(answer),
+      };
     },
     staleTime: Infinity,
     retry: 1,
@@ -53,7 +79,16 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     staleTime: Infinity,
     retry: 1,
   });
-  if (!on) return { about: '', suggested: [], loading: false, play: () => {} };
+  // Read again as it changes, as what is next goes by it.
+  useQueued();
+  if (!on)
+    return {
+      about: '',
+      suggested: [],
+      forYou: [],
+      loading: false,
+      play: () => {},
+    };
   const items = answer.data?.items ?? [];
   const next = after(id, items);
   const card = known(id);
@@ -71,6 +106,8 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
         ? []
         : items
     ).filter((item) => item.id !== id),
+    forYou: items.filter((item) => item.id !== id),
+    watch: answer.data?.watch,
     loading: !next && answer.isLoading,
     play: (item) => {
       moveTo(item, id);

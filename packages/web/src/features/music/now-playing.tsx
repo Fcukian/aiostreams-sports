@@ -9,7 +9,10 @@ import {
   LuListPlus,
   LuMaximize,
 } from 'react-icons/lu';
+import { Button } from '@aiostreams/ui/button';
 import { LoadingSpinner } from '@aiostreams/ui/loading-spinner';
+import { Modal } from '@aiostreams/ui/modal';
+import { TextInput } from '@aiostreams/ui/text-input';
 import { cn } from '@aiostreams/ui/core/styling';
 import { pageDrawsWindowButtons } from '@/components/shell/window-controls';
 import { PillTabs } from '@/components/pill-tabs';
@@ -37,6 +40,7 @@ import {
   videoPlace,
 } from './player';
 import { moveTo, useQueue } from './queue';
+import { SleepButton } from './sleep';
 
 const SIDES = ['lyrics', 'queue', 'related'] as const;
 type Side = (typeof SIDES)[number];
@@ -140,9 +144,12 @@ function Screen({ song, onLeave }: { song: MusicItem; onLeave(): void }) {
             onChange={(next) => setWatching(next === 'video')}
           />
         )}
-        <RoundButton label={t`More`} onClick={() => openSongMenu({ song })}>
-          <LuEllipsisVertical />
-        </RoundButton>
+        <div className="flex">
+          <SleepButton />
+          <RoundButton label={t`More`} onClick={() => openSongMenu({ song })}>
+            <LuEllipsisVertical />
+          </RoundButton>
+        </div>
       </div>
       <div className="relative mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-6 px-6 pt-4 lg:flex-row lg:gap-12">
         <div
@@ -309,12 +316,59 @@ function useFullVideo(
 
 function UpNext() {
   const queue = useQueue();
+  const { signedIn, keepAll } = useMusicLibrary();
+  const [name, setName] = React.useState('');
+  const [naming, setNaming] = React.useState(false);
   if (!queue) return null;
+  const save = () => {
+    const title = name.trim();
+    if (!title) return;
+    setNaming(false);
+    setName('');
+    void keepAll(title, queue.songs);
+  };
   return (
     <div
       data-ui="music-queue"
       className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 [scrollbar-width:thin]"
     >
+      {signedIn && (
+        <Button
+          size="sm"
+          intent="gray-subtle"
+          className="mb-2 rounded-full"
+          leftIcon={<LuListPlus />}
+          onClick={() => setNaming(true)}
+        >
+          <Trans>Save as a playlist</Trans>
+        </Button>
+      )}
+      <Modal
+        data-ui="dialog"
+        data-name="keep-queue"
+        open={naming}
+        onOpenChange={setNaming}
+        title={t`Save as a playlist`}
+        contentClass="max-w-md"
+      >
+        <div className="flex gap-2">
+          <TextInput
+            autoFocus
+            value={name}
+            onValueChange={setName}
+            placeholder={t`Name`}
+            onKeyDown={(e) => e.key === 'Enter' && save()}
+          />
+          <Button
+            intent="white"
+            className="flex-none rounded-full"
+            disabled={!name.trim()}
+            onClick={save}
+          >
+            <Trans>Save</Trans>
+          </Button>
+        </div>
+      </Modal>
       {queue.songs.slice(queue.at).map((song, i) => (
         <SongRow
           key={song.id}

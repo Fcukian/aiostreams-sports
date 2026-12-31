@@ -87,6 +87,7 @@ export function SongRow({
   playing,
   start,
   playlist,
+  among,
   queued,
   onPlay,
 }: {
@@ -99,10 +100,12 @@ export function SongRow({
   start?: boolean;
   /** The playlist it is listed in, which it can be taken off. */
   playlist?: string;
+  /** All of that playlist, in order. */
+  among?: MusicItem[];
   queued?: boolean;
   onPlay(): void;
 }) {
-  const menu = () => openSongMenu({ song, playlist, queued });
+  const menu = () => openSongMenu({ song, playlist, among, queued });
   const hold = useHold(menu);
   return (
     <div

@@ -17,6 +17,9 @@ import { usePlayer } from '@/lib/playback/use-player';
 import { useLatest } from '@/hooks/use-latest';
 import { SongMenu, useSongMenuOpen } from './menu';
 import type { MusicItem } from './parse';
+import { report, useTellsYouTube } from '@/features/youtube/history';
+import { useTubeAccount } from '@/features/youtube/account';
+import { useSleepStop } from '@/lib/playback/sleep';
 import { notePlay } from './plays';
 import {
   queueNow,
@@ -267,8 +270,23 @@ function Playing({
     () => playhead.subscribe(() => (at.current = playhead.positionMs)),
     [playhead, at]
   );
+  useSleepStop(stopMusic);
   const noted = React.useRef(false);
   const userId = user.Id!;
+  const signedIn = !!useTubeAccount().data;
+  const tells = useTellsYouTube(userId) && signedIn;
+  const lengthMs = useLatest(player.state.durationMs);
+  React.useEffect(() => {
+    if (!tells) return;
+    const told = report(client, userId, id);
+    const stop = playhead.subscribe(() =>
+      told.playing(playhead.positionMs, lengthMs.current)
+    );
+    return () => {
+      stop();
+      told.stop();
+    };
+  }, [tells, client, userId, id, playhead, lengthMs]);
   React.useEffect(
     () =>
       playhead.subscribe(() => {

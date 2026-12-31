@@ -1,10 +1,28 @@
 import { t } from '@lingui/core/macro';
 import { BiListUl } from 'react-icons/bi';
 import { cn } from '@aiostreams/ui/core/styling';
+import { useHold } from '@/hooks/use-hold';
+import { useSession } from '@/lib/jellyfin/session';
+import { shareOf, useWatched } from './history';
+import { openTubeMenu } from './menu';
 import type { TubeItem } from './parse';
 
-/** A video, playlist or channel. */
-export function TubeCard({ item, onOpen }: { item: TubeItem; onOpen(): void }) {
+/** A video, playlist or channel; held or right-clicked, a video opens its menu. */
+export function TubeCard({
+  item,
+  playlist,
+  onOpen,
+}: {
+  item: TubeItem;
+  /** The playlist it is listed in. */
+  playlist?: string;
+  onOpen(): void;
+}) {
+  const left = useWatched(useSession().user.Id!)[item.id];
+  const watched = left ? shareOf(left) : item.watched;
+  const menu =
+    item.kind === 'video' ? () => openTubeMenu({ item, playlist }) : undefined;
+  const hold = useHold(menu);
   const round = item.kind === 'channel';
   const mark = item.live ? t`Live` : item.short ? t`Short` : item.length;
   return (
@@ -13,6 +31,13 @@ export function TubeCard({ item, onOpen }: { item: TubeItem; onOpen(): void }) {
       data-ui="tube-card"
       data-name={item.id}
       onClick={onOpen}
+      {...hold}
+      // A mouse's right button as well as a remote's held Select.
+      onContextMenu={(e) => {
+        if (!menu) return;
+        e.preventDefault();
+        menu();
+      }}
       className="group block w-full text-start"
     >
       <span
@@ -45,11 +70,11 @@ export function TubeCard({ item, onOpen }: { item: TubeItem; onOpen(): void }) {
             {mark}
           </span>
         )}
-        {!!item.watched && (
+        {!!watched && (
           <span className="absolute inset-x-0 bottom-0 h-1 bg-white/30">
             <span
               className="block h-full bg-red-600"
-              style={{ width: `${Math.min(100, item.watched)}%` }}
+              style={{ width: `${Math.min(100, watched)}%` }}
             />
           </span>
         )}

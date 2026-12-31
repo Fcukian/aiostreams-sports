@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   parseAbout,
   parseAccount,
+  parseChannel,
   parseNext,
+  parseOrders,
+  parseOwnPlaylists,
   parsePage,
   parseRelated,
+  parseSuggestions,
+  parseWatch,
   signInClient,
   signInScript,
 } from './parse';
@@ -344,7 +349,10 @@ describe('parseRelated', () => {
                 { metadataParts: [{ text: { content: 'Someone' } }] },
                 {
                   metadataParts: [
-                    { text: { content: '1M views' } },
+                    {
+                      text: { content: '1M' },
+                      leadingIcon: { name: 'PLAY_ARROW_OUTLINED' },
+                    },
                     { text: { content: '2 days ago' } },
                   ],
                 },
@@ -392,4 +400,331 @@ describe('parseRelated', () => {
   it('has none in another answer', () => {
     expect(parseRelated({ contents: {} })).toEqual([]);
   });
+});
+
+describe('the shape searches on a TV came in from December 2026', () => {
+  const lockup = (
+    type: string,
+    id: string,
+    { image = {}, onTap = {}, parts = [] as object[] } = {}
+  ) => ({
+    lockupViewModel: {
+      contentImage: image,
+      metadata: {
+        lockupMetadataViewModel: {
+          title: { content: `Title ${id}` },
+          metadata: {
+            contentMetadataViewModel: {
+              metadataRows: [{ metadataParts: parts, maxLines: 1 }],
+            },
+          },
+        },
+      },
+      contentId: id,
+      contentType: `LOCKUP_CONTENT_TYPE_${type}`,
+      rendererContext: {
+        commandContext: {
+          onTap: { innertubeCommand: onTap },
+          onLongPress: {
+            innertubeCommand: {
+              showMenuCommand: {
+                menu: {
+                  menuRenderer: {
+                    items: [
+                      {
+                        menuNavigationItemRenderer: {
+                          text: text('Go to channel'),
+                          navigationEndpoint: {
+                            browseEndpoint: { browseId: 'UCsomeone' },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const badge = (mark: object) => ({
+    image: { sources: [{ url: 'https://i.ytimg.com/a.jpg', width: 320 }] },
+    overlays: [
+      {
+        thumbnailBottomOverlayViewModel: {
+          badges: [{ thumbnailBadgeViewModel: mark }],
+        },
+      },
+    ],
+  });
+  const said = [
+    { text: { content: 'KoothBrush' } },
+    {
+      text: { content: '535k' },
+      leadingIcon: { name: 'PLAY_ARROW_OUTLINED' },
+    },
+    { text: { content: '1 yr ago' } },
+  ];
+  const page = parsePage({
+    contents: {
+      sectionListRenderer: {
+        contents: [
+          {
+            shelfRenderer: {
+              headerRenderer: {
+                shelfHeaderRenderer: { title: text('Results') },
+              },
+              content: {
+                horizontalListRenderer: {
+                  items: [
+                    lockup('VIDEO', 'vid', {
+                      image: { thumbnailViewModel: badge({ text: '7:03' }) },
+                      onTap: { watchEndpoint: { videoId: 'vid' } },
+                      parts: said,
+                    }),
+                    lockup('SHORT', 'sho', {
+                      image: { thumbnailViewModel: badge({}) },
+                      onTap: { reelWatchEndpoint: { videoId: 'sho' } },
+                    }),
+                    lockup('COURSE', 'PLc', {
+                      image: {
+                        collectionThumbnailViewModel: {
+                          primaryThumbnail: {
+                            thumbnailViewModel: badge({ text: '16 lessons' }),
+                          },
+                        },
+                      },
+                      onTap: { browseEndpoint: { browseId: 'VLPLc' } },
+                    }),
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  });
+  it('is read as cards always were', () => {
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0].title).toBe('Results');
+    expect(page.rows[0].items).toEqual([
+      {
+        kind: 'video',
+        id: 'vid',
+        title: 'Title vid',
+        lines: ['KoothBrush', '535k views · 1 yr ago'],
+        picture: 'https://i.ytimg.com/a.jpg',
+        length: '7:03',
+        by: 'UCsomeone',
+      },
+      expect.objectContaining({ id: 'sho', kind: 'video', short: true }),
+      expect.objectContaining({
+        id: 'VLPLc',
+        kind: 'playlist',
+        length: '16 lessons',
+      }),
+    ]);
+  });
+});
+
+describe('parseWatch', () => {
+  const answer = {
+    contents: {
+      singleColumnWatchNextResults: {
+        results: {
+          results: {
+            contents: [
+              {
+                videoMetadataRenderer: {
+                  owner: {
+                    videoOwnerRenderer: {
+                      title: { simpleText: '3Blue1Brown' },
+                      navigationEndpoint: {
+                        browseEndpoint: { browseId: 'UCx' },
+                      },
+                      subscriberCountText: { simpleText: '8.86m subscribers' },
+                      subscribeButton: {
+                        subscribeButtonRenderer: {
+                          subscribed: true,
+                          channelId: 'UCx',
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+    transportControls: {
+      likeButtonRenderer: {
+        target: { videoId: 'v' },
+        likeStatus: 'LIKE',
+        likeCountText: { simpleText: '246k' },
+      },
+    },
+    engagementPanels: [
+      {
+        expandableVideoDescriptionBodyRenderer: {
+          descriptionBodyText: text('About vectors'),
+        },
+      },
+    ],
+    frameworkUpdates: {
+      entityBatchUpdate: {
+        mutations: [
+          {
+            payload: {
+              macroMarkersListEntity: {
+                markersList: {
+                  markerType: 'MARKER_TYPE_CHAPTERS',
+                  markers: [
+                    { title: { simpleText: 'One' }, startMillis: '0' },
+                    { title: { simpleText: 'Two' }, startMillis: '172480' },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+  it('reads what a video says of itself', () => {
+    expect(parseWatch(answer)).toEqual({
+      channel: {
+        id: 'UCx',
+        name: '3Blue1Brown',
+        about: '8.86m subscribers',
+        subscribed: true,
+      },
+      rating: 'like',
+      likes: '246k',
+      description: 'About vectors',
+      chapters: [
+        { title: 'One', startMs: 0 },
+        { title: 'Two', startMs: 172480 },
+      ],
+    });
+  });
+  it('makes do with nothing', () => {
+    expect(parseWatch({})).toEqual({ rating: 'none', chapters: [] });
+  });
+});
+
+describe("a channel's page", () => {
+  const chip = (name: string, token: string) => ({
+    chipViewModel: {
+      text: name,
+      tapCommand: { innertubeCommand: { continuationCommand: { token } } },
+    },
+  });
+  const tab = (title: string, params: string) => ({
+    tabRenderer: { title, endpoint: { browseEndpoint: { params } } },
+  });
+  const answer = {
+    metadata: {
+      channelMetadataRenderer: {
+        title: '3Blue1Brown',
+        avatar: {
+          thumbnails: [{ url: 'https://yt3.ggpht.com/a', width: 900 }],
+        },
+      },
+    },
+    header: {
+      pageHeaderRenderer: {
+        content: {
+          pageHeaderViewModel: {
+            banner: {
+              imageBannerViewModel: {
+                image: {
+                  sources: [
+                    { url: 'https://yt3/small', width: 1060 },
+                    { url: 'https://yt3/large', width: 2560 },
+                  ],
+                },
+              },
+            },
+            metadata: {
+              contentMetadataViewModel: {
+                metadataRows: [
+                  { metadataParts: [{ text: { content: '@3blue1brown' } }] },
+                  {
+                    metadataParts: [
+                      { text: { content: '8.86m subscribers' } },
+                      { text: { content: '255 videos' } },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    contents: {
+      tabs: [
+        tab('Home', 'EghmZWF0dXJlZPIGBAoCMgA%3D'),
+        tab('Videos', 'EgZ2aWRlb3PyBgQKAjoA'),
+        tab('Live', 'EgdzdHJlYW1z8gYECgJ6AA%3D%3D'),
+        tab('Store', 'EgVzdG9yZfIGBAoCGgA%3D'),
+        {
+          chipBarViewModel: {
+            chips: [chip('Latest', 'L'), chip('Popular', 'P')],
+          },
+        },
+      ],
+    },
+  };
+  it('has its head and the lists that play here', () => {
+    expect(parseChannel('UCx', answer)).toEqual({
+      id: 'UCx',
+      name: '3Blue1Brown',
+      picture: 'https://yt3.ggpht.com/a',
+      about: '8.86m subscribers · 255 videos',
+      banner: 'https://yt3/large',
+      parts: [
+        { kind: 'videos', name: 'Videos', ask: 'EgZ2aWRlb3PyBgQKAjoA' },
+        { kind: 'live', name: 'Live', ask: 'EgdzdHJlYW1z8gYECgJ6AA%3D%3D' },
+      ],
+    });
+  });
+  it('has the orders its videos come in', () => {
+    expect(parseOrders(answer)).toEqual([
+      { name: 'Latest', ask: 'L' },
+      { name: 'Popular', ask: 'P' },
+    ]);
+  });
+});
+
+it("reads the account's own playlists", () => {
+  const option = (id: string, has: string) => ({
+    playlistAddToOptionRenderer: {
+      playlistId: id,
+      title: { simpleText: id },
+      containsSelectedVideos: has,
+    },
+  });
+  expect(
+    parseOwnPlaylists({
+      contents: [option('WL', 'NONE'), option('PL1', 'ALL')],
+    })
+  ).toEqual([
+    { id: 'WL', title: 'WL', has: false },
+    { id: 'PL1', title: 'PL1', has: true },
+  ]);
+});
+
+it('reads suggestions, and nothing from a page of anything else', () => {
+  expect(
+    parseSuggestions(
+      '["linear a",[["linear actuator",0,[512]],["linear algebra",0]],{"k":1}]'
+    )
+  ).toEqual(['linear actuator', 'linear algebra']);
+  expect(parseSuggestions('<html>')).toEqual([]);
 });

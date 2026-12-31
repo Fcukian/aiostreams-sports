@@ -4,6 +4,8 @@ import React from 'react';
 import {
   BiAlbum,
   BiBroadcast,
+  BiChevronDown,
+  BiChevronUp,
   BiHeart,
   BiListMinus,
   BiListPlus,
@@ -16,21 +18,32 @@ import {
 import { Button } from '@aiostreams/ui/button';
 import { Modal } from '@aiostreams/ui/modal';
 import { TextInput } from '@aiostreams/ui/text-input';
+import { MenuOption } from '@/components/menu-option';
 import { navigate, to } from '@/lib/paths';
 import { createLive, useLive } from '@/lib/live-value';
 import {
   useLiked,
   useLikedIds,
   useMusicLibrary,
+  useIsOwn,
   useOwnPlaylists,
 } from './library';
 import type { MusicItem } from './parse';
-import { dropSong, lineUp, playSongs, useIsPlaying } from './queue';
+import {
+  dropSong,
+  lineUp,
+  playSongs,
+  shiftSong,
+  useIsPlaying,
+  useQueue,
+} from './queue';
 
 interface Asked {
   song: MusicItem;
   /** The playlist it was listed in. */
   playlist?: string;
+  /** The rest of that playlist, in order. */
+  among?: MusicItem[];
   /** Listed among what comes next. */
   queued?: boolean;
   /** Picking a playlist for it. */
@@ -40,28 +53,6 @@ interface Asked {
 const asked = createLive<Asked | null>(null);
 export const openSongMenu = (what: Asked) => asked.set(what);
 export const useSongMenuOpen = () => !!useLive(asked);
-
-function Option({
-  icon,
-  onPress,
-  children,
-}: {
-  icon: React.ReactNode;
-  onPress(): void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      data-ui="song-option"
-      onClick={onPress}
-      className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-start transition-colors hover:bg-white/10 focus-visible:bg-white/10 [&_svg]:size-5 [&_svg]:flex-none"
-    >
-      {icon}
-      <span className="min-w-0 truncate">{children}</span>
-    </button>
-  );
-}
 
 export function SongMenu() {
   const now = useLive(asked);
@@ -91,12 +82,20 @@ export function SongMenu() {
   );
 }
 
-function Options({ song, playlist, queued }: Asked) {
+function Options({ song, playlist, among = [], queued }: Asked) {
   const library = useMusicLibrary();
   const liked = useLiked()(song);
   const likedIds = useLikedIds();
   const playing = useIsPlaying()(song);
   const { by, album } = song;
+  const queue = useQueue();
+  const ahead = queued && queue ? queue.songs.slice(queue.at + 1) : [];
+  const turn = ahead.findIndex((other) => other.id === song.id);
+  // Only one's own playlists say where in them a song is, to move it by.
+  const place = among.findIndex((other) => other.id === song.id);
+  const own = useIsOwn(playlist ?? '', song.id);
+  const above = among[place - 1];
+  const below = place < 0 ? undefined : among[place + 1];
   const act = (run: () => void) => () => {
     asked.set(null);
     run();
@@ -104,65 +103,104 @@ function Options({ song, playlist, queued }: Asked) {
   return (
     <div className="-mx-2">
       {!playing && (
-        <Option
+        <MenuOption
           icon={<BiRightIndent />}
           onPress={act(() => lineUp(song, 'next'))}
         >
           <Trans>Play next</Trans>
-        </Option>
+        </MenuOption>
       )}
       {!playing && !queued && (
-        <Option icon={<BiListPlus />} onPress={act(() => lineUp(song, 'last'))}>
+        <MenuOption
+          icon={<BiListPlus />}
+          onPress={act(() => lineUp(song, 'last'))}
+        >
           <Trans>Add to queue</Trans>
-        </Option>
+        </MenuOption>
       )}
       {library.signedIn && (
         <>
-          <Option
+          <MenuOption
             icon={liked ? <BiSolidHeart /> : <BiHeart />}
             onPress={act(() => void library.like(song, !liked, likedIds))}
           >
             {liked ? t`Remove from liked songs` : t`Like`}
-          </Option>
-          <Option
+          </MenuOption>
+          <MenuOption
             icon={<BiSolidPlaylist />}
             onPress={() => asked.set({ song, adding: true })}
           >
             <Trans>Add to playlist</Trans>
-          </Option>
+          </MenuOption>
         </>
       )}
-      <Option icon={<BiBroadcast />} onPress={act(() => playSongs([song]))}>
+      <MenuOption icon={<BiBroadcast />} onPress={act(() => playSongs([song]))}>
         <Trans>Start radio</Trans>
-      </Option>
+      </MenuOption>
       {by && (
-        <Option
+        <MenuOption
           icon={<BiUser />}
           onPress={act(() => navigate(to.music(undefined, { list: by.id })))}
         >
           <Trans>Go to artist</Trans>
-        </Option>
+        </MenuOption>
       )}
       {album && (
-        <Option
+        <MenuOption
           icon={<BiAlbum />}
           onPress={act(() => navigate(to.music(undefined, { list: album.id })))}
         >
           <Trans>Go to album</Trans>
-        </Option>
+        </MenuOption>
+      )}
+      {turn > 0 && (
+        // Stays open, to be pressed again.
+        <MenuOption
+          icon={<BiChevronUp />}
+          onPress={() => shiftSong(song.id, -1)}
+        >
+          <Trans>Move up</Trans>
+        </MenuOption>
+      )}
+      {turn >= 0 && turn < ahead.length - 1 && (
+        <MenuOption
+          icon={<BiChevronDown />}
+          onPress={() => shiftSong(song.id, 1)}
+        >
+          <Trans>Move down</Trans>
+        </MenuOption>
+      )}
+      {playlist && own && song.set && above?.set && (
+        <MenuOption
+          icon={<BiChevronUp />}
+          onPress={act(() => void library.move(playlist, song, above))}
+        >
+          <Trans>Move up</Trans>
+        </MenuOption>
+      )}
+      {playlist && own && song.set && below?.set && (
+        <MenuOption
+          icon={<BiChevronDown />}
+          onPress={act(() => void library.move(playlist, below, song))}
+        >
+          <Trans>Move down</Trans>
+        </MenuOption>
       )}
       {queued && !playing && (
-        <Option icon={<BiListMinus />} onPress={act(() => dropSong(song.id))}>
+        <MenuOption
+          icon={<BiListMinus />}
+          onPress={act(() => dropSong(song.id))}
+        >
           <Trans>Remove from queue</Trans>
-        </Option>
+        </MenuOption>
       )}
       {playlist && library.signedIn && (
-        <Option
+        <MenuOption
           icon={<BiListMinus />}
           onPress={act(() => void library.remove(playlist, song))}
         >
           <Trans>Remove from this playlist</Trans>
-        </Option>
+        </MenuOption>
       )}
     </div>
   );
@@ -199,7 +237,7 @@ function Playlists({ song }: { song: MusicItem }) {
       </div>
       <div className="-mx-2">
         {playlists.map((playlist) => (
-          <Option
+          <MenuOption
             key={playlist.id}
             icon={<BiSolidPlaylist />}
             onPress={() => {
@@ -208,7 +246,7 @@ function Playlists({ song }: { song: MusicItem }) {
             }}
           >
             {playlist.title}
-          </Option>
+          </MenuOption>
         ))}
       </div>
     </div>

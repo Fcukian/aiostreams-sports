@@ -56,7 +56,14 @@ const WEB_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
 /// The only parts of youtube.com the page may ask.
-const ASKED: &[&str] = &["/tv", "/s/", "/o/oauth2/", "/youtubei/v1/"];
+const ASKED: &[&str] = &[
+    "/tv",
+    "/s/",
+    "/o/oauth2/",
+    "/youtubei/v1/",
+    "/api/stats/",
+    "/complete/search?",
+];
 /// How much is kept around each `find`.
 const AROUND: usize = 400;
 
@@ -114,14 +121,24 @@ impl Ask {
                 }
                 request.send(body.as_str())
             }
-            None => agent
-                .get(&url)
-                .header("User-Agent", TV_AGENT)
-                .header("Referer", "https://www.youtube.com/tv")
-                .header("Accept-Language", "en-US")
-                // Without it Europe is sent to a consent page.
-                .header("Cookie", "SOCS=CAI")
-                .call(),
+            None => {
+                let mut request = agent
+                    .get(&url)
+                    .header("User-Agent", TV_AGENT)
+                    .header("Referer", "https://www.youtube.com/tv")
+                    .header("Accept-Language", "en-US")
+                    // Without it Europe is sent to a consent page.
+                    .header("Cookie", "SOCS=CAI");
+                // Of what is read, only the history needs to know whose it is.
+                if let Some(token) = self
+                    .token
+                    .as_ref()
+                    .filter(|_| !self.music && self.path.starts_with("/api/stats/"))
+                {
+                    request = request.header("Authorization", format!("Bearer {token}"));
+                }
+                request.call()
+            }
         }
         .map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
@@ -389,6 +406,8 @@ mod tests {
         };
         assert_eq!(url("/tv").as_deref(), Some("https://www.youtube.com/tv"));
         assert!(url("/youtubei/v1/browse?prettyPrint=false").is_some());
+        assert!(url("/api/stats/playback?docid=1").is_some());
+        assert!(url("/complete/search?q=cats").is_some());
         for path in ["/watch?v=1", "/tv@evil.com", "//evil.com/", "/s/../o", "tv"] {
             assert_eq!(url(path), None, "{path}");
         }

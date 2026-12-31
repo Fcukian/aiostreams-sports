@@ -27,6 +27,7 @@ import { asMade } from '@/lib/playback/original-audio';
 import { useYouTubeStream } from '@/lib/playback/stream';
 import { usePlayer } from '@/lib/playback/use-player';
 import type { EngineFactory } from '@/lib/playback/engine';
+import type { Chapter } from '@/lib/playback/chapters';
 import { linkProblem, parseLink } from '@/lib/playback/links';
 import {
   waitingText,
@@ -40,10 +41,20 @@ import { PlayerControls } from '@/features/player/controls';
 import { Cover } from '@/features/player/cover';
 import { PlayerFailure } from '@/features/player/failure';
 import { asksFirst, countPlayedOn } from '@/features/player/next-episode';
+import {
+  report,
+  noteLeft,
+  resumeAt,
+  tellsYouTube,
+  watchedOf,
+} from '@/features/youtube/history';
+import { TubeButtons } from '@/features/youtube/player-buttons';
+import { useTubeAccount } from '@/features/youtube/account';
 import { Opening } from '@/features/youtube/opening';
 import { Recommended } from '@/features/youtube/recommended';
 import { UpNextScreen } from '@/features/youtube/up-next-screen';
-import { playsOn, useTubeNext } from '@/features/youtube/up-next';
+import { openChannel, playsOn, useTubeNext } from '@/features/youtube/up-next';
+import { known } from '@/features/youtube/run';
 import { MiniPlayer } from '@/features/player/mini-player';
 import {
   pageEngines,
@@ -207,6 +218,35 @@ function WaitingCover({
 const UNATTENDED = 20;
 /** Times a YouTube link that failed is asked for again before saying so. */
 const ATTEMPTS = 2;
+/** How often where it is gets kept, for another device to carry on from. */
+const KEEP_MS = 60_000;
+
+/** Keeps where a video from the YouTube page is, and tells the account of it. */
+function useWatching(id: string, on: boolean) {
+  const { client, user } = useSession();
+  const userId = user.Id!;
+  const signedIn = !!useTubeAccount().data;
+  const now = React.useRef({ ms: 0, lengthMs: 0, kept: Date.now() });
+  const reports = on && signedIn && tellsYouTube(userId);
+  const reporter = React.useMemo(
+    () => (reports ? report(client, userId, id) : undefined),
+    [client, userId, id, reports]
+  );
+  const keep = React.useCallback(() => {
+    const { ms, lengthMs } = now.current;
+    now.current.kept = Date.now();
+    // What is live has no place to go back to.
+    if (on && !known(id)?.live) noteLeft(userId, id, ms, lengthMs);
+  }, [on, userId, id]);
+  React.useEffect(() => () => reporter?.stop(), [reporter]);
+  React.useEffect(() => keep, [keep]);
+  return (ms: number, lengthMs: number) => {
+    now.current.ms = ms;
+    now.current.lengthMs = lengthMs;
+    reporter?.playing(ms, lengthMs);
+    if (Date.now() - now.current.kept > KEEP_MS) keep();
+  };
+}
 
 function YouTubeLink({
   id,
@@ -221,11 +261,26 @@ function YouTubeLink({
   on: boolean;
 }) {
   // A link that stops playing is asked for again, and carries on from there.
-  const [attempt, setAttempt] = React.useState({ n: 0, at: 0 });
+  const { user } = useSession();
+  const [attempt, setAttempt] = React.useState(() => ({
+    n: 0,
+    at: on ? resumeAt(watchedOf(user.Id!, id), known(id)) : 0,
+  }));
+  const onProgress = useWatching(id, on);
   const stream = useYouTubeStream(id, attempt.n);
   const { prefs } = usePlaybackPrefs();
-  const { next, previous, about, picture, suggested, loading, play } =
-    useTubeNext(id, on);
+  const {
+    next,
+    previous,
+    about,
+    picture,
+    suggested,
+    forYou,
+    watch,
+    loading,
+    play,
+  } = useTubeNext(id, on);
+  const channel = watch?.channel;
   const [ended, setEnded] = React.useState(false);
   const over = ended && !next && !loading;
   const stop = useLatest(view.stop);
@@ -307,7 +362,23 @@ function YouTubeLink({
       caption={about}
       onAgain={(at) => setAttempt(({ n }) => ({ n: n + 1, at }))}
       tries={ATTEMPTS - attempt.n}
-      over={<Recommended items={suggested} onPlay={play} />}
+      over={
+        <Recommended
+          id={id}
+          items={suggested}
+          forYou={forYou}
+          channel={channel}
+          onPlay={play}
+        />
+      }
+      chapters={watch?.chapters}
+      extra={
+        on && <TubeButtons id={id} name={name} about={about} watch={watch} />
+      }
+      onCaption={
+        channel ? () => openChannel(channel.id, channel.name) : undefined
+      }
+      onProgress={onProgress}
       name={name}
       url={stream.data.url}
       youTube={stream.data}
@@ -564,6 +635,12 @@ interface LinkPlayerProps {
   onAgain?(positionMs: number): void;
   /** How often it still does so by itself. */
   tries?: number;
+  chapters?: Chapter[];
+  /** Buttons of its own. */
+  extra?: React.ReactNode;
+  onCaption?: () => void;
+  /** Told where it is as it plays. */
+  onProgress?(positionMs: number, durationMs: number): void;
 }
 
 function LinkPlayer(props: LinkPlayerProps) {
@@ -596,6 +673,10 @@ function PlayedLink({
   caption,
   onAgain,
   tries = 0,
+  chapters,
+  extra,
+  onCaption,
+  onProgress,
   prefs,
 }: LinkPlayerProps & { prefs: PlaybackPrefs }) {
   const { client } = useSession();
@@ -629,10 +710,20 @@ function PlayedLink({
     prefs,
     subtitleStyle,
     stream,
+    chapters,
     // Reading ahead for pictures would fetch the release out of order.
     thumbnails: stream ? false : undefined,
   });
   const position = useLatest(() => player.playhead.positionMs);
+  const { playhead } = player;
+  const progress = useLatest(() => {
+    const { started, durationMs } = player.state;
+    if (started && durationMs) onProgress?.(playhead.positionMs, durationMs);
+  });
+  React.useEffect(
+    () => playhead.subscribe(() => progress.current()),
+    [playhead, progress]
+  );
   React.useEffect(
     () => stream?.onCorrupt(() => onReload?.(position.current())),
     [stream, onReload, position]
@@ -691,6 +782,8 @@ function PlayedLink({
                 steps={onNext || onPrevious ? 'playlist' : undefined}
                 caption={caption || undefined}
                 pauseScreens={!cover}
+                extra={extra}
+                onCaption={onCaption}
               />
               {over}
             </>

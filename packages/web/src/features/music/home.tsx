@@ -2,6 +2,7 @@ import { t } from '@lingui/core/macro';
 import React from 'react';
 import { BiSolidHeart } from 'react-icons/bi';
 import { MediaRow } from '@/components/media/media-row';
+import { FilterChipButton } from '@/features/youtube/filters';
 import {
   MusicCard,
   More,
@@ -164,6 +165,7 @@ export function Home() {
           ))}
         </div>
       )}
+      <MoodChips />
       {picked.length > 0 && (
         <SongColumns
           id="music-picks"
@@ -215,18 +217,47 @@ export function Home() {
       )}
       <ChartRow chart="chart:songs" title={titles['chart:songs']} name="home" />
       <ChartRow chart="new:albums" title={titles['new:albums']} name="home" />
-      {/* Everyone's page, until there is something to go by. */}
-      {!known && taste.ready && <Everyones />}
+      {/* Everyone's page, all of it until there is something to go by. */}
+      {taste.ready && <Everyones most={known ? SEASONAL : undefined} />}
     </>
   );
 }
 
-function Everyones() {
+/** What YouTube Music puts first for everyone, such as what a season brings. */
+const SEASONAL = 4;
+const PODCASTS = /podcast/i;
+
+/** What Home can be narrowed to, as its chips are named. */
+export function useMoodChips() {
+  const { signedIn } = useMusicLibrary();
+  const chips = useMusicList(HOME, signedIn).data?.pages[0]?.chips ?? [];
+  return chips.filter(({ title }) => !PODCASTS.test(title));
+}
+
+function MoodChips() {
+  const chips = useMoodChips();
+  if (!chips.length) return null;
+  return (
+    <div data-ui="music-moods" data-nav-group className="flex flex-wrap gap-2">
+      {chips.map(({ title, params }) => (
+        <FilterChipButton
+          key={title}
+          onClick={() => 'id' in HOME && openList(HOME.id, params)}
+        >
+          {title}
+        </FilterChipButton>
+      ))}
+    </div>
+  );
+}
+
+function Everyones({ most }: { most?: number }) {
   const { signedIn } = useMusicLibrary();
   const list = useMusicList(HOME, signedIn);
   const rows = (list.data?.pages ?? [])
     .flatMap((page) => page.rows)
-    .filter((row) => !row.items.every((item) => item.video));
+    .filter((row) => !row.items.every((item) => item.video))
+    .slice(0, most);
   return <Rows rows={rows} name="everyone" />;
 }
 

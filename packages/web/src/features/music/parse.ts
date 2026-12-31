@@ -1,4 +1,5 @@
 import {
+  allOf as everyOf,
   at,
   isObject,
   list,
@@ -32,6 +33,8 @@ export interface MusicItem {
   /** The clip made for it, and what it was listed as before it was swapped. */
   clip?: string;
   from?: string;
+  /** Its place in a playlist, which moving it there goes by. */
+  set?: string;
   /** A colour of its own, as moods and genres have. */
   colour?: string;
 }
@@ -61,6 +64,12 @@ export interface MusicList {
   radio?: string;
   /** What is written about it. */
   words?: string;
+  /** What saving an album goes by, as its songs in a playlist. */
+  songsList?: string;
+  /** Whom subscribing to an artist follows. */
+  channel?: string;
+  /** What its page can be narrowed to, such as a mood. */
+  chips?: { title: string; params: string }[];
   /** What the answer was made of, where nothing in it could be read. */
   unread?: string;
 }
@@ -205,6 +214,7 @@ function rowOf(node: Json): MusicItem | undefined {
     lines,
     picture: picture(node.thumbnail),
     length,
+    set: string(at(node, 'playlistItemData', 'playlistSetVideoId')),
     ...linksOf(...columns.slice(1)),
   };
 }
@@ -286,6 +296,27 @@ const colourOf = (value: unknown) =>
     ? `#${(value & 0xffffff).toString(16).padStart(6, '0')}`
     : undefined;
 
+/** An album's songs as a playlist, which is what its library keeps. */
+function songsListIn(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    for (const each of value) {
+      const found = songsListIn(each);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!isObject(value)) return undefined;
+  const id = string(value.playlistId);
+  return id?.startsWith('OLAK5uy') ? id : songsListIn(Object.values(value));
+}
+
+/** What is searched for most that starts as what is typed. */
+export function parseMusicSuggestions(answer: unknown): string[] {
+  return everyOf(answer, 'searchSuggestionRenderer')
+    .map((each) => textOf(each.suggestion))
+    .filter(Boolean);
+}
+
 export function parseMusic(answer: unknown): MusicList {
   const page: MusicList = { rows: [] };
   let artist = '';
@@ -320,6 +351,9 @@ export function parseMusic(answer: unknown): MusicList {
         .filter(Boolean)
         .join(' • ') || undefined;
     page.picture = picture(node.thumbnail);
+    page.channel = string(
+      at(node, 'subscriptionButton', 'subscribeButtonRenderer', 'channelId')
+    );
     artist = textOf(node.straplineTextOne);
     page.by = linksOf(node.straplineTextOne).by;
     page.words =
@@ -351,7 +385,13 @@ export function parseMusic(answer: unknown): MusicList {
       else if (key === 'musicTwoRowItemRenderer') add(row, cardOf(node));
       else if (key === 'musicResponsiveListItemRenderer') add(row, rowOf(node));
       else if (key === 'playlistPanelVideoRenderer') add(row, panelOf(node));
-      else if (key === 'musicNavigationButtonRenderer') {
+      else if (key === 'chipCloudChipRenderer') {
+        const title = textOf(node.text);
+        const params = string(
+          at(node, 'navigationEndpoint', 'browseEndpoint', 'params')
+        );
+        if (title && params) (page.chips ??= []).push({ title, params });
+      } else if (key === 'musicNavigationButtonRenderer') {
         const opened = opens(node.clickCommand);
         const title = textOf(node.buttonText);
         const colour = colourOf(at(node, 'solid', 'leftStripeColor'));
@@ -404,6 +444,7 @@ export function parseMusic(answer: unknown): MusicList {
     if (artist && !item.lines.length) item.lines = [artist];
   }
   if (!page.rows.length) page.unread = namesIn(answer);
+  page.songsList = songsListIn(answer);
   return page;
 }
 
@@ -412,22 +453,25 @@ export function musicFrom(page: TubePage): MusicList {
   return {
     rows: page.rows.map((row) => ({
       title: row.title,
-      items: row.items.map(({ kind, id, title, lines, picture, length }) => ({
-        kind:
-          kind === 'video'
-            ? 'song'
-            : kind === 'channel'
-              ? 'artist'
-              : id.startsWith('MPREb')
-                ? 'album'
-                : 'playlist',
-        id,
-        title,
-        // Who it is by; the rest is YouTube's count of views.
-        lines: kind === 'video' ? lines.slice(0, 1) : lines,
-        picture,
-        length,
-      })),
+      items: row.items.map(
+        ({ kind, id, title, lines, picture, length, set }) => ({
+          kind:
+            kind === 'video'
+              ? 'song'
+              : kind === 'channel'
+                ? 'artist'
+                : id.startsWith('MPREb')
+                  ? 'album'
+                  : 'playlist',
+          id,
+          title,
+          // Who it is by; the rest is YouTube's count of views.
+          lines: kind === 'video' ? lines.slice(0, 1) : lines,
+          picture,
+          length,
+          ...(set && { set }),
+        })
+      ),
     })),
     more: page.more ?? page.rows.findLast((row) => row.more)?.more,
     unread: page.unread,
