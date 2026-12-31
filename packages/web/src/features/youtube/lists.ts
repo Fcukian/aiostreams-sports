@@ -9,6 +9,7 @@ import {
   parseChannel,
   parseOrders,
   parsePage,
+  type TubeItem,
   type TubePage,
   type TubePart,
 } from './parse';
@@ -31,12 +32,16 @@ const VIEW_IDS: Record<TubeView, string> = {
   history: 'FEhistory',
 };
 const VIDEOS_PART = 'EgZ2aWRlb3PyBgQKAjoA';
+/** What is searched for on a channel's own page. */
+export const SEARCH_PART = 'EgZzZWFyY2jyBgQKAloA';
+/** A playlist's screens, past which it is long enough. */
+const MOST_SCREENS = 20;
 /* eslint-enable lingui/no-unlocalized-strings */
 
 export type TubeList =
   | { search: string; params?: string }
   /** One of a channel's lists, in the order it comes in unless another is asked for. */
-  | { channel: string; ask: string; order?: string }
+  | { channel: string; ask: string; order?: string; find?: string }
   /** A channel, playlist or one of YouTube's own lists. */
   | { id: string; params?: string };
 
@@ -84,11 +89,13 @@ export function useTubeList(list: TubeList | undefined) {
       pageParam,
     }): Promise<TubePage & { orders?: TubePart[] }> => {
       if ('channel' in list!) {
-        const { channel, ask, order } = list;
+        const { channel, ask, order, find } = list;
         const token = pageParam ?? order;
         const answer = await askSite(
           'browse',
-          token ? { continuation: token } : { browseId: channel, params: ask }
+          token
+            ? { continuation: token }
+            : { browseId: channel, params: ask, query: find }
         );
         // Its other lists are the page's to offer.
         return { ...parsePage(answer), tabs: [], orders: parseOrders(answer) };
@@ -112,6 +119,24 @@ export function useTubeList(list: TubeList | undefined) {
     // Asked for again by hand, as a refusal isn't mended by asking at once.
     retry: (count, error) => count < 1 && !(error instanceof SignedOutError),
   });
+}
+
+/** Every video of a playlist, for playing all of it in any order. */
+export function useWholeList() {
+  const askTubePage = useAskTube();
+  return async (id: string): Promise<TubeItem[]> => {
+    const all = new Map<string, TubeItem>();
+    let body: object | undefined = { browseId: id };
+    for (let n = 0; body && n < MOST_SCREENS; n++) {
+      const page: TubePage = await askTubePage('browse', body);
+      const before = all.size;
+      for (const item of page.rows.flatMap((row) => row.items))
+        if (item.kind === 'video' && !all.has(item.id)) all.set(item.id, item);
+      const more = page.more ?? page.rows.findLast((row) => row.more)?.more;
+      body = more && all.size > before ? { continuation: more } : undefined;
+    }
+    return [...all.values()];
+  };
 }
 
 /** What follows a row's first cards, once they are nearly through. */

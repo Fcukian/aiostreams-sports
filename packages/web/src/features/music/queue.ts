@@ -137,6 +137,14 @@ export function lineUp(song: MusicItem, where: 'next' | 'last'): void {
   });
 }
 
+/** Lines up several, in their order. */
+export function lineUpAll(songs: MusicItem[], where: 'next' | 'last'): void {
+  const only = songs.filter((song) => song.kind === 'song');
+  if (!queue.get()) return void playSongs(only);
+  for (const song of where === 'next' ? [...only].reverse() : only)
+    lineUp(song, where);
+}
+
 export function dropSong(id: string): void {
   const now = queue.get();
   const playing = now?.songs[now.at];

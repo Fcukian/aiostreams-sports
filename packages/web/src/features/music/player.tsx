@@ -15,6 +15,7 @@ import { useNowPlaying } from '@/lib/playback/now-playing';
 import { canPlayOn, isMusic, usePlayback } from '@/lib/playback/session';
 import { usePlayer } from '@/lib/playback/use-player';
 import { useLatest } from '@/hooks/use-latest';
+import { ListMenu } from './list-menu';
 import { SongMenu, useSongMenuOpen } from './menu';
 import type { MusicItem } from './parse';
 import { report, useTellsYouTube } from '@/features/youtube/history';
@@ -96,6 +97,7 @@ export function MusicHost() {
         <Song key={playback.request} song={queue.songs[queue.at]} />
       )}
       <SongMenu />
+      <ListMenu />
     </>
   );
 }

@@ -5,7 +5,12 @@ import { useSession } from '@/lib/jellyfin/session';
 import { createLive, useLive } from '@/lib/live-value';
 import { toast } from '@/lib/toast';
 import { askTube, useTubeAccount } from './account';
-import { parseOwnPlaylists, subscribedIn, type Rating } from './parse';
+import {
+  parseOwnPlaylists,
+  subscribedIn,
+  type Rating,
+  type TubeItem,
+} from './parse';
 
 /* What a profile changes on its own YouTube account. */
 
@@ -103,6 +108,55 @@ export function useTubeLibrary() {
             refresh(`VL${plainId(playlist)}`);
           },
           t`Removed`
+        ),
+      rename: (playlist: string, title: string) =>
+        orSay(
+          async () => {
+            await edit(playlist, {
+              action: 'ACTION_SET_PLAYLIST_NAME',
+              playlistName: title,
+            });
+            refresh('FEplaylist_aggregation');
+          },
+          t`Renamed`
+        ),
+      erase: (playlist: string) =>
+        orSay(
+          async () => {
+            await send('playlist/delete', { playlistId: plainId(playlist) });
+            refresh('FEplaylist_aggregation');
+          },
+          t`Playlist deleted`
+        ),
+      /** Puts one video of a playlist before another of it. */
+      move: (playlist: string, item: TubeItem, before: TubeItem) =>
+        orSay(async () => {
+          await edit(playlist, {
+            action: 'ACTION_MOVE_VIDEO_BEFORE',
+            setVideoId: item.set,
+            movedSetVideoIdSuccessor: before.set,
+          });
+          refresh(`VL${plainId(playlist)}`);
+        }),
+      /** What a card's own menu says of it. */
+      say: (tokens: string[]) =>
+        send('feedback', {
+          feedbackTokens: tokens,
+          isFeedbackTokenUnencrypted: false,
+          shouldMerge: false,
+        }),
+      /** Takes one off the account's history. */
+      unwatch: (tokens: string[]) =>
+        orSay(
+          async () => {
+            await send('feedback', {
+              feedbackTokens: tokens,
+              isFeedbackTokenUnencrypted: false,
+              shouldMerge: false,
+            });
+            refresh('FEhistory');
+          },
+          t`Removed from your history`
         ),
       create: (title: string, videoId: string) =>
         orSay(

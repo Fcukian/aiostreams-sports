@@ -11,6 +11,7 @@ import { navigate, to } from '@/lib/paths';
 import { toast } from '@/lib/toast';
 import { openNowPlaying } from './bar';
 import { MIX } from './lists';
+import { openListMenu } from './list-menu';
 import { openSongMenu } from './menu';
 import { Art, SongRow } from './parts';
 import { parseMusic, type MusicItem, type MusicRow } from './parse';
@@ -77,7 +78,12 @@ export function MusicCard({
 }) {
   const round = item.kind === 'artist';
   const song = item.kind === 'song';
-  const hold = useHold(song ? () => openSongMenu({ song: item }) : undefined);
+  const menu = song
+    ? () => openSongMenu({ song: item })
+    : item.kind === 'album' || item.kind === 'playlist'
+      ? () => openListMenu(item)
+      : undefined;
+  const hold = useHold(menu);
   return (
     <div className="group relative">
       <button
@@ -87,9 +93,9 @@ export function MusicCard({
         onClick={() => open(item, replace)}
         {...hold}
         onContextMenu={(e) => {
-          if (!song) return;
+          if (!menu) return;
           e.preventDefault();
-          openSongMenu({ song: item });
+          menu();
         }}
         className={cn('block w-full', round ? 'text-center' : 'text-start')}
       >

@@ -140,6 +140,9 @@ pub enum Inbound {
     YoutubeResolve {
         request: String,
         id: String,
+        /// The tallest picture worth having, where more than 1080 lines are.
+        #[serde(default)]
+        height: Option<u32>,
     },
     /// A question for YouTube's own API, answered with `youtube-answer` carrying the same `request`.
     YoutubeAsk {

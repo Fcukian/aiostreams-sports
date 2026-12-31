@@ -36,7 +36,9 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.metadata.Chapter
@@ -99,7 +101,11 @@ class ExoEngine(private val context: Context) : Engine {
     private val audio = AudioOutput()
     private val tracks = ExoTracks()
     private val events = Events()
-    private val selector = object : DefaultTrackSelector(context) {
+    // Starts on the best picture there is, and gives way only once a connection can't keep up.
+    private val selector = object : DefaultTrackSelector(
+        context,
+        AdaptiveTrackSelection.Factory(RISE_AFTER_MS, FALL_BELOW_MS, KEEP_MS, BANDWIDTH_USED),
+    ) {
         /** Media3 seeks the playing file when the output changes, and throws if there is none. */
         @Volatile
         var tracksKnown = false
@@ -116,6 +122,7 @@ class ExoEngine(private val context: Context) : Engine {
     private val sources = DefaultMediaSourceFactory(data, Extractors(Reading())).setLoadErrorHandlingPolicy(loadErrors)
     private val player = ExoPlayer.Builder(context, Renderers(context, audio), sources)
         .setTrackSelector(selector)
+        .setBandwidthMeter(DefaultBandwidthMeter.Builder(context).setInitialBitrateEstimate(FIRST_GUESS_BPS).build())
         // The app keeps audio focus and pauses for noise itself.
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
         .setHandleAudioBecomingNoisy(false)
@@ -837,5 +844,13 @@ class ExoEngine(private val context: Context) : Engine {
         const val VOLUME_MAX = 130.0
         const val LANDING_MS = 10_000.0
         const val SKIP_REACTION_MS = 2_000.0
+
+        /** Enough for any picture, until the connection has been measured. */
+        const val FIRST_GUESS_BPS = 60_000_000L
+        const val RISE_AFTER_MS = 5_000
+        /** With this much read ahead a slow spell is waited out. */
+        const val FALL_BELOW_MS = 25_000
+        const val KEEP_MS = 25_000
+        const val BANDWIDTH_USED = 0.95f
     }
 }

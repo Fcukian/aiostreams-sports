@@ -90,6 +90,21 @@ export async function albumOf(item: MusicItem): Promise<string | undefined> {
   return matchOf(item, albums)?.id;
 }
 
+/** A channel as an artist, where that is what YouTube Music has it as. */
+export async function artistOf(
+  id: string,
+  name: string
+): Promise<MusicItem | null> {
+  const page = parseMusic(
+    await askMusic('search', { query: name, params: SEARCH_KINDS.artists })
+  );
+  return (
+    page.rows
+      .flatMap((row) => row.items)
+      .find((item) => item.kind === 'artist' && item.id === id) ?? null
+  );
+}
+
 /** The clip made for a song, where there is one. */
 export async function videoOf(song: MusicItem): Promise<string | null> {
   if (song.clip) return song.clip;

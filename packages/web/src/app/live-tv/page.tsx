@@ -69,6 +69,7 @@ import { settings, useSetting, type GuideSize } from '@/lib/settings';
 import { tvLayout } from '@/lib/device';
 import { pageRtl } from '@/lib/direction';
 import { useFeature } from '@/lib/jellyfin/server-info';
+import { usePageShown } from '@/lib/page-shown';
 
 const WIDE = '(min-width: 1024px)';
 const OWN_GROUPS = new Set([FAVOURITES, RECENT, ALL]);
@@ -85,6 +86,35 @@ const PAGE = cn(
   PAGE_TOP,
   FIT_WINDOW
 );
+
+/**
+ * Drawn smaller than it is laid out, the page has room below it that a browser
+ * bringing something into view would scroll to; clipped, there is none.
+ */
+const PINNED = cn(
+  'overflow-hidden supports-[overflow:clip]:overflow-clip',
+  FIT_WINDOW
+);
+
+/** Puts back whatever still moved the page, whose lists scroll in it. */
+function usePinned(root: React.RefObject<HTMLElement | null>) {
+  const shown = usePageShown();
+  React.useEffect(() => {
+    if (!shown) return;
+    const back = (box: Element | null) => {
+      if (!box || !root.current || !box.contains(root.current)) return;
+      if (box.scrollTop) box.scrollTop = 0;
+      if (box.scrollLeft) box.scrollLeft = 0;
+    };
+    const onScroll = ({ target }: Event) =>
+      back(target instanceof Element ? target : document.scrollingElement);
+    for (let box: Element | null = root.current; box; box = box.parentElement)
+      back(box);
+    // Caught on its way down, as a box's own scroll goes no further up.
+    document.addEventListener('scroll', onScroll, true);
+    return () => document.removeEventListener('scroll', onScroll, true);
+  });
+}
 
 /** The width a TV's page is laid out at, and Live TV at each size. */
 const TV_WIDTH = 1280;
@@ -254,6 +284,7 @@ export function LiveTvPage({
   };
   // A page kept for Back can be another Live TV.
   const root = React.useRef<HTMLDivElement>(null);
+  usePinned(root);
   const find = (selector: string) =>
     root.current?.querySelector<HTMLElement>(selector) ?? null;
   const channelsBox = () => find('[data-ui=guide], [data-ui=channel-list]');
@@ -547,7 +578,7 @@ export function LiveTvPage({
   if (guide) {
     const programme = programmeAt(shownProgrammes, at);
     return (
-      <div className={cn('overflow-hidden', FIT_WINDOW)}>
+      <div className={PINNED}>
         <div
           ref={root}
           data-ui="live-tv"
@@ -660,7 +691,7 @@ export function LiveTvPage({
   );
 
   return (
-    <div className={cn('overflow-hidden', FIT_WINDOW)}>
+    <div className={PINNED}>
       <div
         ref={root}
         data-ui="live-tv"

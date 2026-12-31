@@ -317,7 +317,12 @@ export interface Host {
   downloads?: DownloadsHost;
   fetchFile?: FetchPastCors;
   /** A YouTube video's stream, which only plays from the address that asked. */
-  resolveYouTube?(id: string, skip?: number): Promise<YouTubeStream | null>;
+  resolveYouTube?(
+    id: string,
+    skip?: number,
+    /** The tallest picture worth having, where it is watched. */
+    height?: number
+  ): Promise<YouTubeStream | null>;
   askYouTube?(
     question: YouTubeQuestion
   ): Promise<{ status: number; body: string }>;

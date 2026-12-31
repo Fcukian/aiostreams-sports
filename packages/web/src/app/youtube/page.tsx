@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiArrowBack, BiUser, BiUserCircle } from 'react-icons/bi';
+import { BiArrowBack, BiShow, BiUser, BiUserCircle } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { Modal } from '@aiostreams/ui/modal';
 import { Skeleton } from '@aiostreams/ui/skeleton';
@@ -9,6 +9,7 @@ import { Switch } from '@aiostreams/ui/switch';
 import { BarButton, FilterChip } from '@/components/filter-bar';
 import { ListEnd, NothingHere } from '@/components/list-end';
 import { MediaRow } from '@/components/media/media-row';
+import { MenuOption } from '@/components/menu-option';
 import { PillTabs } from '@/components/pill-tabs';
 import { QrCode } from '@/components/qr-code';
 import { PageBody, PageHeader } from '@/components/shell/page';
@@ -32,7 +33,19 @@ import {
 import { TubeCard } from '@/features/youtube/card';
 import { Channel } from '@/features/youtube/channel';
 import { FilterChipButton, SearchFilters } from '@/features/youtube/filters';
-import { setTellsYouTube, useTellsYouTube } from '@/features/youtube/history';
+import { channelsWithNew } from '@/features/youtube/fresh';
+import {
+  showChannel,
+  showVideos,
+  useHidden,
+  useWanted,
+} from '@/features/youtube/hidden';
+import {
+  setTellsYouTube,
+  useTellsYouTube,
+  useWatched,
+} from '@/features/youtube/history';
+import { PlaylistActions } from '@/features/youtube/playlist-actions';
 import {
   filterParams,
   filtersFrom,
@@ -55,7 +68,18 @@ function open(item: TubeItem, list?: TubeItem[]) {
   else navigate(to.youTube(undefined, { list: item.id, name: item.title }));
 }
 
-function Shelf({ row, id }: { row: TubeRow; id: string }) {
+function Shelf({
+  row,
+  id,
+  kept,
+  history,
+}: {
+  row: TubeRow;
+  id: string;
+  /** Leaves out what the profile asked not to see. */
+  kept(items: TubeItem[]): TubeItem[];
+  history: boolean;
+}) {
   const [wanted, setWanted] = React.useState(false);
   const more = useRowMore(row.more, wanted);
   const items = React.useMemo(() => {
@@ -77,20 +101,54 @@ function Shelf({ row, id }: { row: TubeRow; id: string }) {
           void more.fetchNextPage();
       }}
     >
-      {items.map((item) => (
-        <TubeCard key={item.id} item={item} onOpen={() => open(item)} />
+      {kept(items).map((item) => (
+        <TubeCard
+          key={item.id}
+          item={item}
+          history={history}
+          onOpen={() => open(item)}
+        />
       ))}
     </MediaRow>
   );
 }
 
-function List({ list, name }: { list: TubeList; name: string }) {
+const viewId = (view: TubeView) => {
+  const list = viewList(view);
+  return 'id' in list ? list.id : '';
+};
+
+function List({
+  list,
+  name,
+  title,
+}: {
+  list: TubeList;
+  name: string;
+  /** A playlist's own name. */
+  title?: string;
+}) {
   const [within, setWithin] = React.useState<TubeList>();
   const whole = useTubeList(list);
   const part = useTubeList(within);
   const shown = within ? part : whole;
   const tabs = whole.data?.pages[0]?.tabs ?? [];
-  const rows = shown.data?.pages.flatMap((page) => page.rows) ?? [];
+  const id = 'id' in list ? list.id : '';
+  // What YouTube picks, as against what was asked for by name.
+  const picked = id === viewId('home') || id.startsWith('FEtopics');
+  const wanted = useWanted();
+  const kept = (items: TubeItem[]) => (picked ? items.filter(wanted) : items);
+  const watched = useWatched(useSession().user.Id!);
+  const rows = (shown.data?.pages.flatMap((page) => page.rows) ?? [])
+    .map((row) => ({ ...row, items: kept(row.items) }))
+    .filter((row) => row.items.length);
+  const history = id === viewId('history');
+  const news = channelsWithNew(
+    (whole.data?.pages ?? []).flatMap((page) =>
+      page.rows.flatMap((row) => row.items)
+    ),
+    (video) => !!watched[video]
+  );
   const titled = rows.filter((row) => row.title);
   const rest: TubeItem[] = [];
   const seen = new Set<string>();
@@ -116,7 +174,7 @@ function List({ list, name }: { list: TubeList; name: string }) {
     } else if (gridMore && !gridWanted) setGridWanted(true);
     else if (grid.hasNextPage && !grid.isFetching) void grid.fetchNextPage();
   };
-  const playlist = 'id' in list && list.id.startsWith('VL') ? rest : undefined;
+  const playlist = id.startsWith('VL') ? rest : undefined;
   const picker = tabs.length > 1 && (
     <FilterChip
       name="within"
@@ -127,6 +185,7 @@ function List({ list, name }: { list: TubeList; name: string }) {
           options: tabs.map((tab, i) => ({
             value: i ? String(i) : WHOLE,
             label: tab.title,
+            note: news.has(tab.title) ? t`New` : undefined,
           })),
         },
       ]}
@@ -171,19 +230,29 @@ function List({ list, name }: { list: TubeList; name: string }) {
       ) : (
         <>
           {titled.map((row, i) => (
-            <Shelf key={`${i}-${row.title}`} row={row} id={`${name}-${i}`} />
+            <Shelf
+              key={`${i}-${row.title}`}
+              row={row}
+              id={`${name}-${i}`}
+              kept={kept}
+              history={history}
+            />
           ))}
+          {playlist && (
+            <PlaylistActions id={id} name={title ?? ''} items={rest} />
+          )}
           {!!rest.length && (
-            <div className={GRID} data-nav-start={!titled.length || undefined}>
+            <div
+              className={GRID}
+              data-nav-start={(!titled.length && !playlist) || undefined}
+            >
               {rest.map((item) => (
                 <TubeCard
                   key={item.id}
                   item={item}
-                  playlist={
-                    'id' in list && list.id.startsWith('VL')
-                      ? list.id
-                      : undefined
-                  }
+                  playlist={playlist && id}
+                  among={playlist}
+                  history={history}
                   onOpen={() => open(item, playlist)}
                 />
               ))}
@@ -279,6 +348,7 @@ function AccountButton({ name }: { name?: string }) {
   const signOut = useSignOut();
   const userId = useSession().user.Id!;
   const tells = useTellsYouTube(userId);
+  const hidden = useHidden(userId);
   const who = name ?? t`Your account`;
   return (
     <>
@@ -299,6 +369,32 @@ function AccountButton({ name }: { name?: string }) {
           value={tells}
           onValueChange={(on) => setTellsYouTube(userId, on)}
         />
+        {(hidden.channels.length > 0 || hidden.videos.length > 0) && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold">
+              <Trans>Not recommended here</Trans>
+            </h3>
+            <div className="-mx-2 max-h-48 overflow-y-auto">
+              {hidden.channels.map(({ id, name }) => (
+                <MenuOption
+                  key={id}
+                  icon={<BiShow />}
+                  onPress={() => showChannel(userId, id)}
+                >
+                  <Trans>Show {name} again</Trans>
+                </MenuOption>
+              ))}
+              {hidden.videos.length > 0 && (
+                <MenuOption
+                  icon={<BiShow />}
+                  onPress={() => showVideos(userId)}
+                >
+                  <Trans>Show hidden videos again</Trans>
+                </MenuOption>
+              )}
+            </div>
+          </div>
+        )}
         <p className="text-sm text-[--muted]">
           <Trans>
             Signing out does so on all this profile's devices. Other profiles
@@ -479,7 +575,12 @@ export function YouTubePage({
               ))}
             </div>
           )}
-          <List key={JSON.stringify(wanted)} list={wanted} name={current} />
+          <List
+            key={JSON.stringify(wanted)}
+            list={wanted}
+            name={current}
+            title={list === 'VLWL' || current === 'later' ? undefined : name}
+          />
         </>
       ) : (
         <SignIn />

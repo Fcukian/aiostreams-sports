@@ -16,11 +16,10 @@ import { Modal } from '@aiostreams/ui/modal';
 import { Skeleton } from '@aiostreams/ui/skeleton';
 import { TextInput } from '@aiostreams/ui/text-input';
 import { cn } from '@aiostreams/ui/core/styling';
-import { BarButton } from '@/components/filter-bar';
+import { BarButton, FilterChip } from '@/components/filter-bar';
 import { ListEnd, NothingHere } from '@/components/list-end';
 import { PillTabs } from '@/components/pill-tabs';
 import { PageBody, PageHeader } from '@/components/shell/page';
-import { useSession } from '@/lib/jellyfin/session';
 import { MusicBar } from '@/features/music/bar';
 import {
   GRID,
@@ -41,11 +40,12 @@ import {
   useMoodChips,
   TILES,
 } from '@/features/music/home';
+import { useMusicLibrary, useOwnPlaylists } from '@/features/music/library';
 import {
-  useArtists,
-  useMusicLibrary,
-  useOwnPlaylists,
-} from '@/features/music/library';
+  sorted,
+  useFollowedArtists,
+  useLibraryOrder,
+} from '@/features/music/library-order';
 import { LibrarySearch } from '@/features/music/library-search';
 import { ListActions } from '@/features/music/list-actions';
 import {
@@ -64,6 +64,7 @@ import { largePicture } from '@/features/music/parts';
 import {
   parseMusicSuggestions,
   songsFirst,
+  type MusicItem,
   type MusicLink,
   type MusicList,
   type MusicRow,
@@ -400,7 +401,9 @@ function Library() {
   const saved = (albums.data?.pages ?? []).flatMap((page) =>
     page.rows.flatMap((row) => row.items)
   );
-  const artists = useArtists(useSession().user.Id!);
+  const artists = useFollowedArtists();
+  const [order, setOrder] = useLibraryOrder();
+  const inOrder = (items: MusicItem[]) => sorted(items, order);
   const [naming, setNaming] = React.useState(false);
   const [name, setName] = React.useState('');
   const make = () => {
@@ -426,14 +429,31 @@ function Library() {
         />
       </div>
       <section className="space-y-3">
-        <h2 className="text-xl font-semibold">
-          <Trans>Playlists</Trans>
-        </h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl font-semibold">
+            <Trans>Playlists</Trans>
+          </h2>
+          <FilterChip
+            name="library-order"
+            label={t`Order`}
+            sections={[
+              {
+                options: [
+                  { value: 'recent', label: t`Recently added` },
+                  { value: 'name', label: t`A to Z` },
+                  { value: 'last', label: t`Z to A` },
+                ],
+              },
+            ]}
+            value={order}
+            onChange={(next: string) => setOrder(next)}
+          />
+        </div>
         {isLoading ? (
           <Loading />
         ) : playlists.length ? (
           <div className={GRID}>
-            {playlists.map((item) => (
+            {inOrder(playlists).map((item) => (
               <MusicCard key={item.id} item={item} />
             ))}
           </div>
@@ -449,7 +469,7 @@ function Library() {
             <Trans>Albums</Trans>
           </h2>
           <div className={GRID}>
-            {saved.map((item) => (
+            {inOrder(saved).map((item) => (
               <MusicCard key={item.id} item={item} />
             ))}
           </div>
@@ -461,7 +481,7 @@ function Library() {
             <Trans>Artists</Trans>
           </h2>
           <div className={GRID}>
-            {artists.map((item) => (
+            {inOrder(artists).map((item) => (
               <MusicCard key={item.id} item={item} />
             ))}
           </div>

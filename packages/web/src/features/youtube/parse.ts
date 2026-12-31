@@ -21,6 +21,8 @@ export interface TubeItem {
   by?: string;
   /** Its place in a playlist, which moving it there goes by. */
   set?: string;
+  /** What its menu lets the account say of it, in YouTube's own words. */
+  says?: { text: string; token: string }[];
 }
 
 export interface TubeRow {
@@ -117,6 +119,29 @@ function opens(command: unknown): Pick<TubeItem, 'kind' | 'id'> | undefined {
   return undefined;
 }
 
+/** Each line of a menu that tells YouTube something, such as not interested. */
+function saysIn(value: unknown): { text: string; token: string }[] {
+  const found: { text: string; token: string }[] = [];
+  const walk = (value: unknown, text: string): void => {
+    if (Array.isArray(value)) return value.forEach((each) => walk(each, text));
+    if (!isObject(value)) return;
+    const token = string(value.feedbackToken);
+    if (token) {
+      // Under it is what takes it back.
+      if (text) found.push({ text, token });
+      return;
+    }
+    const words =
+      textOf(value.text) ||
+      textOf(value.title) ||
+      string(at(value.title, 'content')) ||
+      text;
+    Object.values(value).forEach((inner) => walk(inner, words));
+  };
+  walk(value, '');
+  return found;
+}
+
 /** Named by whatever takes it off its playlist. */
 function setIn(value: unknown): string | undefined {
   if (Array.isArray(value)) {
@@ -133,6 +158,11 @@ function setIn(value: unknown): string | undefined {
     setIn(Object.values(value))
   );
 }
+
+const sayings = (menu: unknown) => {
+  const says = saysIn(menu);
+  return says.length ? { says } : {};
+};
 
 function tileOf(tile: Json): TubeItem | undefined {
   const opened = opens(tile.onSelectCommand);
@@ -162,6 +192,7 @@ function tileOf(tile: Json): TubeItem | undefined {
     ...(opened.kind === 'video' && {
       by: channelIn([tile.onLongPressCommand, tile.metadata]),
       set: setIn(tile),
+      ...sayings(tile.onLongPressCommand),
     }),
   };
 }
@@ -258,6 +289,8 @@ function lockupOf(lockup: Json): TubeItem | undefined {
     ...(type === 'SHORT' && { short: true }),
     ...(watched && { watched }),
     ...(by && kind !== 'channel' && { by }),
+    ...(kind === 'video' &&
+      sayings(at(lockup, 'rendererContext', 'commandContext', 'onLongPress'))),
   };
 }
 
