@@ -107,6 +107,17 @@ export function orderOf(map: RoadMap, asked?: string): string {
     : 'release';
 }
 
+const bare = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/\s*\(.*$/, '')
+    .replace(/^the /, '')
+    .replace(/[^a-z0-9]/g, '');
+
+/** The title with the franchise's own name, whose logo does for all of it. */
+export const namesake = (map: RoadMap): string | undefined =>
+  map.nodes.find((node) => bare(node.title) === bare(map.name))?.key;
+
 /** The stops along one of a map's orders, as `orderOf` picks it. */
 export function stopsAlong(
   map: RoadMap,

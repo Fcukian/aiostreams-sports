@@ -27,6 +27,8 @@ export interface RoadCard {
   Popularity: number;
   Accent: string;
   Emblem?: string;
+  /** The title whose logo is the franchise's own, by its key. */
+  Logo?: string;
   Seen: number;
   Of: number;
   State: 'start' | 'continue' | 'next' | 'done';
@@ -160,6 +162,13 @@ export function episodeOf<
         ? (e.ParentIndexNumber ?? 0) > 0
         : e.ParentIndexNumber === season) && (e.IndexNumber ?? 0) >= from
   );
+}
+
+/** The accent brought near enough to white to show on its own dark shades. */
+export function light(accent: string): string {
+  const of = (at: number) =>
+    Math.round(parseInt(accent.slice(at, at + 2), 16) * 0.6 + 255 * 0.4);
+  return `rgb(${of(1)} ${of(3)} ${of(5)})`;
 }
 
 /** A mix of the accent and near black, as older TV browsers have no `color-mix`. */

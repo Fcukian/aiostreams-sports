@@ -179,9 +179,9 @@ export function HomePage() {
           nextUp={nextUpIds}
         />
       )}
-      <HomeRoadMapsRow />
       <LiveRow />
       <UpcomingRow />
+      <HomeRoadMapsRow />
       {noCatalogs ? (
         <div className="flex flex-1 flex-col justify-center">
           <NoCatalogs />

@@ -2,6 +2,7 @@ export { RoadMapLists } from './lists.js';
 export {
   along,
   idsOf,
+  namesake,
   orderOf,
   seenFrom,
   startedShow,
