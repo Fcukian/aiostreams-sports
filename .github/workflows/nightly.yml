@@ -195,7 +195,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: armv7-linux-androideabi
+          targets: armv7-linux-androideabi,aarch64-linux-android
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk,cargo-about@0.9.3
@@ -213,8 +213,8 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          # Runs on every TV box and stick in use here, 64-bit ones too.
-          TV_ABIS: armeabi-v7a
+          # The first runs on every TV box and stick, the second on phones too new for it.
+          TV_ABIS: armeabi-v7a arm64-v8a
         run: |
           list=$(printf '"%s", ' $TV_ABIS)
           conventions=build-logic/src/main/kotlin/AndroidConventions.kt
@@ -248,7 +248,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          notes="Built on AIOStreams $TAG. One app for Fire TV sticks and Android TV boxes."
+          notes="Built on AIOStreams $TAG. Fire TV sticks and Android TV boxes take armeabi-v7a, newer phones arm64-v8a."
           gh release view android-nightly >/dev/null 2>&1 ||
             gh release create android-nightly --prerelease --title "Android TV app" --notes "$notes"
           # The APKs first, so update.json never names one that isn't there yet.
