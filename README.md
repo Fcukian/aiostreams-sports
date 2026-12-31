@@ -136,7 +136,7 @@ Up to three games at once, on the TV app.
 | **Everything of yours** | Subscriptions, Watch later, playlists and history |
 | **Best picture** | Starts in the best picture the screen can show, up to 4K, and drops only if the connection struggles |
 | **Watch history** | Kept on YouTube too, with a switch for each profile. Videos carry on from where you stopped |
-| **Plays on** | The next video plays by itself |
+| **Plays on** | The next video plays by itself, with an Autoplay switch for each profile |
 | **Related videos** | Press Down for videos like the one playing, more from the channel, or picks for you |
 | **Hold OK on a video** | Play next, queue, save, Not interested, or never recommend the channel |
 | **While watching** | Like, dislike, subscribe, save, description and chapters |
