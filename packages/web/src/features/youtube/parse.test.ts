@@ -4,6 +4,7 @@ import {
   parseAccount,
   parseNext,
   parsePage,
+  parseRelated,
   signInClient,
   signInScript,
 } from './parse';
@@ -309,5 +310,86 @@ describe('parseAbout', () => {
   it('leaves it to the card without a date', () => {
     expect(parseAbout(answer({ owner }))).toEqual([]);
     expect(parseAbout({})).toEqual([]);
+  });
+});
+
+describe('parseRelated', () => {
+  const lockup = (id: string, badge: object, type = 'VIDEO') => ({
+    lockupViewModel: {
+      contentId: id,
+      contentType: `LOCKUP_CONTENT_TYPE_${type}`,
+      contentImage: {
+        thumbnailViewModel: {
+          image: {
+            sources: [
+              { url: 'https://i.ytimg.com/s.jpg', width: 168 },
+              { url: 'https://i.ytimg.com/m.jpg', width: 480 },
+            ],
+          },
+          overlays: [
+            {
+              thumbnailOverlayBadgeViewModel: {
+                thumbnailBadges: [{ thumbnailBadgeViewModel: badge }],
+              },
+            },
+          ],
+        },
+      },
+      metadata: {
+        lockupMetadataViewModel: {
+          title: { content: `Title ${id}` },
+          metadata: {
+            contentMetadataViewModel: {
+              metadataRows: [
+                { metadataParts: [{ text: { content: 'Someone' } }] },
+                {
+                  metadataParts: [
+                    { text: { content: '1M views' } },
+                    { text: { content: '2 days ago' } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  });
+  const beside = (results: object[]) => ({
+    contents: {
+      twoColumnWatchNextResults: {
+        secondaryResults: { secondaryResults: { results } },
+      },
+    },
+  });
+  it('reads the videos beside one, new shape and old', () => {
+    const items = parseRelated(
+      beside([
+        lockup('a', { text: '10:01', badgeStyle: 'DEFAULT' }),
+        { itemSectionRenderer: { contents: [lockup('b', { text: '1:00' })] } },
+        lockup('a', { text: '10:01' }),
+        lockup('live', { text: 'LIVE', badgeStyle: 'BADGE_STYLE_LIVE' }),
+        lockup('PL1', { text: '50 videos' }, 'PLAYLIST'),
+        {
+          compactVideoRenderer: {
+            videoId: 'c',
+            title: { simpleText: 'Old' },
+            shortBylineText: text('Someone'),
+          },
+        },
+      ])
+    );
+    expect(items.map((i) => i.id)).toEqual(['a', 'b', 'c']);
+    expect(items[0]).toEqual({
+      kind: 'video',
+      id: 'a',
+      title: 'Title a',
+      lines: ['Someone', '1M views · 2 days ago'],
+      picture: 'https://i.ytimg.com/m.jpg',
+      length: '10:01',
+    });
+  });
+  it('has none in another answer', () => {
+    expect(parseRelated({ contents: {} })).toEqual([]);
   });
 });

@@ -316,6 +316,71 @@ export function parseNext(answer: unknown): TubeItem[] {
   return [first, ...others.filter((item) => item.id !== id)];
 }
 
+/** A video as the website's lists now have it. */
+function lockupOf(lockup: Json): TubeItem | undefined {
+  const id = string(lockup.contentId);
+  const meta = at(lockup, 'metadata', 'lockupMetadataViewModel');
+  const title = string(at(meta, 'title', 'content'));
+  if (!id || !title || lockup.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO')
+    return undefined;
+  const lines = list(
+    at(meta, 'metadata', 'contentMetadataViewModel', 'metadataRows')
+  )
+    .map((row) =>
+      list(at(row, 'metadataParts'))
+        .map((part) => string(at(part, 'text', 'content')) ?? '')
+        .filter(Boolean)
+        .join(' · ')
+    )
+    .filter(Boolean);
+  const picture = at(lockup, 'contentImage', 'thumbnailViewModel');
+  const marks = list(at(picture, 'overlays'))
+    .flatMap((overlay) =>
+      Object.values(isObject(overlay) ? overlay : {}).flatMap((o) => [
+        ...list(at(o, 'thumbnailBadges')),
+        ...list(at(o, 'badges')),
+      ])
+    )
+    .map((badge) => at(badge, 'thumbnailBadgeViewModel'));
+  return {
+    kind: 'video',
+    id,
+    title,
+    lines,
+    picture: pictureOf({ thumbnails: at(picture, 'image', 'sources') }),
+    length: marks
+      .map((mark) => string(at(mark, 'text')))
+      .find((text) => text && /^[\d:.]+$/.test(text)),
+    ...(marks.some((mark) => /LIVE/.test(String(at(mark, 'badgeStyle')))) && {
+      live: true,
+    }),
+  };
+}
+
+/** The videos the website has beside one, in its order. */
+export function parseRelated(answer: unknown): TubeItem[] {
+  const found = new Map<string, TubeItem>();
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!isObject(value)) return;
+    for (const [key, node] of Object.entries(value)) {
+      if (SKIPPED.has(key)) continue;
+      const item = !isObject(node)
+        ? undefined
+        : key === 'lockupViewModel'
+          ? lockupOf(node)
+          : key === 'compactVideoRenderer'
+            ? videoOf(node)
+            : undefined;
+      if (!item) walk(node);
+      else if (!item.live && !item.short && !found.has(item.id))
+        found.set(item.id, item);
+    }
+  };
+  walk(at(answer, 'contents', 'twoColumnWatchNextResults', 'secondaryResults'));
+  return [...found.values()];
+}
+
 /** Whose a video is, how often it was watched and when it was posted. */
 export function parseAbout(answer: unknown): string[] {
   const results = at(answer, 'contents', 'singleColumnWatchNextResults');
