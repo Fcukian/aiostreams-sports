@@ -7,7 +7,7 @@ problems with these builds here, not there.
 
 **Contents:** [Road maps](#road-maps) · [Sports hub](#sports-hub) · [Multiview](#multiview) ·
 [TV guide](#tv-guide) · [Your channels](#your-channels) · [YouTube and Music](#youtube-and-music) ·
-[On the TV](#on-the-tv) · [Just the road maps](#just-the-road-maps) · [How it stays up to date](#how-it-stays-up-to-date) ·
+[On the TV](#on-the-tv) · [How it stays up to date](#how-it-stays-up-to-date) ·
 [Set up](#set-up-once)
 
 ![Home on a TV, with Continue watching and a row of road maps](docs/screenshots/home.jpg)
@@ -96,35 +96,6 @@ Up to three games at once, on the TV app.
 - Descriptions that roll by themselves, and a clock over channels
 - Leaving the app closes it fully
 
-## Just the road maps
-
-They can be taken without the rest. They are ordinary commits on the `app` branch:
-
-```
-git clone -b app https://github.com/Fcukian/aiostreams-sports
-cd aiostreams-sports
-git log --oneline --grep="road map"
-```
-
-Nearly all of it is in folders of its own:
-
-- `packages/core/src/jellyfin/roadmaps`: the lists, and working out progress
-- `packages/server/src/routes/jellyfin/road-maps.ts`: what the server answers
-- `packages/web/src/features/road-maps` and `packages/web/src/app/road-maps`: the pages
-
-Picked onto plain AIOStreams, those commits conflict in the few places they are joined to the app: the two `index.ts`
-files, `system.ts`, Home, the side menu, `paths.ts`, `server-info.ts` and `router.tsx`. Keep AIOStreams' side of each
-and add only the road map lines. They also use four things from other commits here:
-
-- `packages/web/src/lib/kept.ts`, the whole file
-- `titlePage` in `packages/core/src/jellyfin/franchise.ts`
-- `useEpisodesOf` in `packages/web/src/lib/jellyfin/queries.ts`
-- `aioMetadata()`, and the third argument of `getMeta`, in `packages/core/src/main`
-
-Posters and backdrops come from AIOMetadata. This split hasn't been built by itself, so expect to fix a line or two.
-
-Please keep [the credits](#credits) with it.
-
 ## How it stays up to date
 
 Every day at 04:23 UTC it takes the newest AIOStreams nightly, puts the changes of the `app` branch on top, tests the result
@@ -172,7 +143,7 @@ made before the update, and start it again. Restore both: a newer version may ha
 ## The Windows app
 
 Uninstall the official AIOStreams app, then run `aiostreams-desktop-win-x64-nightly.exe` from the repository's
-**Windows app** release, or unpack the zip beside it. It isn't signed, so Windows asks first: **More info**, then
+**Windows app** release. It isn't signed, so Windows asks first: **More info**, then
 **Run anyway**. It updates from this repository. The download buttons on the server's configuration page point here too.
 
 ## The TV app

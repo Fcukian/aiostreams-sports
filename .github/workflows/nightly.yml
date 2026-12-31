@@ -71,6 +71,9 @@ jobs:
       - name: Point downloads and updates here
         if: steps.find.outputs.changed == 'true'
         run: scripts/own-links.sh
+      - name: Leave out what only a build needs
+        if: steps.find.outputs.changed == 'true'
+        run: scripts/slim.sh
       - uses: pnpm/action-setup@v6
         if: steps.find.outputs.changed == 'true'
         with:
@@ -192,7 +195,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: armv7-linux-androideabi
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk,cargo-about@0.9.3
@@ -210,7 +213,13 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # Runs on every TV box and stick in use here, 64-bit ones too.
+          TV_ABIS: armeabi-v7a
         run: |
+          list=$(printf '"%s", ' $TV_ABIS)
+          conventions=build-logic/src/main/kotlin/AndroidConventions.kt
+          sed -i "s/^val shippedAbis = listOf(.*)/val shippedAbis = listOf(${list%, })/" "$conventions"
+          grep '^val shippedAbis' "$conventions"
           export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
           echo "$KEYSTORE_BASE64" | base64 -d >"$ANDROID_KEYSTORE"
           # Minutes since 2024, as upstream counts them, so every build is newer than the last.
@@ -222,7 +231,7 @@ jobs:
             -Paiostreams.updateFeed="https://github.com/$GITHUB_REPOSITORY/releases/download"
           mkdir -p out
           apks='{}'
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in $TV_ABIS; do
             name="aiostreams-sports-$abi.apk"
             cp "app/build/outputs/apk/release/app-$abi-release.apk" "out/$name"
             apks=$(jq --arg abi "$abi" --arg name "$name" \
@@ -239,12 +248,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          notes="Built on AIOStreams $TAG. Newer TV boxes and phones take arm64-v8a, most Fire TV sticks armeabi-v7a."
+          notes="Built on AIOStreams $TAG. One app for Fire TV sticks and Android TV boxes."
           gh release view android-nightly >/dev/null 2>&1 ||
             gh release create android-nightly --prerelease --title "Android TV app" --notes "$notes"
           # The APKs first, so update.json never names one that isn't there yet.
           gh release upload android-nightly ./*.apk --clobber
           gh release upload android-nightly update.json --clobber
+          gh release view android-nightly --json assets --jq '.assets[].name' |
+            while read -r name; do [ -e "$name" ] || gh release delete-asset android-nightly "$name" --yes; done
           gh release edit android-nightly --notes "$notes"
 
   # What the Windows app shows, built where upstream builds it.
@@ -344,10 +355,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
           $name = "aiostreams-desktop-$env:CHANNEL"
           Move-Item "releases/$name-Setup.exe" "releases/$name.exe" -Force
-          Move-Item "releases/$name-Portable.zip" "releases/$name.zip" -Force
+          Remove-Item "releases/$name-Portable.zip"
       - name: Publish where installed copies look
         run: |
-          $notes = "Built on AIOStreams $env:TAG. Windows 10 or 11, 64-bit: aiostreams-desktop-$env:CHANNEL.exe installs it, and the zip runs without installing."
+          $notes = "Built on AIOStreams $env:TAG. Windows 10 or 11, 64-bit: aiostreams-desktop-$env:CHANNEL.exe installs it."
           gh release view desktop-nightly *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create desktop-nightly --prerelease --title 'Windows app' --notes $notes
@@ -364,7 +375,7 @@ jobs:
           gh release edit desktop-nightly --notes $notes
           # Only the newest package stays.
           gh release view desktop-nightly --json assets --jq '.assets[].name' |
-            Where-Object { $_ -like '*.nupkg' -and $_ -notin $files.Name } |
+            Where-Object { ($_ -like '*.nupkg' -or $_ -like '*.zip') -and $_ -notin $files.Name } |
             ForEach-Object { gh release delete-asset desktop-nightly $_ --yes }
 
   finish:

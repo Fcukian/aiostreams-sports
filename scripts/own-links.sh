@@ -22,7 +22,7 @@ swap "$updates" "$theirs/download" "$ours/download" || exit 1
 
 page=packages/frontend/src/components/menu/save-install.tsx
 swap "$page" '`${DESKTOP_ASSET_URL}win-${arch ?? '"'x64'"'}.exe`' "'$ours/download/desktop-nightly/aiostreams-desktop-win-x64-nightly.exe'"
-swap "$page" "$theirs/download/android/aiostreams-android-arm64-v8a.apk" "$ours/download/android-nightly/aiostreams-sports-arm64-v8a.apk"
+swap "$page" "$theirs/download/android/aiostreams-android-arm64-v8a.apk" "$ours/download/android-nightly/aiostreams-sports-armeabi-v7a.apk"
 swap "$page" '`${DOCS_APPS_URL}/desktop#download`' "'$ours/tag/desktop-nightly'"
 swap "$page" "'Windows, Mac & Linux'" "'Windows'"
 swap "$page" '`${DOCS_APPS_URL}/android#download`' "'$ours/tag/android-nightly'"
