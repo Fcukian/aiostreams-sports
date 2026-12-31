@@ -87,7 +87,9 @@ export function start(side: AppSide): ((message: unknown) => void) | null {
   return (message) => {
     const read = typeof message === 'string' ? parse(message) : message;
     if (!read) return;
-    for (const listener of listeners) {
+    // One added while this is handed out waits for the next message.
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue;
       try {
         listener(read as ShellMessage);
       } catch (error) {
