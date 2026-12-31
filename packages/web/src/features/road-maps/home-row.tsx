@@ -20,7 +20,7 @@ export function HomeRoadMapsRow() {
     <MediaRow
       id="road-maps"
       title={t`Road maps`}
-      shape="wide"
+      shape="poster"
       loading={roads.isLoading}
       action={
         <Button

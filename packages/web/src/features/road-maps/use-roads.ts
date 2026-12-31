@@ -7,6 +7,7 @@ import { useEpisodesOf, useKey } from '@/lib/jellyfin/queries';
 import { useFeature } from '@/lib/jellyfin/server-info';
 import { useSession } from '@/lib/jellyfin/session';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
+import { logoUrl } from '@/lib/artwork/urls';
 import { kept, useKept } from '@/lib/kept';
 import { toast } from '@/lib/toast';
 import {
@@ -92,6 +93,25 @@ export function useRoad(id: string) {
     placeholderData: keepPreviousData,
     refetchInterval: (query) => again(query.state.data),
   });
+}
+
+/** The franchise's logo, from the title that has its name; none while it isn't `near`. */
+export function useRoadLogo(road: RoadCard, near: boolean): string | null {
+  const { client } = useSession();
+  const { Id: id, Logo: stop } = road;
+  const found = useQuery({
+    queryKey: [...useKey(), 'road-map-items', id, stop],
+    meta: { cache: 'titles' },
+    queryFn: () =>
+      client.get<{ Items: Record<string, BaseItemDto> }>(
+        `/AIOStreams/RoadMaps/${id}/Items`,
+        { Keys: stop! }
+      ),
+    enabled: near && !!stop,
+    staleTime: 24 * 60 * 60_000,
+  });
+  const item = stop && found.data?.Items[stop];
+  return item ? logoUrl(client, item, { maxWidth: 320 }) : null;
 }
 
 const AT_A_TIME = 8;
