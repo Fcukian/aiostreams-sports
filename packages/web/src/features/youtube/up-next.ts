@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSession } from '@/lib/jellyfin/session';
 import { navigate, to } from '@/lib/paths';
 import { playLinkOn } from '@/lib/playback/session';
-import { askTube } from './account';
+import { askRelated, askTube } from './account';
 import { tubeLink } from './lists';
 import { parseAbout, parseNext, type TubeItem } from './parse';
 import { after, before, begin, known, moveTo } from './run';
@@ -24,7 +24,7 @@ export interface TubeNext {
   /** Whose the video is, and when it was posted. */
   about: string;
   picture?: string;
-  /** Others like it. */
+  /** Others like it, whoever is watching. */
   suggested: TubeItem[];
   /** Still being asked for. */
   loading: boolean;
@@ -45,6 +45,14 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     staleTime: Infinity,
     retry: 1,
   });
+  // The account's own answer is mostly what its home page has.
+  const related = useQuery({
+    queryKey: ['youtube', 'related', id],
+    enabled: on,
+    queryFn: () => askRelated(id),
+    staleTime: Infinity,
+    retry: 1,
+  });
   if (!on) return { about: '', suggested: [], loading: false, play: () => {} };
   const items = answer.data?.items ?? [];
   const next = after(id, items);
@@ -57,7 +65,12 @@ export function useTubeNext(id: string, on: boolean): TubeNext {
     previous: before(id),
     about: about.join(' · '),
     picture: card?.picture,
-    suggested: items.filter((item) => item.id !== id),
+    suggested: (related.data?.length
+      ? related.data
+      : related.isLoading
+        ? []
+        : items
+    ).filter((item) => item.id !== id),
     loading: !next && answer.isLoading,
     play: (item) => {
       moveTo(item, id);

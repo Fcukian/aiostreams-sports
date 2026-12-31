@@ -6,7 +6,14 @@ import { useFeature } from '@/lib/jellyfin/server-info';
 import { useSession } from '@/lib/jellyfin/session';
 import { settings, useSetting } from '@/lib/settings';
 import { viewerRegion } from '@/features/sports/region';
-import { parseAccount, signInClient, signInScript } from './parse';
+import {
+  parseAccount,
+  parseNext,
+  parseRelated,
+  signInClient,
+  signInScript,
+  type TubeItem,
+} from './parse';
 
 /*
  * Each profile's own YouTube account. The server keeps it for the profile, so
@@ -237,6 +244,33 @@ export async function askMusic(name: string, body: object): Promise<unknown> {
   const about = json.responseContext as { visitorData?: string } | undefined;
   visitor ??= about?.visitorData;
   return json;
+}
+
+/**
+ * What the website, then the TV app, has beside a video, asked as nobody so
+ * that it is about the video and not about whose account it is.
+ */
+export async function askRelated(videoId: string): Promise<TubeItem[]> {
+  const { gl, hl, utcOffsetMinutes } = context().client;
+  const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  const site = await postJson('/youtubei/v1/next?prettyPrint=false', {
+    context: {
+      client: {
+        clientName: 'WEB',
+        clientVersion: `2.${day}.01.00`,
+        hl,
+        ...(gl && { gl }),
+        utcOffsetMinutes,
+      },
+    },
+    videoId,
+    racyCheckOk: true,
+    contentCheckOk: true,
+  });
+  const related = parseRelated(site.json);
+  if (related.length) return related;
+  console.warn('youtube related: nothing beside it', site.status);
+  return parseNext((await inner('next', { videoId })).json);
 }
 
 /** Asks as the profile's account, or as nobody where it has none. */
