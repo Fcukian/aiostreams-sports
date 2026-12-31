@@ -85,12 +85,12 @@ export function MusicCard({
         data-ui="music-card"
         data-name={item.id}
         onClick={() => open(item, replace)}
+        {...hold}
         onContextMenu={(e) => {
           if (!song) return;
           e.preventDefault();
           openSongMenu({ song: item });
         }}
-        {...hold}
         className={cn('block w-full', round ? 'text-center' : 'text-start')}
       >
         <span
@@ -272,6 +272,7 @@ export function Rows({
                 rank={count === 'ranks' ? n + 1 : undefined}
                 playing={isPlaying(song)}
                 playlist={playlist}
+                among={playlist ? row.items : undefined}
                 onPlay={() => onSong(song, row.items)}
               />
             ))}

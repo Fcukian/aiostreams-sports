@@ -10,6 +10,7 @@ import {
   parseAccount,
   parseNext,
   parseRelated,
+  parseSuggestions,
   signInClient,
   signInScript,
   type TubeItem,
@@ -246,31 +247,71 @@ export async function askMusic(name: string, body: object): Promise<unknown> {
   return json;
 }
 
+/** The website, asked as nobody: what it says is about the thing itself. */
+export async function askSite(name: string, body: object): Promise<unknown> {
+  const { gl, hl, utcOffsetMinutes } = context().client;
+  const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  const { status, json } = await postJson(
+    `/youtubei/v1/${name}?prettyPrint=false`,
+    {
+      context: {
+        client: {
+          clientName: 'WEB',
+          clientVersion: `2.${day}.01.00`,
+          hl,
+          ...(gl && { gl }),
+          utcOffsetMinutes,
+        },
+      },
+      racyCheckOk: true,
+      contentCheckOk: true,
+      ...body,
+    }
+  );
+  if (status !== 200) throw new Error(`YouTube answered ${status}`);
+  return json;
+}
+
 /**
  * What the website, then the TV app, has beside a video, asked as nobody so
  * that it is about the video and not about whose account it is.
  */
 export async function askRelated(videoId: string): Promise<TubeItem[]> {
-  const { gl, hl, utcOffsetMinutes } = context().client;
-  const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
-  const site = await postJson('/youtubei/v1/next?prettyPrint=false', {
-    context: {
-      client: {
-        clientName: 'WEB',
-        clientVersion: `2.${day}.01.00`,
-        hl,
-        ...(gl && { gl }),
-        utcOffsetMinutes,
-      },
-    },
-    videoId,
-    racyCheckOk: true,
-    contentCheckOk: true,
-  });
-  const related = parseRelated(site.json);
+  const related = await askSite('next', { videoId }).then(
+    parseRelated,
+    () => []
+  );
   if (related.length) return related;
-  console.warn('youtube related: nothing beside it', site.status);
+  console.warn('youtube related: nothing beside it');
   return parseNext((await inner('next', { videoId })).json);
+}
+
+/** What is searched for most that starts like this. Older apps don't ask. */
+export async function askSuggestions(typed: string): Promise<string[]> {
+  const { hl, gl } = context().client;
+  const query = new URLSearchParams({
+    client: 'youtube-lr',
+    ds: 'yt',
+    xhr: 't',
+    hl,
+    ...(gl && { gl }),
+    q: typed,
+  });
+  const { status, body } = await app()({ path: `/complete/search?${query}` });
+  return status === 200 ? parseSuggestions(body) : [];
+}
+
+/** Tells YouTube of a video that plays, as the profile's account. */
+export async function tellStats(
+  client: JellyfinClient,
+  userId: string,
+  path: string
+): Promise<boolean> {
+  const mine = await load(client, userId);
+  if (!mine) return false;
+  const token = await accessOf(client, userId, mine);
+  const { status } = await app()({ path, token });
+  return status >= 200 && status < 300;
 }
 
 /** Asks as the profile's account, or as nobody where it has none. */

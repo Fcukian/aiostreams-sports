@@ -7,7 +7,6 @@ import {
   BiHistory,
   BiPlay,
   BiPlus,
-  BiSearch,
   BiShuffle,
   BiSolidHeart,
   BiUserCircle,
@@ -21,6 +20,7 @@ import { BarButton } from '@/components/filter-bar';
 import { ListEnd, NothingHere } from '@/components/list-end';
 import { PillTabs } from '@/components/pill-tabs';
 import { PageBody, PageHeader } from '@/components/shell/page';
+import { useSession } from '@/lib/jellyfin/session';
 import { MusicBar } from '@/features/music/bar';
 import {
   GRID,
@@ -38,9 +38,16 @@ import {
   LikedTile,
   mixTitle,
   Tile,
+  useMoodChips,
   TILES,
 } from '@/features/music/home';
-import { useMusicLibrary, useOwnPlaylists } from '@/features/music/library';
+import {
+  useArtists,
+  useMusicLibrary,
+  useOwnPlaylists,
+} from '@/features/music/library';
+import { LibrarySearch } from '@/features/music/library-search';
+import { ListActions } from '@/features/music/list-actions';
 import {
   ALBUMS,
   isChart,
@@ -55,6 +62,7 @@ import {
 import { NowPlaying } from '@/features/music/now-playing';
 import { largePicture } from '@/features/music/parts';
 import {
+  parseMusicSuggestions,
   songsFirst,
   type MusicLink,
   type MusicList,
@@ -62,8 +70,14 @@ import {
 } from '@/features/music/parse';
 import { addSongs } from '@/features/music/queue';
 import { SEARCH_KINDS, type SearchKind } from '@/features/music/songs';
-import { useTubeAccount, useYouTubeOffered } from '@/features/youtube/account';
+import {
+  askMusic,
+  useTubeAccount,
+  useYouTubeOffered,
+} from '@/features/youtube/account';
+import { useSearchBox } from '@/features/youtube/search-box';
 import { tvLayout } from '@/lib/device';
+import { useAction } from '@/lib/input';
 import { goBackInApp, navigate, to } from '@/lib/paths';
 
 /** Songs of a long playlist lined up behind what is loaded. */
@@ -235,6 +249,8 @@ function List({
   name: string;
   signedIn: boolean;
 }) {
+  const chips = useMoodChips();
+  const { playlists } = useOwnPlaylists();
   const list = useMusicList(wanted, signedIn);
   const first = list.data?.pages[0];
   const id = 'id' in wanted ? wanted.id : '';
@@ -273,7 +289,10 @@ function List({
   };
   if (list.isLoading) return <Loading />;
   const params = 'id' in wanted ? wanted.params : undefined;
-  const heading = first?.title ?? titleOf(id, params);
+  const mood = chips.find((chip) => chip.params === params)?.title;
+  // One of the profile's own comes without its name.
+  const named = playlists.find((item) => item.id === id)?.title;
+  const heading = first?.title ?? mood ?? titleOf(id, params) ?? named;
   const { radio, by } = first ?? {};
   return (
     <>
@@ -321,6 +340,14 @@ function List({
                 >
                   <Trans>Radio</Trans>
                 </Button>
+              )}
+              {first && (
+                <ListActions
+                  id={id}
+                  title={heading ?? ''}
+                  page={first}
+                  song={songs[0]}
+                />
               )}
             </div>
           )}
@@ -373,6 +400,7 @@ function Library() {
   const saved = (albums.data?.pages ?? []).flatMap((page) =>
     page.rows.flatMap((row) => row.items)
   );
+  const artists = useArtists(useSession().user.Id!);
   const [naming, setNaming] = React.useState(false);
   const [name, setName] = React.useState('');
   const make = () => {
@@ -422,6 +450,18 @@ function Library() {
           </h2>
           <div className={GRID}>
             {saved.map((item) => (
+              <MusicCard key={item.id} item={item} />
+            ))}
+          </div>
+        </section>
+      )}
+      {artists.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-xl font-semibold">
+            <Trans>Artists</Trans>
+          </h2>
+          <div className={GRID}>
+            {artists.map((item) => (
               <MusicCard key={item.id} item={item} />
             ))}
           </div>
@@ -478,9 +518,6 @@ export function MusicPage({
   const offered = useYouTubeOffered();
   const account = useTubeAccount();
   const signedIn = !!account.data;
-  const [typed, setTyped] = React.useState(term ?? '');
-  React.useEffect(() => setTyped(term ?? ''), [term]);
-  if (view === PLAYING) return <NowPlaying />;
   const current = isView(view) ? view : 'home';
   const labels: Record<MusicView, string> = {
     home: t`Home`,
@@ -495,12 +532,41 @@ export function MusicPage({
     playlists: t`Playlists`,
   };
   const kind = isKind(view) ? view : undefined;
+  // A search of the profile's own, where the rest are of everything.
+  const mine = !!term && signedIn && view === 'library';
+  const box = useSearchBox({
+    // eslint-disable-next-line lingui/no-unlocalized-strings -- for custom CSS
+    name: 'music-search',
+    term,
+    placeholder: t`Search songs, artists and albums`,
+    width: 'w-72',
+    suggest: async (input) =>
+      parseMusicSuggestions(
+        await askMusic('music/get_search_suggestions', { input })
+      ),
+    onSearch: (search) =>
+      navigate(
+        to.music(term ? (kind ?? (mine ? view : undefined)) : undefined, {
+          search,
+        })
+      ),
+  });
   const wanted: Wanted | undefined = term
     ? { search: term, kind }
     : list
       ? { id: list, params, own: list === LIKED_ID || undefined }
       : undefined;
   const inside = !!term || !!list;
+  // A remote's Back leaves a page within, in place of reaching for the menu.
+  useAction(
+    'back',
+    () => {
+      if (document.activeElement?.matches('input')) return false;
+      goBackInApp(to.music());
+    },
+    inside && tvLayout()
+  );
+  if (view === PLAYING) return <NowPlaying />;
   return (
     <PageBody>
       <PageHeader
@@ -527,34 +593,22 @@ export function MusicPage({
                 navigate(to.music(next), { replace: !inside })
               }
             />
-            <TextInput
-              type="search"
-              autoComplete="off"
-              enterKeyHint="search"
-              value={typed}
-              onValueChange={setTyped}
-              onKeyDown={(e) => {
-                const text = typed.trim();
-                if (e.key === 'Enter' && text)
-                  navigate(to.music(kind, { search: text }));
-              }}
-              placeholder={t`Search songs, artists and albums`}
-              leftIcon={<BiSearch className="text-xl" />}
-              data-ui="music-search"
-              fieldClass="w-72"
-            />
+            {box.field}
             {term && (
               <PillTabs
                 name="music-kind"
                 pick="press"
                 options={[
                   { value: 'all', label: t`All` },
+                  ...(signedIn
+                    ? [{ value: 'library', label: t`Your library` }]
+                    : []),
                   ...Object.entries(kinds).map(([value, label]) => ({
                     value,
                     label,
                   })),
                 ]}
-                value={kind ?? 'all'}
+                value={mine ? 'library' : (kind ?? 'all')}
                 onChange={(next) =>
                   navigate(
                     to.music(next === 'all' ? undefined : next, {
@@ -583,8 +637,11 @@ export function MusicPage({
       ) : (
         <div className="space-y-8">
           {tvLayout() && <MusicBar />}
+          {box.suggestions}
           {account.isLoading ? (
             <Loading />
+          ) : mine ? (
+            <LibrarySearch term={term} />
           ) : wanted ? (
             <List
               key={JSON.stringify(wanted)}

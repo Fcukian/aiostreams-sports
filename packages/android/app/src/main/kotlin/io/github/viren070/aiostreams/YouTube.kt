@@ -101,8 +101,10 @@ class YouTube(private val send: (JsonObject) -> Unit) {
                 ask.body?.let {
                     post(it.toRequestBody("application/json".toMediaType()))
                     header("Origin", ask.origin)
-                    ask.token?.takeUnless { ask.music }?.let { token -> header("Authorization", "Bearer $token") }
                 }
+                // Of what is read, only the history needs to know whose it is.
+                ask.token?.takeIf { !ask.music && (ask.body != null || ask.path.startsWith("/api/stats/")) }
+                    ?.let { header("Authorization", "Bearer $it") }
             }
             .build()
         return asking.newCall(request).execute().use { response ->
@@ -195,7 +197,7 @@ class YouTube(private val send: (JsonObject) -> Unit) {
             "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
         const val WEB_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-        val ASKED = listOf("/tv", "/s/", "/o/oauth2/", "/youtubei/v1/")
+        val ASKED = listOf("/tv", "/s/", "/o/oauth2/", "/youtubei/v1/", "/api/stats/", "/complete/search?")
 
         /** How much is kept around each `find`. */
         const val AROUND = 400

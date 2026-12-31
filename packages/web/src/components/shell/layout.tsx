@@ -69,6 +69,7 @@ import { RandomPick } from '@/components/media/random-pick';
 import { ItemMenuHost } from '@/components/media/item-menu';
 import { PlayerPage } from '@/app/player/page';
 import { LinkPage } from '@/app/link/page';
+import { TubeMenu } from '@/features/youtube/menu';
 import { MusicBar } from '@/features/music/bar';
 import { MusicHost } from '@/features/music/player';
 import { GlideLayers } from './glide-layers';
@@ -500,6 +501,7 @@ export function WebLayout() {
       </div>
       {playing && <Outlet />}
       <MusicHost />
+      <TubeMenu />
       {playback &&
         !isMusic(playback) &&
         ('link' in playback ? (
