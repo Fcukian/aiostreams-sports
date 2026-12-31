@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import packs from './packs.json' with { type: 'json' };
 import {
   along,
+  namesake,
   orderOf,
   readRoadMaps,
   seenFrom,
@@ -81,6 +82,11 @@ describe('the lists shipped', () => {
     const has = (id: string) => orderOf(maps.find((m) => m.id === id)!);
     expect(has('mcu')).toBe('chronological');
     expect(has('doctor-who')).toBe('release');
+  });
+  it('take their logo from the title with their name', () => {
+    const of = (id: string) => namesake(maps.find((m) => m.id === id)!);
+    expect(of('hunger-games')).toBeTruthy();
+    expect(of('mcu')).toBeUndefined();
   });
   it('fall back to the usual order', () => {
     const mcu = maps.find((m) => m.id === 'mcu')!;

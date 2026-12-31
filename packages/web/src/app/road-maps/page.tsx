@@ -92,7 +92,7 @@ export function RoadMapsPage() {
       {sections(all).map((section) => (
         <section key={section.id} className="space-y-4">
           <h2 className="text-xl font-semibold">{section.name}</h2>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-5">
             {section.roads.map((road) => (
               <RoadTile
                 key={road.Id}

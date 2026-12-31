@@ -4,6 +4,7 @@ import {
   along,
   idsOf,
   matchedEpisodeOf,
+  namesake,
   orderOf,
   rememberedShowEpisodes,
   RoadMapLists,
@@ -157,6 +158,7 @@ const cardOf = (map: RoadMap) => ({
   Popularity: map.popularity,
   Accent: map.theme.accent,
   Emblem: map.theme.emblem,
+  Logo: namesake(map),
 });
 
 const stopCard = (stop: RoadStop) => ({
