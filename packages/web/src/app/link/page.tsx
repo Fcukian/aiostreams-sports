@@ -40,6 +40,7 @@ import { PlayerControls } from '@/features/player/controls';
 import { Cover } from '@/features/player/cover';
 import { PlayerFailure } from '@/features/player/failure';
 import { asksFirst, countPlayedOn } from '@/features/player/next-episode';
+import { Opening } from '@/features/youtube/opening';
 import { Recommended } from '@/features/youtube/recommended';
 import { UpNextScreen } from '@/features/youtube/up-next-screen';
 import { playsOn, useTubeNext } from '@/features/youtube/up-next';
@@ -204,6 +205,8 @@ function WaitingCover({
 
 /** Videos played on to with nobody there, after which it waits to be told. */
 const UNATTENDED = 20;
+/** Times a YouTube link that failed is asked for again before saying so. */
+const ATTEMPTS = 2;
 
 function YouTubeLink({
   id,
@@ -217,9 +220,12 @@ function YouTubeLink({
   /** Plays on to another once it ends. */
   on: boolean;
 }) {
-  const stream = useYouTubeStream(id);
+  // A link that stops playing is asked for again, and carries on from there.
+  const [attempt, setAttempt] = React.useState({ n: 0, at: 0 });
+  const stream = useYouTubeStream(id, attempt.n);
   const { prefs } = usePlaybackPrefs();
-  const { next, previous, suggested, loading, play } = useTubeNext(id, on);
+  const { next, previous, about, picture, suggested, loading, play } =
+    useTubeNext(id, on);
   const [ended, setEnded] = React.useState(false);
   const over = ended && !next && !loading;
   const stop = useLatest(view.stop);
@@ -250,8 +256,19 @@ function YouTubeLink({
         onBack={view.stop}
       />
     );
-  if (ended && loading) return <Waiting name={name} view={view} />;
-  if (stream.isLoading) return <Waiting name={name} view={view} />;
+  if ((ended && loading) || stream.isLoading)
+    return on ? (
+      <Unplayed name={name} view={view}>
+        <OpeningPage
+          name={name}
+          about={about}
+          picture={picture}
+          onBack={view.stop}
+        />
+      </Unplayed>
+    ) : (
+      <Waiting name={name} view={view} />
+    );
   if (!stream.data) {
     const failed = t`This video didn't load.`;
     return (
@@ -272,7 +289,24 @@ function YouTubeLink({
   }
   return (
     <LinkPlayer
+      key={attempt.n}
       {...following}
+      startMs={attempt.at}
+      cover={
+        on
+          ? (hidden) => (
+              <Opening
+                name={name}
+                about={about}
+                picture={picture}
+                hidden={hidden}
+              />
+            )
+          : undefined
+      }
+      caption={about}
+      onAgain={(at) => setAttempt(({ n }) => ({ n: n + 1, at }))}
+      tries={ATTEMPTS - attempt.n}
       over={<Recommended items={suggested} onPlay={play} />}
       name={name}
       url={stream.data.url}
@@ -280,6 +314,19 @@ function YouTubeLink({
       view={view}
     />
   );
+}
+
+function OpeningPage({
+  onBack,
+  ...video
+}: {
+  name: string;
+  about: string;
+  picture?: string;
+  onBack(): void;
+}) {
+  useAction('back', onBack);
+  return <Opening {...video} />;
 }
 
 /** YouTube's own player, as its streams open for no other page. */
@@ -509,6 +556,14 @@ interface LinkPlayerProps {
   onPrevious?: () => void;
   /** Drawn over the controls. */
   over?: React.ReactNode;
+  /** In place of the title's, until the first frame. */
+  cover?: (hidden: boolean) => React.ReactNode;
+  /** Under the title, such as whose video it is. */
+  caption?: string;
+  /** Asks for the link again, and plays on from there. */
+  onAgain?(positionMs: number): void;
+  /** How often it still does so by itself. */
+  tries?: number;
 }
 
 function LinkPlayer(props: LinkPlayerProps) {
@@ -537,6 +592,10 @@ function PlayedLink({
   onNext,
   onPrevious,
   over,
+  cover,
+  caption,
+  onAgain,
+  tries = 0,
   prefs,
 }: LinkPlayerProps & { prefs: PlaybackPrefs }) {
   const { client } = useSession();
@@ -562,6 +621,11 @@ function PlayedLink({
     url,
     startMs,
     onEnded: onEnded ?? view.stop,
+    onFailover: async (at) => {
+      if (!onAgain || tries <= 0) return false;
+      onAgain(at);
+      return true;
+    },
     prefs,
     subtitleStyle,
     stream,
@@ -583,7 +647,12 @@ function PlayedLink({
   const failure = error ?? '';
   return (
     <>
-      {!view.mini && <Cover item={item} hidden={started || pip} />}
+      {!view.mini &&
+        (cover ? (
+          cover(started || pip)
+        ) : (
+          <Cover item={item} hidden={started || pip} />
+        ))}
       <PlayerSurface
         video={hostPlayer ? undefined : video}
         player={player}
@@ -603,7 +672,10 @@ function PlayedLink({
                 player.retry && {
                   label: player.retry.label,
                   icon: <BiRefresh />,
-                  run: player.retry.run,
+                  // The same link would only fail again.
+                  run: onAgain
+                    ? () => onAgain(position.current())
+                    : player.retry.run,
                 }
               }
             />
@@ -617,6 +689,8 @@ function PlayedLink({
                 onNext={onNext}
                 onPrevious={onPrevious}
                 steps={onNext || onPrevious ? 'playlist' : undefined}
+                caption={caption || undefined}
+                pauseScreens={!cover}
               />
               {over}
             </>

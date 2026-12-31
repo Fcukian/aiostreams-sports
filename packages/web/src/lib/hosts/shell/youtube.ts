@@ -3,12 +3,20 @@ import { ask } from './bridge';
 
 let requests = 0;
 
-export function resolveYouTube(id: string): Promise<YouTubeStream | null> {
+/** `skip` has the app try that many ways of asking last. */
+export function resolveYouTube(
+  id: string,
+  skip = 0
+): Promise<YouTubeStream | null> {
   const request = String(++requests);
-  return ask({ type: 'youtube-resolve', request, id }, 'youtube-resolved', {
-    timeoutMs: 20_000,
-    matches: (m) => m.request === request,
-  })
+  return ask(
+    { type: 'youtube-resolve', request, id, skip },
+    'youtube-resolved',
+    {
+      timeoutMs: 20_000,
+      matches: (m) => m.request === request,
+    }
+  )
     .then(({ url, originalLanguage }) =>
       url ? { url, originalLanguage } : null
     )
