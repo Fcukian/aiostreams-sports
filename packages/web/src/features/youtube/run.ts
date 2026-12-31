@@ -26,6 +26,11 @@ export function begin(item: TubeItem, list: TubeItem[] = []): void {
   unqueue(item.id);
 }
 
+/** The rest of the playlist one was opened from, once all of it is known. */
+export function grow(from: string, list: TubeItem[]): void {
+  if (played[0]?.id === from && listed.length < list.length) listed = list;
+}
+
 /** One opened or moved on to, as its card had it. */
 export const known = (id: string) =>
   played.find((i) => i.id === id) ?? listed.find((i) => i.id === id);

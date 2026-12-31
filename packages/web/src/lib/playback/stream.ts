@@ -61,11 +61,16 @@ export const needsAppPlayer = (source: SourceInfo) =>
   !!source.aiostreams?.torrent ||
   !!requiredHeaders(source);
 
+/** How many lines the screen has, however the page is scaled. */
+const screenLines = () => Math.round(screen.height * devicePixelRatio);
+
 async function youTubeStream(
   id: string,
   skip = 0
 ): Promise<YouTubeStream | null> {
-  return (await currentHost().resolveYouTube?.(id, skip)) ?? null;
+  return (
+    (await currentHost().resolveYouTube?.(id, skip, screenLines())) ?? null
+  );
 }
 
 export async function playerUrl(

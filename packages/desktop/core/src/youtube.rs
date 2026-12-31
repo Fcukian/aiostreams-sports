@@ -173,7 +173,8 @@ pub struct Stream {
     pub playable: Option<String>,
 }
 
-pub fn resolve(video_id: &str) -> Option<Stream> {
+/// `height` is the screen's, for a picture taller than every device decodes.
+pub fn resolve(video_id: &str, height: Option<u32>) -> Option<Stream> {
     let valid = video_id.len() == 11
         && video_id
             .bytes()
@@ -187,7 +188,7 @@ pub fn resolve(video_id: &str) -> Option<Stream> {
         .into();
     CLIENTS
         .iter()
-        .find_map(|client| match ask(&agent, client, video_id) {
+        .find_map(|client| match ask(&agent, client, video_id, height) {
             Ok(url) => url,
             Err(e) => {
                 log::warn!("youtube {}: {e}", client.name);
@@ -196,7 +197,12 @@ pub fn resolve(video_id: &str) -> Option<Stream> {
         })
 }
 
-fn ask(agent: &ureq::Agent, client: &Client, video_id: &str) -> Result<Option<Stream>, String> {
+fn ask(
+    agent: &ureq::Agent,
+    client: &Client,
+    video_id: &str,
+    height: Option<u32>,
+) -> Result<Option<Stream>, String> {
     let mut visitor: Option<String> = None;
     for _ in 0..2 {
         let answer = player(agent, client, video_id, visitor.as_deref())?;
@@ -215,7 +221,10 @@ fn ask(agent: &ureq::Agent, client: &Client, video_id: &str) -> Result<Option<St
                 original_language: original
                     .and_then(|id| id.split('.').next())
                     .map(String::from),
-                playable: client.hls.then(|| playable(agent, url, original)).flatten(),
+                playable: client
+                    .hls
+                    .then(|| playable(agent, url, original, height))
+                    .flatten(),
             }));
         }
         // Without a visitor id YouTube refuses, but hands one out for the next ask.
@@ -246,14 +255,19 @@ fn original_audio(streaming: &Value) -> Option<&str> {
         .as_str()
 }
 
-fn playable(agent: &ureq::Agent, url: &str, original: Option<&str>) -> Option<String> {
+fn playable(
+    agent: &ureq::Agent,
+    url: &str,
+    original: Option<&str>,
+    height: Option<u32>,
+) -> Option<String> {
     let master = agent
         .get(url)
         .call()
         .and_then(|mut response| response.body_mut().read_to_string())
         .inspect_err(|e| log::warn!("youtube playlist: {e}"))
         .ok()?;
-    one_variant(&master, original)
+    one_variant(&master, original, height)
 }
 
 type Attributes<'a> = Vec<(&'a str, &'a str)>;
@@ -281,7 +295,10 @@ fn edl_value(value: &str) -> String {
 
 /// The largest H.264 variant of `master` with its group's audio as an EDL, each
 /// audio opened only once mpv picks it by language.
-fn one_variant(master: &str, original: Option<&str>) -> Option<String> {
+/// How tall H.264 goes there, which every device decodes.
+const H264_MOST: u32 = 1080;
+
+fn one_variant(master: &str, original: Option<&str>, screen: Option<u32>) -> Option<String> {
     let mut audio = Vec::new();
     let mut best: Option<((u32, u64), Attributes, &str)> = None;
     let mut lines = master.lines();
@@ -300,8 +317,12 @@ fn one_variant(master: &str, original: Option<&str>) -> Option<String> {
             let bandwidth = get(&variant, "BANDWIDTH")
                 .and_then(|b| b.parse().ok())
                 .unwrap_or(0);
-            let h264 = get(&variant, "CODECS").is_some_and(|c| c.starts_with("avc1"));
-            if h264
+            let codecs = get(&variant, "CODECS").unwrap_or_default();
+            // Past that it is VP9, and only worth it on a screen that shows it.
+            let taller = codecs.starts_with("vp09")
+                && height > H264_MOST
+                && screen.is_some_and(|screen| height <= screen);
+            if (codecs.starts_with("avc1") || taller)
                 && best
                     .as_ref()
                     .is_none_or(|(size, ..)| (height, bandwidth) > *size)
@@ -429,6 +450,33 @@ mod tests {
         ]);
         assert_eq!(original_audio(&unnamed), Some("en.4"));
         assert_eq!(original_audio(&json!({})), None);
+    }
+
+    #[test]
+    fn plays_as_tall_a_picture_as_the_screen_shows() {
+        let master = [
+            "#EXTM3U",
+            r#"#EXT-X-MEDIA:URI="a.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default""#,
+            r#"#EXT-X-STREAM-INF:BANDWIDTH=7200000,CODECS="avc1.64002A,mp4a.40.2",RESOLUTION=1920x1080,AUDIO="234""#,
+            "h264-1080",
+            r#"#EXT-X-STREAM-INF:BANDWIDTH=5500000,CODECS="vp09.00.41.08,mp4a.40.2",RESOLUTION=1920x1080,AUDIO="234""#,
+            "vp9-1080",
+            r#"#EXT-X-STREAM-INF:BANDWIDTH=14000000,CODECS="vp09.00.50.08,mp4a.40.2",RESOLUTION=2560x1440,AUDIO="234""#,
+            "vp9-1440",
+            r#"#EXT-X-STREAM-INF:BANDWIDTH=28000000,CODECS="vp09.00.51.08,mp4a.40.2",RESOLUTION=3840x2160,AUDIO="234""#,
+            "vp9-2160",
+        ]
+        .join("\n");
+        for (screen, plays) in [
+            (None, "h264-1080"),
+            (Some(1080), "h264-1080"),
+            (Some(1440), "vp9-1440"),
+            (Some(1600), "vp9-1440"),
+            (Some(2160), "vp9-2160"),
+        ] {
+            let edl = one_variant(&master, None, screen).unwrap();
+            assert!(edl.contains(plays), "{screen:?}: {edl}");
+        }
     }
 
     #[test]

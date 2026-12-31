@@ -2,7 +2,11 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
 import {
+  BiBlock,
   BiCheck,
+  BiChevronDown,
+  BiChevronUp,
+  BiHide,
   BiListMinus,
   BiListPlus,
   BiPlus,
@@ -11,6 +15,7 @@ import {
   BiSolidLike,
   BiSolidPlaylist,
   BiTime,
+  BiTrash,
   BiUser,
 } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
@@ -22,7 +27,8 @@ import { useSession } from '@/lib/jellyfin/session';
 import { createLive, useLive } from '@/lib/live-value';
 import { toast } from '@/lib/toast';
 import { askTube } from './account';
-import { resumeAt, useWatched } from './history';
+import { hideChannel, hideVideo } from './hidden';
+import { forgetLeft, resumeAt, useWatched } from './history';
 import {
   useOwnTubePlaylists,
   useRating,
@@ -37,6 +43,10 @@ interface Asked {
   item: TubeItem;
   /** The playlist it was listed in, which it can be taken off. */
   playlist?: string;
+  /** All of that playlist, in order. */
+  among?: TubeItem[];
+  /** Listed in the account's history, which it can be taken off. */
+  history?: boolean;
   /** It plays now, so it can't be queued. */
   playing?: boolean;
   part?: 'playlists' | 'about';
@@ -79,7 +89,7 @@ export function TubeMenu() {
   );
 }
 
-function Options({ item, playlist, playing }: Asked) {
+function Options({ item, playlist, among = [], history, playing }: Asked) {
   const { client, user } = useSession();
   const userId = user.Id!;
   const library = useTubeLibrary();
@@ -98,6 +108,19 @@ function Options({ item, playlist, playing }: Asked) {
     else toast.error(t`YouTube didn't say whose it is.`);
   };
   const video = item.kind === 'video';
+  const place = among.findIndex((other) => other.id === item.id);
+  const above = among[place - 1];
+  const below = place < 0 ? undefined : among[place + 1];
+  // YouTube is told where its menu lets it be; here they go either way.
+  const tell = (about: RegExp) => {
+    const tokens = (item.says ?? [])
+      .filter(({ text }) => about.test(text))
+      .map(({ token }) => token);
+    if (tokens.length)
+      void library
+        .say(tokens)
+        .catch((error) => console.warn('youtube feedback', error));
+  };
   const later = playlist === `VL${WATCH_LATER}`;
   return (
     <div className="-mx-2">
@@ -173,6 +196,59 @@ function Options({ item, playlist, playing }: Asked) {
         >
           <Trans>Go to channel</Trans>
         </MenuOption>
+      )}
+      {video && playlist && library.signedIn && item.set && above?.set && (
+        <MenuOption
+          icon={<BiChevronUp />}
+          onPress={act(() => void library.move(playlist, item, above))}
+        >
+          <Trans>Move up</Trans>
+        </MenuOption>
+      )}
+      {video && playlist && library.signedIn && item.set && below?.set && (
+        <MenuOption
+          icon={<BiChevronDown />}
+          onPress={act(() => void library.move(playlist, below, item))}
+        >
+          <Trans>Move down</Trans>
+        </MenuOption>
+      )}
+      {video && history && !!item.says?.length && (
+        <MenuOption
+          icon={<BiTrash />}
+          onPress={act(() => {
+            forgetLeft(userId, item.id);
+            void library.unwatch(item.says!.map(({ token }) => token));
+          })}
+        >
+          <Trans>Remove from history</Trans>
+        </MenuOption>
+      )}
+      {video && !history && !playlist && !playing && (
+        <>
+          <MenuOption
+            icon={<BiHide />}
+            onPress={act(() => {
+              hideVideo(userId, item.id);
+              tell(/interested/i);
+              toast.success(t`You won't see that one again.`);
+            })}
+          >
+            <Trans>Not interested</Trans>
+          </MenuOption>
+          {item.by && (
+            <MenuOption
+              icon={<BiBlock />}
+              onPress={act(() => {
+                hideChannel(userId, item.by!, item.lines[0] ?? '');
+                tell(/recommend/i);
+                toast.success(t`That channel won't be recommended here.`);
+              })}
+            >
+              <Trans>Don't recommend this channel</Trans>
+            </MenuOption>
+          )}
+        </>
       )}
       {video && playlist && library.signedIn && (
         <MenuOption
