@@ -133,6 +133,9 @@ function Middle({
   );
 }
 
+/** How tall the strip under a game is, which Highlights lies over. */
+const FOOT = 52;
+
 export function GameCard({
   game,
   league,
@@ -185,6 +188,8 @@ export function GameCard({
           onHold();
         }}
         aria-label={gameTitle(game)}
+        // On every card, so a row's stay in line with each other.
+        data-nav-foot={FOOT}
         // Its colours would cover a mark drawn inside its edges.
         data-focus="own"
         className="flex w-full rounded-xl text-start transition-[filter] hover:brightness-110"
@@ -229,7 +234,10 @@ export function GameCard({
               </span>
             </span>
           )}
-          <span className="flex h-[3.25rem] w-full flex-none items-center gap-2 px-4 text-sm text-gray-300">
+          <span
+            style={{ height: FOOT }}
+            className="flex w-full flex-none items-center gap-2 px-4 text-sm text-gray-300"
+          >
             {home && away && (
               <LeagueLogo
                 league={league}

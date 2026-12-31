@@ -148,8 +148,20 @@ const rectOf = (el: HTMLElement) => {
   const box = el.hasAttribute('data-nav-card')
     ? (el.closest('[data-nav-box]') ?? el)
     : el;
-  return settled(box, box.getBoundingClientRect());
+  return settled(box, aboveFoot(el, box.getBoundingClientRect()));
 };
+
+/**
+ * A card with a button over its foot is measured without it (`data-nav-foot`,
+ * how tall in pixels), so that button lies below the card rather than inside.
+ */
+function aboveFoot(el: HTMLElement, r: DOMRect): DOMRect {
+  const foot = Number(el.dataset.navFoot);
+  if (!foot || !el.offsetHeight) return r;
+  // A TV draws the page scaled.
+  const height = r.height * (1 - foot / el.offsetHeight);
+  return new DOMRect(r.x, r.y, r.width, height);
+}
 
 const shifted = (r: DOMRect, x: number, y: number) =>
   new DOMRect(r.x + x, r.y + y, r.width, r.height);
