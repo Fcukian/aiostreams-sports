@@ -316,6 +316,36 @@ export function parseNext(answer: unknown): TubeItem[] {
   return [first, ...others.filter((item) => item.id !== id)];
 }
 
+/** Whose a video is, how often it was watched and when it was posted. */
+export function parseAbout(answer: unknown): string[] {
+  const results = at(answer, 'contents', 'singleColumnWatchNextResults');
+  const find = (value: unknown): Json | undefined => {
+    if (Array.isArray(value)) {
+      for (const each of value) {
+        const found = find(each);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    if (!isObject(value)) return undefined;
+    if (isObject(value.videoMetadataRenderer))
+      return value.videoMetadataRenderer;
+    return find(Object.values(value));
+  };
+  const about = find(at(results, 'results'));
+  if (!about) return [];
+  const views = at(about, 'viewCount', 'videoViewCountRenderer');
+  const channel = textOf(at(about, 'owner', 'videoOwnerRenderer', 'title'));
+  const posted = textOf(about.publishedTimeText) || textOf(about.dateText);
+  // Without both, what its card said is as good.
+  if (!channel || !posted) return [];
+  return [
+    channel,
+    textOf(at(views, 'shortViewCount')) || textOf(at(views, 'viewCount')),
+    posted,
+  ].filter(Boolean);
+}
+
 /** Whose account it is, from the list of the account's channels. */
 export function parseAccount(answer: unknown): {
   name?: string;

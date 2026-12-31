@@ -130,6 +130,7 @@ export function PlayerControls({
   release,
   live = false,
   showAtOpen = false,
+  pauseScreens = true,
 }: {
   item: BaseItemDto;
   player: PlayerController;
@@ -153,6 +154,8 @@ export function PlayerControls({
   /** A channel: the programme in place of the seek bar, and zapping. */
   live?: boolean;
   showAtOpen?: boolean;
+  /** Dims the picture under what's playing while it stays paused. */
+  pauseScreens?: boolean;
 }) {
   const { state } = player;
   const latest = useLatest(player);
@@ -212,6 +215,7 @@ export function PlayerControls({
     channels ||
     scrubbing === 'remote';
   const pauseScreenFits =
+    pauseScreens &&
     ready &&
     !player.external &&
     !locked &&

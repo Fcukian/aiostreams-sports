@@ -42,9 +42,11 @@ class YouTube(private val send: (JsonObject) -> Unit) {
 
     private class Stream(val url: String, val originalLanguage: String?)
 
-    fun resolve(request: String, videoId: String) = worker.execute {
+    /** `skip` tries that many ways of asking last, as their streams didn't play. */
+    fun resolve(request: String, videoId: String, skip: Int) = worker.execute {
         val stream = if (VIDEO_ID.matches(videoId)) {
-            CLIENTS.firstNotNullOfOrNull { runCatching { ask(it, videoId) }.onFailure { e -> AppLog.w(TAG, it.name, e) }.getOrNull() }
+            val first = skip.coerceIn(0, CLIENTS.size)
+            (CLIENTS.drop(first) + CLIENTS.take(first)).firstNotNullOfOrNull { runCatching { ask(it, videoId) }.onFailure { e -> AppLog.w(TAG, it.name, e) }.getOrNull() }
         } else {
             null
         }

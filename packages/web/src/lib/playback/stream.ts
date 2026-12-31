@@ -61,8 +61,11 @@ export const needsAppPlayer = (source: SourceInfo) =>
   !!source.aiostreams?.torrent ||
   !!requiredHeaders(source);
 
-async function youTubeStream(id: string): Promise<YouTubeStream | null> {
-  return (await currentHost().resolveYouTube?.(id)) ?? null;
+async function youTubeStream(
+  id: string,
+  skip = 0
+): Promise<YouTubeStream | null> {
+  return (await currentHost().resolveYouTube?.(id, skip)) ?? null;
 }
 
 export async function playerUrl(
@@ -76,11 +79,14 @@ export async function playerUrl(
     : directUrl(client, itemId, source);
 }
 
-/** Asked for on every play, as YouTube's links expire. */
-export const useYouTubeStream = (id: string | undefined) =>
+/**
+ * Asked for on every play, as YouTube's links expire. `attempt` counts those
+ * whose stream then failed: a new link first, then one asked for another way.
+ */
+export const useYouTubeStream = (id: string | undefined, attempt = 0) =>
   useQuery({
-    queryKey: ['youtube-stream', id],
-    queryFn: () => youTubeStream(id!),
+    queryKey: ['youtube-stream', id, attempt],
+    queryFn: () => youTubeStream(id!, attempt % 3 === 2 ? 1 : 0),
     enabled: !!id,
     gcTime: 0,
   });

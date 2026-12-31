@@ -13,6 +13,10 @@ export function begin(item: TubeItem, list: TubeItem[] = []): void {
   played = [item];
 }
 
+/** One opened or moved on to, as its card had it. */
+export const known = (id: string) =>
+  played.find((i) => i.id === id) ?? listed.find((i) => i.id === id);
+
 /** What follows in the playlist, else the first suggestion not yet played. */
 export function after(id: string, suggested: TubeItem[]): TubeItem | undefined {
   const place = listed.findIndex((i) => i.id === id);
