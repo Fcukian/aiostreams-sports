@@ -368,8 +368,10 @@ router.get(
             .map((clip) => ({ ...clip, league }))
         )
     );
+    // Leagues of one organiser share its channel, so each of its videos comes once.
+    const clips = new Map(lists.flat().map((clip) => [clip.id, clip]));
     res.json({
-      clips: lists.flat().sort((a, b) => (b.at ?? 0) - (a.at ?? 0)),
+      clips: [...clips.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)),
     });
   })
 );
