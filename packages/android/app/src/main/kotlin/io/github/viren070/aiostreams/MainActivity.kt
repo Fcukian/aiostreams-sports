@@ -357,6 +357,7 @@ class MainActivity : ComponentActivity() {
             "youtube-resolve" -> youtube.resolve(
                 message["request"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 message["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                message["skip"]?.jsonPrimitive?.intOrNull ?: 0,
             )
             "youtube-ask" -> youtube.ask(
                 message["request"]?.jsonPrimitive?.contentOrNull.orEmpty(),

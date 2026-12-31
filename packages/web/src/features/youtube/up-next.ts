@@ -4,8 +4,8 @@ import { navigate, to } from '@/lib/paths';
 import { playLinkOn } from '@/lib/playback/session';
 import { askTube } from './account';
 import { tubeLink } from './lists';
-import { parseNext, type TubeItem } from './parse';
-import { after, before, begin, moveTo } from './run';
+import { parseAbout, parseNext, type TubeItem } from './parse';
+import { after, before, begin, known, moveTo } from './run';
 
 /** Marks a video opened from the YouTube page, which plays on to another. */
 const TUBE = 'tube';
@@ -21,6 +21,9 @@ export function openVideo(item: TubeItem, list?: TubeItem[]): void {
 export interface TubeNext {
   next?: TubeItem;
   previous?: TubeItem;
+  /** Whose the video is, and when it was posted. */
+  about: string;
+  picture?: string;
   /** Others like it. */
   suggested: TubeItem[];
   /** Still being asked for. */
@@ -32,21 +35,30 @@ export interface TubeNext {
 export function useTubeNext(id: string, on: boolean): TubeNext {
   const { client, user } = useSession();
   const userId = user.Id!;
-  const suggested = useQuery({
+  const answer = useQuery({
     queryKey: ['youtube', userId, 'next', id],
     enabled: on,
-    queryFn: async () =>
-      parseNext(await askTube(client, userId, 'next', { videoId: id })),
+    queryFn: async () => {
+      const answer = await askTube(client, userId, 'next', { videoId: id });
+      return { items: parseNext(answer), about: parseAbout(answer) };
+    },
     staleTime: Infinity,
     retry: 1,
   });
-  if (!on) return { suggested: [], loading: false, play: () => {} };
-  const next = after(id, suggested.data ?? []);
+  if (!on) return { about: '', suggested: [], loading: false, play: () => {} };
+  const items = answer.data?.items ?? [];
+  const next = after(id, items);
+  const card = known(id);
+  const about = answer.data?.about.length
+    ? answer.data.about
+    : (card?.lines ?? []);
   return {
     next,
     previous: before(id),
-    suggested: (suggested.data ?? []).filter((item) => item.id !== id),
-    loading: !next && suggested.isLoading,
+    about: about.join(' · '),
+    picture: card?.picture,
+    suggested: items.filter((item) => item.id !== id),
+    loading: !next && answer.isLoading,
     play: (item) => {
       moveTo(item, id);
       playLinkOn(tubeLink(item.id), item.title, TUBE);

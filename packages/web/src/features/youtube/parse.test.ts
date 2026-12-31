@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
+  parseAbout,
   parseAccount,
   parseNext,
   parsePage,
@@ -269,4 +270,44 @@ it('reads what plays after a video', () => {
   };
   expect(parseNext(answer).map((item) => item.title)).toEqual(['Two', 'One']);
   expect(parseNext({})).toEqual([]);
+});
+
+describe('parseAbout', () => {
+  const answer = (video: object) => ({
+    contents: {
+      singleColumnWatchNextResults: {
+        results: {
+          results: {
+            contents: [
+              {
+                itemSectionRenderer: {
+                  contents: [{ videoMetadataRenderer: video }],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const owner = { videoOwnerRenderer: { title: { simpleText: 'Someone' } } };
+  it('says whose it is, how often watched and when posted', () => {
+    expect(
+      parseAbout(
+        answer({
+          owner,
+          viewCount: {
+            videoViewCountRenderer: {
+              shortViewCount: { simpleText: '1.2M views' },
+            },
+          },
+          publishedTimeText: { simpleText: '3 weeks ago' },
+        })
+      )
+    ).toEqual(['Someone', '1.2M views', '3 weeks ago']);
+  });
+  it('leaves it to the card without a date', () => {
+    expect(parseAbout(answer({ owner }))).toEqual([]);
+    expect(parseAbout({})).toEqual([]);
+  });
 });

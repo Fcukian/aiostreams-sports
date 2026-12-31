@@ -51,9 +51,11 @@ export function UpNextScreen({
             <Trans>Up next</Trans>
           </p>
           <p className="line-clamp-2 text-xl font-semibold">{item.title}</p>
-          {item.lines[0] && (
-            <p className="truncate text-sm text-[--muted]">{item.lines[0]}</p>
-          )}
+          {item.lines.slice(0, 2).map((line) => (
+            <p key={line} className="truncate text-sm text-[--muted]">
+              {line}
+            </p>
+          ))}
         </div>
         <div className="flex justify-center gap-2">
           <PlayerAction
