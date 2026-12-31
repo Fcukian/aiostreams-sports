@@ -131,6 +131,8 @@ export function PlayerControls({
   live = false,
   showAtOpen = false,
   pauseScreens = true,
+  extra,
+  onCaption,
 }: {
   item: BaseItemDto;
   player: PlayerController;
@@ -156,6 +158,10 @@ export function PlayerControls({
   showAtOpen?: boolean;
   /** Dims the picture under what's playing while it stays paused. */
   pauseScreens?: boolean;
+  /** Buttons of its own, before the rest. */
+  extra?: React.ReactNode;
+  /** Pressing the line under the title. */
+  onCaption?: () => void;
 }) {
   const { state } = player;
   const latest = useLatest(player);
@@ -604,14 +610,25 @@ export function PlayerControls({
           <p data-name="name" className="truncate font-semibold">
             {itemTitle(item)}
           </p>
-          {subtitle && (
-            <p
-              data-name="detail"
-              className="truncate text-[0.875em] text-gray-300"
-            >
-              {subtitle}
-            </p>
-          )}
+          {subtitle &&
+            (onCaption ? (
+              <button
+                type="button"
+                data-name="detail"
+                data-focus="own"
+                onClick={onCaption}
+                className="block max-w-full truncate rounded text-start text-[0.875em] text-gray-300 hover:text-white hover:underline focus-visible:text-white focus-visible:underline"
+              >
+                {subtitle}
+              </button>
+            ) : (
+              <p
+                data-name="detail"
+                className="truncate text-[0.875em] text-gray-300"
+              >
+                {subtitle}
+              </p>
+            ))}
         </div>
         <div
           data-ui="player-top-end"
@@ -857,7 +874,7 @@ export function PlayerControls({
           {!touch && !tv && <Volume player={player} />}
           {channel && <LiveActions channel={channel} />}
           <OptionButtons
-            first={live && <GameButton />}
+            first={live ? <GameButton /> : extra}
             programmeEnds={channel?.programme?.EndDate}
             player={player}
             onMenu={onMenu}

@@ -1,12 +1,11 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
-import { BiArrowBack, BiSearch, BiUser, BiUserCircle } from 'react-icons/bi';
+import { BiArrowBack, BiUser, BiUserCircle } from 'react-icons/bi';
 import { Button } from '@aiostreams/ui/button';
 import { Modal } from '@aiostreams/ui/modal';
 import { Skeleton } from '@aiostreams/ui/skeleton';
-import { TextInput } from '@aiostreams/ui/text-input';
-import { cn } from '@aiostreams/ui/core/styling';
+import { Switch } from '@aiostreams/ui/switch';
 import { BarButton, FilterChip } from '@/components/filter-bar';
 import { ListEnd, NothingHere } from '@/components/list-end';
 import { MediaRow } from '@/components/media/media-row';
@@ -14,22 +13,37 @@ import { PillTabs } from '@/components/pill-tabs';
 import { QrCode } from '@/components/qr-code';
 import { PageBody, PageHeader } from '@/components/shell/page';
 import {
+  askSuggestions,
   useSigningIn,
   useSignOut,
   useTubeAccount,
   useYouTubeOffered,
 } from '@/features/youtube/account';
 import {
+  TOPICS,
   TUBE_VIEWS,
   useRowMore,
   useTubeList,
   viewList,
+  type Topic,
   type TubeList,
   type TubeView,
 } from '@/features/youtube/lists';
 import { TubeCard } from '@/features/youtube/card';
+import { Channel } from '@/features/youtube/channel';
+import { FilterChipButton, SearchFilters } from '@/features/youtube/filters';
+import { setTellsYouTube, useTellsYouTube } from '@/features/youtube/history';
+import {
+  filterParams,
+  filtersFrom,
+  filtersText,
+} from '@/features/youtube/search';
+import { useSearchBox } from '@/features/youtube/search-box';
+import { useSession } from '@/lib/jellyfin/session';
 import { openVideo } from '@/features/youtube/up-next';
 import type { TubeItem, TubeRow } from '@/features/youtube/parse';
+import { tvLayout } from '@/lib/device';
+import { useAction } from '@/lib/input';
 import { goBackInApp, navigate, to } from '@/lib/paths';
 
 const GRID =
@@ -165,6 +179,11 @@ function List({ list, name }: { list: TubeList; name: string }) {
                 <TubeCard
                   key={item.id}
                   item={item}
+                  playlist={
+                    'id' in list && list.id.startsWith('VL')
+                      ? list.id
+                      : undefined
+                  }
                   onOpen={() => open(item, playlist)}
                 />
               ))}
@@ -258,6 +277,8 @@ function SignIn() {
 function AccountButton({ name }: { name?: string }) {
   const [asking, setAsking] = React.useState(false);
   const signOut = useSignOut();
+  const userId = useSession().user.Id!;
+  const tells = useTellsYouTube(userId);
   const who = name ?? t`Your account`;
   return (
     <>
@@ -270,8 +291,20 @@ function AccountButton({ name }: { name?: string }) {
         open={asking}
         onOpenChange={setAsking}
         title={who}
-        description={t`Signs this profile out of YouTube on all its devices. Other profiles stay signed in.`}
       >
+        <Switch
+          side="right"
+          label={t`Add to my YouTube history`}
+          help={t`Tells this YouTube account what the profile watches and plays here, so its recommendations learn from it.`}
+          value={tells}
+          onValueChange={(on) => setTellsYouTube(userId, on)}
+        />
+        <p className="text-sm text-[--muted]">
+          <Trans>
+            Signing out does so on all this profile's devices. Other profiles
+            stay signed in.
+          </Trans>
+        </p>
         <Button
           intent="alert-subtle"
           className="rounded-full"
@@ -295,16 +328,27 @@ export function YouTubePage({
   list,
   name,
   term,
+  filters,
 }: {
   view?: string;
   list?: string;
   name?: string;
   term?: string;
+  /** What a search is narrowed to. */
+  filters?: string;
 }) {
   const offered = useYouTubeOffered();
   const account = useTubeAccount();
-  const [typed, setTyped] = React.useState(term ?? '');
-  React.useEffect(() => setTyped(term ?? ''), [term]);
+  const box = useSearchBox({
+    // eslint-disable-next-line lingui/no-unlocalized-strings -- for custom CSS
+    name: 'tube-search',
+    term,
+    placeholder: t`Search YouTube`,
+    width: 'w-64',
+    suggest: askSuggestions,
+    onSearch: (search) => navigate(to.youTube(undefined, { search, filters })),
+  });
+  const narrowed = filtersFrom(filters);
   const current = isView(view) ? view : 'home';
   const labels: Record<TubeView, string> = {
     home: t`Home`,
@@ -313,21 +357,43 @@ export function YouTubePage({
     playlists: t`Playlists`,
     history: t`History`,
   };
-  const search = (text: string) => {
-    const wanted = text.trim();
-    if (wanted) navigate(to.youTube(undefined, { search: wanted }));
+  const topics: Record<Topic, string> = {
+    live: t`Live`,
+    gaming: t`Gaming`,
+    music: t`Music`,
+    news: t`News`,
+    sports: t`Sport`,
   };
+  const topic = (Object.keys(TOPICS) as Topic[]).find(
+    (each) => TOPICS[each] === list
+  );
+  const channel = list?.startsWith('UC') ? list : undefined;
   const wanted: TubeList = term
-    ? { search: term }
+    ? { search: term, params: filterParams(narrowed) }
     : list
       ? { id: list }
       : viewList(current);
   const inside = !!term || !!list;
+  // A remote's Back leaves a page within, in place of reaching for the menu.
+  useAction(
+    'back',
+    () => {
+      if (document.activeElement?.matches('input')) return false;
+      goBackInApp(to.youTube());
+    },
+    inside && tvLayout()
+  );
   return (
     <PageBody>
       <PageHeader
         // eslint-disable-next-line lingui/no-unlocalized-strings -- a brand
-        title={list ? (name ?? 'YouTube') : 'YouTube'}
+        title={
+          topic
+            ? topics[topic]
+            : list && !channel
+              ? (name ?? 'YouTube')
+              : 'YouTube'
+        }
         bar={
           <>
             {inside && (
@@ -352,20 +418,7 @@ export function YouTubePage({
                 }
               />
             )}
-            {!list && (
-              <TextInput
-                type="search"
-                autoComplete="off"
-                enterKeyHint="search"
-                value={typed}
-                onValueChange={setTyped}
-                onKeyDown={(e) => e.key === 'Enter' && search(typed)}
-                placeholder={t`Search YouTube`}
-                leftIcon={<BiSearch className="text-xl" />}
-                data-ui="tube-search"
-                fieldClass="w-64"
-              />
-            )}
+            {!list && box.field}
             {account.data && !inside && (
               <AccountButton name={account.data.name} />
             )}
@@ -378,8 +431,56 @@ export function YouTubePage({
         </p>
       ) : account.isLoading ? (
         <Skeleton className="h-44 max-w-xl" />
+      ) : channel ? (
+        <Channel
+          key={channel}
+          id={channel}
+          name={name}
+          view={view}
+          render={(list) => (
+            <List key={JSON.stringify(list)} list={list} name="channel" />
+          )}
+        />
       ) : account.data || inside ? (
-        <List key={JSON.stringify(wanted)} list={wanted} name={current} />
+        <>
+          {!list && box.suggestions}
+          {term && (
+            <SearchFilters
+              value={narrowed}
+              onChange={(next) =>
+                navigate(
+                  to.youTube(undefined, {
+                    search: term,
+                    filters: filtersText(next),
+                  }),
+                  { replace: true }
+                )
+              }
+            />
+          )}
+          {(topic || (!inside && current === 'home')) && (
+            <div
+              data-ui="tube-topics"
+              data-nav-group
+              className="flex flex-wrap gap-2"
+            >
+              {(Object.keys(TOPICS) as Topic[]).map((each) => (
+                <FilterChipButton
+                  key={each}
+                  on={each === topic}
+                  onClick={() =>
+                    navigate(to.youTube(undefined, { list: TOPICS[each] }), {
+                      replace: !!topic,
+                    })
+                  }
+                >
+                  {topics[each]}
+                </FilterChipButton>
+              ))}
+            </div>
+          )}
+          <List key={JSON.stringify(wanted)} list={wanted} name={current} />
+        </>
       ) : (
         <SignIn />
       )}

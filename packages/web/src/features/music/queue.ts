@@ -151,6 +151,22 @@ export function dropSong(id: string): void {
   });
 }
 
+/** Moves a song among those still to come. */
+export function shiftSong(id: string, by: 1 | -1): void {
+  const now = queue.get();
+  const from = now?.songs.findIndex((song) => song.id === id) ?? -1;
+  if (!now || from <= now.at || from + by <= now.at) return;
+  const songs = [...now.songs];
+  const [song] = songs.splice(from, 1);
+  songs.splice(from + by, 0, song);
+  queue.set({ ...now, songs });
+}
+
+/** Stops once the song that plays is over. */
+const lastSong = createLive(false);
+export const useLastSong = () => useLive(lastSong);
+export const setLastSong = (on: boolean) => lastSong.set(on);
+
 export function toggleShuffle(): void {
   const now = queue.get();
   if (!now) return;
@@ -189,6 +205,7 @@ export function step(by: 1 | -1): void {
 }
 
 export function stopMusic(): void {
+  lastSong.set(false);
   queue.set(null);
   closePlayback();
 }
@@ -197,7 +214,8 @@ export function stopMusic(): void {
 export function songOver(didFail: boolean): void {
   const now = queue.get();
   failed = didFail ? failed + 1 : 0;
-  if (!now || failed >= MOST_FAILED) return stopMusic();
+  if (!now || failed >= MOST_FAILED || (lastSong.get() && !didFail))
+    return stopMusic();
   if (!didFail && repeat.get() === 'one') return moveTo(now.at);
   if (now.at + 1 < now.songs.length) return moveTo(now.at + 1);
   if (repeat.get() === 'all') return moveTo(0);

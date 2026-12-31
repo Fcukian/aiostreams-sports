@@ -1,3 +1,4 @@
+import { createLive, useLive } from '../../lib/live-value';
 import type { TubeItem } from './parse';
 
 /*
@@ -7,18 +8,38 @@ import type { TubeItem } from './parse';
 
 let listed: TubeItem[] = [];
 let played: TubeItem[] = [];
+/** Asked to play before anything else does. */
+const queued = createLive<TubeItem[]>([]);
+export const useQueued = () => useLive(queued);
+
+export function lineUp(item: TubeItem, where: 'next' | 'last'): void {
+  const rest = queued.get().filter((i) => i.id !== item.id);
+  queued.set(where === 'next' ? [item, ...rest] : [...rest, item]);
+}
+
+export const unqueue = (id: string): void =>
+  queued.set(queued.get().filter((i) => i.id !== id));
 
 export function begin(item: TubeItem, list: TubeItem[] = []): void {
   listed = list.filter((i) => i.kind === 'video');
   played = [item];
+  unqueue(item.id);
 }
 
 /** One opened or moved on to, as its card had it. */
 export const known = (id: string) =>
   played.find((i) => i.id === id) ?? listed.find((i) => i.id === id);
 
-/** What follows in the playlist, else the first suggestion not yet played. */
+/** The rest of the playlist one was opened from. */
+export const restOf = (id: string): TubeItem[] => {
+  const place = listed.findIndex((i) => i.id === id);
+  return place < 0 ? [] : listed.slice(place + 1);
+};
+
+/** What was queued, then the playlist, else the first suggestion not yet played. */
 export function after(id: string, suggested: TubeItem[]): TubeItem | undefined {
+  const first = queued.get().find((i) => i.id !== id);
+  if (first) return first;
   const place = listed.findIndex((i) => i.id === id);
   if (place >= 0 && listed[place + 1]) return listed[place + 1];
   // Gone back to an earlier one, what followed it then follows it now.
@@ -37,6 +58,7 @@ export function before(id: string): TubeItem | undefined {
 }
 
 export function moveTo(item: TubeItem, from: string): void {
+  unqueue(item.id);
   if (played.some((p) => p.id === item.id)) return;
   const at = played.findIndex((p) => p.id === from);
   // From a playlist's start back is before all that played.

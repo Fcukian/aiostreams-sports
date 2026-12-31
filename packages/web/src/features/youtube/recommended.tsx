@@ -4,7 +4,10 @@ import React from 'react';
 import { tvLayout } from '@/lib/device';
 import { focusOn, keyboardFocus, useAction } from '@/lib/input';
 import { TubeCard } from './card';
-import type { TubeItem } from './parse';
+import { FilterChipButton } from './filters';
+import { useChannelVideos } from './lists';
+import type { TubeChannel, TubeItem } from './parse';
+import { restOf, useQueued } from './run';
 
 const PLAYER = '[data-ui=player-controls]';
 
@@ -13,15 +16,50 @@ const PLAYER = '[data-ui=player-controls]';
  * picture, which plays on above.
  */
 export function Recommended({
-  items,
+  id,
+  items: like,
+  forYou,
+  channel,
   onPlay,
 }: {
+  id: string;
+  /** Like the video, whoever is watching. */
   items: TubeItem[];
+  forYou: TubeItem[];
+  channel?: TubeChannel;
   onPlay(item: TubeItem): void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [from, setFrom] = React.useState('all');
+  const videos = useChannelVideos(channel?.id, open && from === 'channel');
+  const queue = useQueued().filter((item) => item.id !== id);
+  const rest = restOf(id);
+  const name = channel?.name ?? '';
+  const groups = [
+    { value: 'all', label: t`All`, items: like },
+    ...(queue.length
+      ? [{ value: 'queue', label: t`Queue`, items: queue }]
+      : []),
+    ...(rest.length
+      ? [{ value: 'playlist', label: t`From this playlist`, items: rest }]
+      : []),
+    ...(channel
+      ? [
+          {
+            value: 'channel',
+            label: t`From ${name}`,
+            items: (videos.data ?? []).filter((item) => item.id !== id),
+          },
+        ]
+      : []),
+    ...(forYou.length
+      ? [{ value: 'you', label: t`For you`, items: forYou }]
+      : []),
+  ];
+  const group = groups.find(({ value }) => value === from) ?? groups[0];
+  const { items } = group;
   const row = React.useRef<HTMLDivElement>(null);
-  const offered = tvLayout() && items.length > 0;
+  const offered = tvLayout() && groups.some((g) => g.items.length > 0);
   const shown = open && offered;
   const close = () => {
     const el = keyboardFocus();
@@ -50,10 +88,20 @@ export function Recommended({
     },
     offered && !open
   );
-  useAction('nav.up', close, shown);
+  useAction(
+    'nav.up',
+    () => {
+      // From the videos up to what they are narrowed to, and from there away.
+      if (keyboardFocus()?.matches('[data-ui=tube-card]')) return false;
+      close();
+    },
+    shown
+  );
   React.useEffect(() => {
     if (!shown) return;
-    const first = row.current?.querySelector<HTMLElement>('button');
+    const first =
+      row.current?.querySelector<HTMLElement>('[data-ui=tube-card]') ??
+      row.current?.querySelector<HTMLElement>('button');
     if (first) focusOn(first);
   }, [shown]);
   if (!shown) return null;
@@ -72,14 +120,31 @@ export function Recommended({
       }}
       className="fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black from-75% to-transparent pb-6 pt-14 [animation:fade-in_200ms_ease-out]"
     >
-      <h2 className="px-10 text-lg font-semibold">
-        <Trans>Recommended</Trans>
-      </h2>
+      <div data-nav-group className="flex items-center gap-2 px-10">
+        <h2 className="me-3 text-lg font-semibold">
+          <Trans>Recommended</Trans>
+        </h2>
+        {groups.length > 1 &&
+          groups.map(({ value, label }) => (
+            <FilterChipButton
+              key={value}
+              on={value === group.value}
+              onClick={() => setFrom(value)}
+            >
+              {label}
+            </FilterChipButton>
+          ))}
+      </div>
       <div
         data-nav-group
         data-nav-row
         className="flex gap-4 overflow-x-auto px-10 py-3 [scrollbar-width:none]"
       >
+        {!items.length && (
+          <p className="flex aspect-video h-44 items-center text-[--muted]">
+            {videos.isLoading ? t`Loading…` : t`There is nothing here yet.`}
+          </p>
+        )}
         {items.map((item) => (
           <div key={item.id} className="w-56 flex-none">
             <TubeCard

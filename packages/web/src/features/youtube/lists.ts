@@ -1,7 +1,17 @@
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useSession } from '@/lib/jellyfin/session';
-import { accountKey, askTube, SignedOutError } from './account';
-import { parsePage, type TubePage } from './parse';
+import { accountKey, askSite, askTube, SignedOutError } from './account';
+import {
+  parseChannel,
+  parseOrders,
+  parsePage,
+  type TubePage,
+  type TubePart,
+} from './parse';
 
 export const TUBE_VIEWS = [
   'home',
@@ -20,12 +30,27 @@ const VIEW_IDS: Record<TubeView, string> = {
   playlists: 'FEplaylist_aggregation',
   history: 'FEhistory',
 };
+const VIDEOS_PART = 'EgZ2aWRlb3PyBgQKAjoA';
 /* eslint-enable lingui/no-unlocalized-strings */
 
 export type TubeList =
-  | { search: string }
+  | { search: string; params?: string }
+  /** One of a channel's lists, in the order it comes in unless another is asked for. */
+  | { channel: string; ask: string; order?: string }
   /** A channel, playlist or one of YouTube's own lists. */
   | { id: string; params?: string };
+
+/* eslint-disable lingui/no-unlocalized-strings -- YouTube's names for them */
+/** YouTube's own pages, of those that hold videos which play here. */
+export const TOPICS = {
+  live: 'FEtopics_live',
+  gaming: 'FEtopics_gaming',
+  music: 'FEtopics_music',
+  news: 'FEtopics_news',
+  sports: 'FEtopics_sports',
+} as const;
+/* eslint-enable lingui/no-unlocalized-strings */
+export type Topic = keyof typeof TOPICS;
 
 export const viewList = (view: TubeView): TubeList => ({ id: VIEW_IDS[view] });
 
@@ -55,11 +80,24 @@ export function useTubeList(list: TubeList | undefined) {
     queryKey: ['youtube', userId, 'list', list],
     enabled: !!list,
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam }): Promise<TubePage> => {
+    queryFn: async ({
+      pageParam,
+    }): Promise<TubePage & { orders?: TubePart[] }> => {
+      if ('channel' in list!) {
+        const { channel, ask, order } = list;
+        const token = pageParam ?? order;
+        const answer = await askSite(
+          'browse',
+          token ? { continuation: token } : { browseId: channel, params: ask }
+        );
+        // Its other lists are the page's to offer.
+        return { ...parsePage(answer), tabs: [], orders: parseOrders(answer) };
+      }
       const ask = (body: object) =>
         askTubePage('search' in list! ? 'search' : 'browse', body);
       if (pageParam) return ask({ continuation: pageParam });
-      if ('search' in list!) return ask({ query: list.search });
+      if ('search' in list!)
+        return ask({ query: list.search, params: list.params });
       const page = await ask({ browseId: list!.id, params: list!.params });
       // Some lists only name the ones within them, the first of which is all of it.
       const [first] = page.tabs;
@@ -96,3 +134,26 @@ export function useRowMore(more: string | undefined, on: boolean) {
     retry: 1,
   });
 }
+
+/** The head of a channel's page, the same whoever looks. */
+export const useTubeChannel = (id: string) =>
+  useQuery({
+    queryKey: ['youtube', 'channel', id],
+    queryFn: async () =>
+      parseChannel(id, await askSite('browse', { browseId: id })),
+    staleTime: 30 * 60_000,
+    retry: 1,
+  });
+
+/** A channel's newest videos, once they are wanted. */
+export const useChannelVideos = (id: string | undefined, on: boolean) =>
+  useQuery({
+    queryKey: ['youtube', 'channel-videos', id],
+    enabled: on && !!id,
+    queryFn: async () =>
+      parsePage(
+        await askSite('browse', { browseId: id, params: VIDEOS_PART })
+      ).rows.flatMap((row) => row.items),
+    staleTime: 30 * 60_000,
+    retry: 1,
+  });

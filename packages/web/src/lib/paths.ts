@@ -35,13 +35,19 @@ export const to = {
   /** On one of its lists, a channel's or playlist's page, or a search. */
   youTube: (
     view?: string,
-    opts: { list?: string; name?: string; search?: string } = {}
+    opts: {
+      list?: string;
+      name?: string;
+      search?: string;
+      filters?: string;
+    } = {}
   ) => {
     const params = new URLSearchParams();
     if (view) params.set('view', view);
     if (opts.list) params.set('list', opts.list);
     if (opts.name) params.set('name', opts.name);
     if (opts.search) params.set('q', opts.search);
+    if (opts.filters) params.set('filters', opts.filters);
     const query = params.toString();
     return `/youtube${query ? `?${query}` : ''}`;
   },
