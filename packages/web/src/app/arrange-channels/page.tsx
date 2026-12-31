@@ -517,7 +517,7 @@ export function ArrangeChannelsPage({
         open={checking}
         onOpenChange={setChecking}
         title={t`Check the quality of ${groupName}?`}
-        description={t`The server opens each channel for a few seconds to see its real picture. It takes one connection from your provider while it runs, starts with the sports channels, and skips any it checked this week. A long list takes hours, and you can close the app meanwhile.`}
+        description={t`The server opens each channel for a few seconds to see its real picture. It takes one connection from your provider while it runs, starts with the sports channels, and skips any it already knows. A long list takes hours, and you can close the app meanwhile.`}
         contentClass="max-w-md"
         footer={
           <>
@@ -544,7 +544,7 @@ export function ArrangeChannelsPage({
         <Switch
           side="right"
           label={t`Carry on while something plays`}
-          help={t`Needs a connection to spare from your provider. Off, it pauses whenever anyone watches anything.`}
+          help={t`Needs a connection to spare from your provider. Off, it pauses whenever anyone watches live TV.`}
           value={anyway}
           onValueChange={setAnyway}
         />

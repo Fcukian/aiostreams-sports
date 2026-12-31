@@ -234,21 +234,47 @@ describe('stations', () => {
 
 it('checks what playing a copy left unknown, and nothing it has all of', () => {
   const all = { height: 1080, fps: 50, surround: false };
-  const check = m.toCheck(
-    quality({
-      checked: { ...all, seen: NOW - 1000 },
-      played: { height: 1080, seen: NOW - 1000 },
-      silent: { height: 1080, fps: 50, seen: NOW - 1000 },
-      old: { ...all, seen: NOW - 8 * 86_400_000 },
-      gone: { down: NOW },
-    }),
-    NOW
-  );
-  expect(
-    ['checked', 'played', 'silent', 'old', 'gone', 'new'].filter((key) =>
-      check({ key })
-    )
-  ).toEqual(['played', 'silent', 'old', 'gone', 'new']);
+  const known = quality({
+    checked: { ...all, seen: 1, of: 'a' },
+    unnoted: { ...all, seen: 1 },
+    swapped: { ...all, seen: 1, of: 'b' },
+    played: { height: 1080, seen: 1 },
+    silent: { height: 1080, fps: 50, seen: 1 },
+    gone: { down: 1, of: 'a' },
+    back: { down: 1, of: 'b' },
+  });
+  const keys = [...Object.keys(known.channels), 'new'];
+  const copy = (key: string) =>
+    ({
+      key,
+      listed: { meta: { id: key, behaviorHints: { stream: 'a' } } },
+    }) as never;
+  expect(keys.filter((key) => m.toCheck(known)(copy(key)))).toEqual([
+    'swapped',
+    'played',
+    'silent',
+    'gone',
+    'back',
+    'new',
+  ]);
+  // By itself it leaves alone what was looked at once.
+  expect(keys.filter((key) => m.isNew(known)(copy(key)))).toEqual([
+    'swapped',
+    'back',
+    'new',
+  ]);
+});
+
+it('knows whether anyone watches a channel, device by device', () => {
+  m.noteWatching('w', 'tv');
+  m.noteWatching('w', 'phone');
+  m.noteWatching('w', 'phone', false);
+  expect(m.someoneWatches('w')).toBe(true);
+  expect(m.someoneWatches('other')).toBe(false);
+  expect(m.someoneWatches('w', Date.now() + 60_000)).toBe(false);
+  // The TV went on to a film.
+  m.noteWatching('w', 'tv', false);
+  expect(m.someoneWatches('w')).toBe(false);
 });
 
 it('shares what is known of a channel among profiles, and keeps what each had', async () => {
