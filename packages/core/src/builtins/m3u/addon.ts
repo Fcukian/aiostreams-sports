@@ -38,6 +38,19 @@ const FORMATS: [RegExp, string][] = [
 ];
 
 /** By the path alone, as a query may name other files. */
+/**
+ * Changes when a channel's stream is swapped for another, but not with the
+ * host, login or token of its address, which change with nothing behind them.
+ */
+export function streamMark(sources: { url: string }[]): string {
+  const marks = sources.map(({ url }) => {
+    const parts = (URL.parse(url)?.pathname ?? '').split('/').filter(Boolean);
+    const last = parts.at(-1)?.replace(/\.\w+$/, '') ?? '';
+    return /^\d+$/.test(last) ? last : parts.join('/');
+  });
+  return getSimpleTextHash(marks.join('\n')).slice(0, 10);
+}
+
 const formatOf = (url: string) => {
   const path = URL.parse(url)?.pathname ?? '';
   return FORMATS.find(([pattern]) => pattern.test(path))?.[1];
@@ -269,7 +282,10 @@ export class M3uAddon {
       logo: c.logo,
       channelNumber: numberOf(lineup, i),
       genres: c.groups?.map((g) => lineup.groups[g]),
-      behaviorHints: days ? { catchupDays: days } : undefined,
+      behaviorHints: {
+        ...(days && { catchupDays: days }),
+        stream: streamMark(c.sources),
+      },
     };
   }
 
