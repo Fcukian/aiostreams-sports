@@ -199,15 +199,15 @@ function lockupOf(lockup: Json): TubeItem | undefined {
   const opened = opens(
     at(lockup, 'rendererContext', 'commandContext', 'onTap', 'innertubeCommand')
   );
+  // What it is, before what a press does: on the website a playlist's plays it.
   const kind =
-    opened?.kind ??
-    (type === 'VIDEO' || type === 'SHORT'
+    type === 'VIDEO' || type === 'SHORT'
       ? 'video'
       : type === 'CHANNEL'
         ? 'channel'
         : /PLAYLIST|COURSE|ALBUM|PODCAST/.test(type)
           ? 'playlist'
-          : undefined);
+          : opened?.kind;
   if (!kind) return undefined;
   const image = at(lockup, 'contentImage');
   const picture =
@@ -239,7 +239,8 @@ function lockupOf(lockup: Json): TubeItem | undefined {
   const by = channelIn(lockup);
   return {
     kind,
-    id: opened?.id ?? (kind === 'playlist' ? `VL${id}` : id),
+    id:
+      opened?.kind === kind ? opened.id : kind === 'playlist' ? `VL${id}` : id,
     title,
     lines: linesOf(
       at(meta, 'metadata', 'contentMetadataViewModel', 'metadataRows')
@@ -275,6 +276,22 @@ function linesOf(rows: unknown): string[] {
   const all = list(rows)
     .map((row) =>
       list(at(row, 'metadataParts'))
+        // Words that only open the playlist, as the card itself does.
+        .filter(
+          (part) =>
+            !string(
+              at(
+                part,
+                'text',
+                'commandRuns',
+                0,
+                'onTap',
+                'innertubeCommand',
+                'browseEndpoint',
+                'browseId'
+              )
+            )?.startsWith('VL')
+        )
         .map((part) => {
           const text = string(at(part, 'text', 'content'))?.trim();
           // Its views are only a number beside a play sign.

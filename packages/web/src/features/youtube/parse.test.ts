@@ -728,3 +728,58 @@ it('reads suggestions, and nothing from a page of anything else', () => {
   ).toEqual(['linear actuator', 'linear algebra']);
   expect(parseSuggestions('<html>')).toEqual([]);
 });
+
+it("takes a channel's playlist for one, though the website's plays at once", () => {
+  const page = parsePage({
+    contents: [
+      {
+        lockupViewModel: {
+          contentId: 'PLone',
+          contentType: 'LOCKUP_CONTENT_TYPE_PLAYLIST',
+          metadata: {
+            lockupMetadataViewModel: {
+              title: { content: 'Puzzles' },
+              metadata: {
+                contentMetadataViewModel: {
+                  metadataRows: [
+                    { metadataParts: [{ text: { content: 'Playlist' } }] },
+                    {
+                      metadataParts: [
+                        {
+                          text: {
+                            content: 'View full playlist',
+                            commandRuns: [
+                              {
+                                onTap: {
+                                  innertubeCommand: {
+                                    browseEndpoint: { browseId: 'VLPLone' },
+                                  },
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          rendererContext: {
+            commandContext: {
+              onTap: {
+                innertubeCommand: {
+                  watchEndpoint: { videoId: 'first', playlistId: 'PLone' },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+  expect(page.rows[0].items).toEqual([
+    { kind: 'playlist', id: 'VLPLone', title: 'Puzzles', lines: ['Playlist'] },
+  ]);
+});
