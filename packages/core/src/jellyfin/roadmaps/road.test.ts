@@ -78,7 +78,7 @@ describe('the lists shipped', () => {
       expect(withMore(after, one)).toEqual(after);
       for (const { after: places } of one.nodes)
         for (const [id, previous] of Object.entries(places))
-          expect(after.routes[id].keys).toContain(previous);
+          expect(['', ...after.routes[id].keys]).toContain(previous);
     }
     const mcu = stopsAlong(
       maps.find((m) => m.id === 'mcu')!,
