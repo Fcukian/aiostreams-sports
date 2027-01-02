@@ -97,6 +97,26 @@ describe('the lists shipped', () => {
 });
 
 describe('stateOf', () => {
+  it('forget a film marked unwatched, whichever of its ids holds the mark', () => {
+    const mark = { played: false, at: 5 };
+    const of = (...rows: SeenRow[]) =>
+      stateOf(film(5), seenFrom(rows), undefined).state;
+    const played = row({ ids: ['tmdb:5'], at: 2 });
+    expect(of(played)).toBe('seen');
+    expect(of(played, row({ ids: ['tt5'], ...mark }))).toBe('none');
+    expect(of(row({ ids: ['tt5'], ...mark }), played)).toBe('none');
+    // Watched again since.
+    expect(
+      of(row({ ids: ['tt5'], ...mark }), row({ ids: ['tmdb:5'], at: 9 }))
+    ).toBe('seen');
+    const ep = (over: Partial<SeenRow>) => episode(1, 1, over);
+    const left = seenFrom([
+      ep({ at: 2 }),
+      ep({ ids: ['tvdb:9', 'tt9'], ...mark }),
+      episode(1, 2),
+    ]);
+    expect([...left.shows.get('tt9')!.episodes.keys()]).toEqual(['1:2']);
+  });
   it('knows a film by any of its ids', () => {
     const seen = seenFrom([row({ ids: ['tmdb:5'] })]);
     expect(stateOf(film(5), seen, undefined).state).toBe('seen');

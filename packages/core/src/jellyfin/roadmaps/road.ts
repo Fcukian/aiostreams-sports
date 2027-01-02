@@ -171,6 +171,7 @@ export interface SeenRow {
   played: boolean;
   positionMs: number;
   durationMs: number;
+  /** When it was last watched, or marked unwatched with neither `played` nor a position. */
   at: number;
 }
 
@@ -183,16 +184,39 @@ interface SeenShow {
 export interface Seen {
   films: Map<string, SeenRow>;
   shows: Map<string, SeenShow>;
+  /** When each film id was last marked unwatched. */
+  unwatched: Map<string, number>;
 }
 
 const place = (season: number, episode: number) => `${season}:${episode}`;
 
 export function seenFrom(rows: Iterable<SeenRow>): Seen {
-  const seen: Seen = { films: new Map(), shows: new Map() };
+  const seen: Seen = {
+    films: new Map(),
+    shows: new Map(),
+    unwatched: new Map(),
+  };
+  const all = [...rows];
+  // The history can hold a title under several ids, and a mark is made on one.
+  const unwatched = new Map<string, number>();
+  const nameOf = (id: string, row: SeenRow) =>
+    row.kind === 'movie'
+      ? id
+      : `${id}|${place(row.season ?? 1, row.episode ?? 0)}`;
+  for (const row of all) {
+    if (row.played || row.positionMs) continue;
+    for (const id of row.ids) {
+      const name = nameOf(id, row);
+      unwatched.set(name, Math.max(row.at, unwatched.get(name) ?? 0));
+      if (row.kind === 'movie') seen.unwatched.set(id, unwatched.get(name)!);
+    }
+  }
   const newer = (had: SeenRow | undefined, row: SeenRow) =>
     !had || (row.played && !had.played) || row.at > had.at;
-  for (const row of rows) {
+  for (const row of all) {
     if (!row.played && !row.positionMs) continue;
+    if (row.ids.some((id) => (unwatched.get(nameOf(id, row)) ?? 0) > row.at))
+      continue;
     if (row.kind === 'movie') {
       for (const id of row.ids)
         if (newer(seen.films.get(id), row)) seen.films.set(id, row);
@@ -264,7 +288,11 @@ export function stateOf(
 ): StopState {
   if (stop.due) return { state: 'soon', share: 0, at: 0 };
   if (stop.type === 'movie') {
-    const rows = idsOf(stop).flatMap((id) => seen.films.get(id) ?? []);
+    const ids = idsOf(stop);
+    const since = Math.max(0, ...ids.map((id) => seen.unwatched.get(id) ?? 0));
+    const rows = ids
+      .flatMap((id) => seen.films.get(id) ?? [])
+      .filter((r) => r.at >= since);
     const row = rows.find((r) => r.played) ?? rows[0];
     if (!row) return { state: 'none', share: 0, at: 0 };
     if (row.played) return { state: 'seen', share: 1, at: row.at };

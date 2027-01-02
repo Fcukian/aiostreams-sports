@@ -141,6 +141,7 @@ export class LocalWatchStateProvider implements WatchStateProvider {
         });
       case 'unplayed':
         this.pending.delete(key);
+        await this.unplaySpellings(scope, event.identity);
         return this.write(scope, event.identity, {
           played: false,
           positionMs: 0,
@@ -169,6 +170,17 @@ export class LocalWatchStateProvider implements WatchStateProvider {
           likes: event.likes,
           snapshot: event.snapshot,
         });
+    }
+  }
+
+  /** The latest spelling speaks for a title, and it need not be the one marked. */
+  private async unplaySpellings(scope: WatchScope, identity: WatchIdentity) {
+    const keys = [identity.itemKey, identity.matchKey].filter(
+      (key): key is string => !!key
+    );
+    for (const row of await WatchStateRepository.getSpellings(scope, keys)) {
+      if ((row.played || row.positionMs) && row.itemKey !== identity.itemKey)
+        await this.write(scope, row, { played: false, positionMs: 0 });
     }
   }
 

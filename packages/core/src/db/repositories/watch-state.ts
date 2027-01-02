@@ -688,7 +688,10 @@ export class WatchStateRepository {
     return filterKinds(rows.map(toRow), kinds);
   }
 
-  /** Every film and episode played or part played, without what else is kept of each. */
+  /**
+   * Every film and episode played or part played, without what else is kept of
+   * each, and those marked unwatched since, with `sortAt` when they were.
+   */
   static async listSeen(
     scope: WatchScope
   ): Promise<
@@ -719,10 +722,14 @@ export class WatchStateRepository {
       sort_at: number | string;
     }>(
       sql`SELECT kind, media_type, base_id, match_key, season, episode,
-                 played, position_ms, duration_ms, sort_at
+                 played, position_ms, duration_ms,
+                 CASE WHEN played = 1 OR position_ms > 0
+                      THEN sort_at ELSE updated_at END AS sort_at
             FROM watch_state
            WHERE uuid = ${scope.uuid} AND persona = ${scope.profile}
-             AND (played = 1 OR position_ms > 0)
+             -- One never played is only here for a mark, unless it holds something else.
+             AND (played = 1 OR position_ms > 0 OR last_played_at IS NOT NULL
+                  OR NOT ${KEPT})
              AND kind IN ('movie', 'episode')`
     );
     return rows.map((r) => ({
