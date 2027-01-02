@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import more from './more.json' with { type: 'json' };
 import packs from './packs.json' with { type: 'json' };
 import {
   along,
   namesake,
   orderOf,
+  readMore,
   readRoadMaps,
   seenFrom,
   stateOf,
   stopsAlong,
+  withMore,
   type RoadStop,
   type SeenRow,
 } from './road.js';
@@ -42,7 +45,14 @@ const episode = (season: number, number: number, over: Partial<SeenRow> = {}) =>
   row({ ids: ['tt9'], kind: 'episode', season, episode: number, ...over });
 
 describe('the lists shipped', () => {
-  const maps = readRoadMaps(packs);
+  const extra = readMore(more);
+  const plain = readRoadMaps(packs);
+  const maps = plain.map((map) =>
+    withMore(
+      map,
+      extra.find((m) => m.id === map.id)
+    )
+  );
   it('all read, under ids of their own', () => {
     expect(maps).toHaveLength(packs.length);
     expect(new Set(maps.map((m) => m.id)).size).toBe(maps.length);
@@ -59,6 +69,37 @@ describe('the lists shipped', () => {
           `${map.id} ${node.key}`
         ).toBeTruthy();
     }
+  });
+  it('are filled in where their source leaves titles out, once', () => {
+    for (const one of extra) {
+      const before = plain.find((m) => m.id === one.id)!;
+      const after = withMore(before, one);
+      expect(after.nodes.length).toBe(before.nodes.length + one.nodes.length);
+      expect(withMore(after, one)).toEqual(after);
+      for (const { after: places } of one.nodes)
+        for (const [id, previous] of Object.entries(places))
+          expect(after.routes[id].keys).toContain(previous);
+    }
+    const mcu = stopsAlong(
+      maps.find((m) => m.id === 'mcu')!,
+      'release',
+      Date.UTC(2027, 0, 2)
+    );
+    expect(mcu.find((s) => s.key === 'daredevil-born-again-s3')!.due).toBe(
+      Date.UTC(2027, 2, 1)
+    );
+    const evil = maps.find((m) => m.id === 'evil-dead')!;
+    expect(stopsAlong(evil, 'release', NOW).at(-2)!.title).toBe(
+      'Evil Dead Burn'
+    );
+  });
+  it('name a logo they have', () => {
+    for (const { id, logo, nodes } of maps)
+      if (logo)
+        expect(
+          nodes.map((n) => n.key),
+          id
+        ).toContain(logo);
   });
   it('end on a finale that is not out yet', () => {
     const mcu = maps.find((m) => m.id === 'mcu')!;

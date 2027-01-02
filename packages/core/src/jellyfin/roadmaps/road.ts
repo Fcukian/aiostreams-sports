@@ -42,6 +42,8 @@ export const RoadMapSchema = z.object({
     accent: z.string().regex(/^#[0-9a-fA-F]{6}$/),
     emblem: z.string().max(60).optional(),
   }),
+  /** The key of the title whose logo does for all of it, where none has its name. */
+  logo: z.string().optional(),
   /** What the franchise is heading for, which may not be out yet. */
   finale: z
     .object({
@@ -72,6 +74,63 @@ export function readRoadMaps(raw: unknown): RoadMap[] {
     const read = RoadMapSchema.safeParse(entry);
     return read.success && read.data.routes.release ? [read.data] : [];
   });
+}
+
+const MoreSchema = z.object({
+  id: z.string(),
+  logo: z.string().optional(),
+  category: z.string().optional(),
+  /** When stops come out that are listed by their year alone. */
+  dates: z.record(z.string(), z.string()).default({}),
+  nodes: z
+    .array(
+      StopSchema.extend({
+        /** By order, the key of the stop it follows; empty for the start. */
+        after: z.record(z.string(), z.string()),
+      })
+    )
+    .default([]),
+});
+export type More = z.infer<typeof MoreSchema>;
+
+export const readMore = (raw: unknown): More[] =>
+  z.array(MoreSchema).parse(raw);
+
+const sameTitle = (a: RoadStop, b: RoadStop) =>
+  a.type === b.type &&
+  ((!!a.imdb && a.imdb === b.imdb) || (!!a.tmdb && a.tmdb === b.tmdb)) &&
+  (!a.seasons || !b.seasons || a.seasons.some((s) => b.seasons!.includes(s)));
+
+/** A list with what it leaves out, until it has those titles itself. */
+export function withMore(map: RoadMap, more: More | undefined): RoadMap {
+  if (!more) return map;
+  const nodes: RoadStop[] = map.nodes.map((node) => ({
+    ...node,
+    releaseDate: node.releaseDate ?? more.dates[node.key],
+  }));
+  const routes = Object.fromEntries(
+    Object.entries(map.routes).map(([id, { name, keys }]) => [
+      id,
+      { name, keys: [...keys] },
+    ])
+  );
+  for (const { after, ...stop } of more.nodes) {
+    if (nodes.some((n) => n.key === stop.key || sameTitle(n, stop))) continue;
+    nodes.push(stop);
+    for (const [id, previous] of Object.entries(after)) {
+      if (!Object.hasOwn(routes, id)) continue;
+      const { keys } = routes[id];
+      const at = keys.indexOf(previous);
+      keys.splice(previous && at < 0 ? keys.length : at + 1, 0, stop.key);
+    }
+  }
+  return {
+    ...map,
+    category: more.category ?? map.category,
+    logo: map.logo ?? more.logo,
+    nodes,
+    routes,
+  };
 }
 
 const FINALE = 'finale';
@@ -116,6 +175,7 @@ const bare = (text: string) =>
 
 /** The title with the franchise's own name, whose logo does for all of it. */
 export const namesake = (map: RoadMap): string | undefined =>
+  map.nodes.find((node) => node.key === map.logo)?.key ??
   map.nodes.find((node) => bare(node.title) === bare(map.name))?.key;
 
 /** The stops along one of a map's orders, as `orderOf` picks it. */

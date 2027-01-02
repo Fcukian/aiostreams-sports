@@ -11,3 +11,6 @@
 The emblems in `packages/web/src/features/road-maps/emblems.json` are from
 [game-icons.net](https://game-icons.net) by Lorc, Delapouite and contributors,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
+`more.json` holds the titles those watch orders leave out, and whose logo each
+franchise goes by. It is put on top of them each time they are read.

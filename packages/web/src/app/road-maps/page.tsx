@@ -21,6 +21,9 @@ function sections(roads: RoadCard[]) {
     { id: 'superheroes', name: t`Superheroes` },
     { id: 'sci-fi', name: t`Science fiction` },
     { id: 'fantasy', name: t`Fantasy` },
+    { id: 'action', name: t`Action and adventure` },
+    { id: 'family', name: t`Family` },
+    { id: 'comedy', name: t`Comedy` },
     { id: 'horror', name: t`Horror` },
   ];
   const others = rest.filter(

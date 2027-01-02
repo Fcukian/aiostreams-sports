@@ -202,10 +202,16 @@ export function partOf(stop: StopCard): string {
 export const stopName = (stop: StopCard) =>
   [stop.Title, partOf(stop)].filter(Boolean).join(' · ');
 
-export const dueDate = (iso: string) =>
-  dateFormat({ day: 'numeric', month: 'short', year: 'numeric' }).format(
-    new Date(iso)
-  );
+/** A list without the day has the first of the month, and one without that either the year's. */
+export function dueDate(iso: string) {
+  const date = new Date(iso);
+  const first = date.getUTCDate() === 1;
+  return dateFormat({
+    day: first ? undefined : 'numeric',
+    month: first && !date.getUTCMonth() ? undefined : 'short',
+    year: 'numeric',
+  }).format(date);
+}
 
 /** Where the user is with a stop, in a few words. */
 export function stopState(stop: Stop): string {

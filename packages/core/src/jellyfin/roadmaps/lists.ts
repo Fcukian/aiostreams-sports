@@ -7,7 +7,8 @@ import { config as appConfig } from '../../config/index.js';
 import { createLogger } from '../../logging/logger.js';
 import { getDataFolder, makeRequest } from '../../utils/index.js';
 import bundled from './packs.json' with { type: 'json' };
-import { readRoadMaps, type RoadMap } from './road.js';
+import more from './more.json' with { type: 'json' };
+import { readMore, readRoadMaps, withMore, type RoadMap } from './road.js';
 
 const logger = createLogger('jellyfin');
 
@@ -16,6 +17,10 @@ const SOURCE =
   'https://raw.githubusercontent.com/tjklint/jellyfin-doomsday/gh-pages/packs/';
 const MOST_LISTS = 300;
 const MOST_BYTES = 2_000_000;
+
+const MORE = new Map(readMore(more).map((one) => [one.id, one]));
+const filled = (maps: RoadMap[]) =>
+  maps.map((map) => withMore(map, MORE.get(map.id)));
 
 interface Listed {
   id?: unknown;
@@ -40,7 +45,7 @@ async function read(file: string): Promise<string> {
 /** The franchise lists: those shipped with the server, with newer copies read daily. */
 export class RoadMapLists extends BaseDataset {
   private static instance: RoadMapLists;
-  private maps: RoadMap[] = readRoadMaps(bundled);
+  private maps: RoadMap[] = filled(readRoadMaps(bundled));
 
   private constructor() {
     super({
@@ -116,9 +121,9 @@ export class RoadMapLists extends BaseDataset {
   protected async reloadDataFromFile(): Promise<void> {
     const stored = await this.stored();
     const ids = new Set(stored.map((map) => map.id));
-    this.maps = [
+    this.maps = filled([
       ...stored,
       ...readRoadMaps(bundled).filter((map) => !ids.has(map.id)),
-    ];
+    ]);
   }
 }
