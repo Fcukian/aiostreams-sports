@@ -48,7 +48,7 @@ Every film and show of a franchise as a road, coloured in as you watch.
 
 | | |
 |:--|:--|
-| **80 franchises** | With their spin-offs, from Marvel, Star Wars and Star Trek to NCIS, Yellowstone and Planet of the Apes |
+| **202 franchises** | With their spin-offs, from Marvel, Star Wars and Star Trek to Toy Story, Scream, Rambo, Paddington and NCIS |
 | **Choice of order** | Story order where there is one, release order, and others such as "Road to Secret Wars" |
 | **Your progress** | From each profile's own watch history, down to the season and episode |
 | **Carries on** | Opens where you are, and passes over anything you chose to skip |
