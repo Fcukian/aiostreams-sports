@@ -69,7 +69,7 @@ const UNLIMITED = /^\/system\/info\/public$/i;
 const LOGIN_LIKE =
   /^\/(users\/authenticatebyname|users\/authenticatewithquickconnect|quickconnect\/(authorize|initiate))$/i;
 const IMAGE_LIKE =
-  /^\/(items\/[^/]+\/images|persons\/[^/]+\/images|userimage|users\/[^/]+\/images|images\/general)(\/|$)/i;
+  /^\/(items\/[^/]+\/images|persons\/[^/]+\/images|userimage|users\/[^/]+\/images|images\/general|aiostreams\/roadmaps\/[^/]+\/(logo|items))(\/|$)/i;
 const STREAM_LIKE = /^\/items\/[^/]+\/(playbackinfo|mediasources)$/i;
 /* Routes whose bodies are worth revalidating rather than re-sending. */
 const CACHEABLE =

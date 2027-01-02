@@ -7,7 +7,6 @@ import { useEpisodesOf, useKey } from '@/lib/jellyfin/queries';
 import { useFeature } from '@/lib/jellyfin/server-info';
 import { useSession } from '@/lib/jellyfin/session';
 import type { BaseItemDto } from '@/lib/jellyfin/types';
-import { logoUrl } from '@/lib/artwork/urls';
 import { kept, useKept } from '@/lib/kept';
 import { toast } from '@/lib/toast';
 import {
@@ -68,13 +67,15 @@ export function useRoads(enabled = true) {
     queryKey: [...useKey(), 'road-maps', orders],
     meta: { cache: 'home' },
     queryFn: () =>
-      client.get<{ Items: RoadCard[]; Reading: boolean }>(
+      client.get<{ Items: RoadCard[]; Reading: boolean; Filling?: boolean }>(
         '/AIOStreams/RoadMaps',
         orders ? { Orders: orders } : undefined
       ),
     enabled,
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => again(query.state.data),
+    // The server fetches logos once, the first time the franchises are shown.
+    refetchInterval: ({ state: { data } }) =>
+      again(data) || (data?.Filling ? 10_000 : false),
   });
 }
 
@@ -95,23 +96,10 @@ export function useRoad(id: string) {
   });
 }
 
-/** The franchise's logo, from the title that has its name; none while it isn't `near`. */
-export function useRoadLogo(road: RoadCard, near: boolean): string | null {
+/** The franchise's logo, which the server holds; none where it has none. */
+export function useRoadLogo({ Id: id, LogoTag: tag }: RoadCard) {
   const { client } = useSession();
-  const { Id: id, Logo: stop } = road;
-  const found = useQuery({
-    queryKey: [...useKey(), 'road-map-items', id, stop],
-    meta: { cache: 'titles' },
-    queryFn: () =>
-      client.get<{ Items: Record<string, BaseItemDto> }>(
-        `/AIOStreams/RoadMaps/${id}/Items`,
-        { Keys: stop! }
-      ),
-    enabled: near && !!stop,
-    staleTime: 24 * 60 * 60_000,
-  });
-  const item = stop && found.data?.Items[stop];
-  return item ? logoUrl(client, item, { maxWidth: 320 }) : null;
+  return tag ? client.url(`/AIOStreams/RoadMaps/${id}/Logo`, { tag }) : null;
 }
 
 const AT_A_TIME = 8;

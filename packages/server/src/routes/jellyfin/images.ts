@@ -159,7 +159,7 @@ const POSTER_CACHE =
  * The smallest rendition at least `width` wide, for hosts whose URLs name
  * one, and never larger than the URL already asks for.
  */
-function sized(url: string, width: number): string {
+export function sized(url: string, width: number): string {
   const cached = POSTER_CACHE.exec(url);
   if (cached) {
     const [, prefix, scheme, slashes, rest] = cached;

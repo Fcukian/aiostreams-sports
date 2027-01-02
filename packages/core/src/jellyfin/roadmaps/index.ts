@@ -1,4 +1,5 @@
 export { RoadMapLists } from './lists.js';
+export { RoadMapLogos } from './logos.js';
 export {
   along,
   idsOf,

@@ -27,8 +27,8 @@ export interface RoadCard {
   Popularity: number;
   Accent: string;
   Emblem?: string;
-  /** The title whose logo is the franchise's own, by its key. */
-  Logo?: string;
+  /** What names the server's copy of its logo, where it has one. */
+  LogoTag?: string;
   Seen: number;
   Of: number;
   State: 'start' | 'continue' | 'next' | 'done';

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  decodeImageTag,
   airedEpisodeRefs,
   along,
   idsOf,
@@ -8,6 +9,7 @@ import {
   orderOf,
   rememberedShowEpisodes,
   RoadMapLists,
+  RoadMapLogos,
   seenFrom,
   showEpisodesOf,
   startedShow,
@@ -24,6 +26,7 @@ import {
 } from '@aiostreams/core';
 import { jf, param, qs, type JellyfinRequestContext } from './context.js';
 import { refreshWatchState } from './handoff.js';
+import { sized } from './images.js';
 import { itemsFromPreviews } from './items.js';
 import { getMeta } from './resolve.js';
 
@@ -33,6 +36,7 @@ const AT_ONCE = 6;
 /** How long an answer waits on shows' episodes before it goes without some. */
 const PATIENCE_MS = 2_500;
 const MOST_ITEMS = 30;
+const LOGO_WIDTH = 500;
 
 /** Runs `job` on each, a few at a time. */
 async function each<T, R>(list: T[], job: (one: T) => Promise<R>) {
@@ -197,13 +201,20 @@ router.get(
       roads.flatMap((road) => road.stops),
       seen
     );
+    const logos = RoadMapLogos.getInstance();
+    const filling = await logos.fill(maps, (map, stop) =>
+      logoOf(ctx, map, stop)
+    );
+    const tags = await logos.tags(maps);
     res.json({
       Reading: reading,
+      Filling: filling,
       Items: roads.map(({ map, stops }) => {
         const road = along(statesOf(stops, seen, aired));
         const next = stops[road.next];
         return {
           ...cardOf(map),
+          LogoTag: tags.get(map.id),
           Seen: road.seen,
           Of: road.of,
           State: road.state,
@@ -214,6 +225,25 @@ router.get(
     });
   })
 );
+
+/** Where the logo is of the title a franchise goes by, as the user's metadata has it. */
+async function logoOf(
+  ctx: JellyfinRequestContext,
+  map: RoadMap,
+  key: string
+): Promise<string | null> {
+  const stop = map.nodes.find((node) => node.key === key)!;
+  const page = await titlePage(
+    await ctx.engine(),
+    stop.type === 'tv' ? 'series' : 'movie',
+    idsOf(stop)
+  );
+  if (!page) throw new Error('no title');
+  const [item] = await itemsFromPreviews(ctx, [page]);
+  const tags = item?.ImageTags as { Logo?: string } | undefined;
+  const url = tags?.Logo ? decodeImageTag(tags.Logo) : null;
+  return url && sized(url, LOGO_WIDTH);
+}
 
 const mapOf = (id: string) =>
   RoadMapLists.getInstance()
@@ -262,6 +292,28 @@ router.get(
     });
   })
 );
+
+/** A franchise's logo as it is held here; a page asks for pictures without saying who it is. */
+router.get('/AIOStreams/RoadMaps/:id/Logo', (req, res, next) => {
+  const map = mapOf(param(req, 'id'));
+  (map ? RoadMapLogos.getInstance().read(map.id) : Promise.resolve(null))
+    .then((logo) => {
+      if (!logo) {
+        res.status(404).end();
+        return;
+      }
+      res.set({
+        'Content-Type': logo.type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        // An SVG opened by itself is a page, which could hold a script.
+        'Content-Security-Policy':
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      });
+      res.send(logo.body);
+    })
+    .catch(next);
+});
 
 /** The titles behind some of a road's stops, by their keys. */
 router.get(

@@ -17,21 +17,6 @@ function whereTo(road: RoadCard): string {
   return t`Starts with: ${title}`;
 }
 
-/** True from when it first comes near the screen. */
-function useNear(ref: React.RefObject<HTMLElement | null>): boolean {
-  const [near, setNear] = React.useState(false);
-  React.useEffect(() => {
-    if (near || !ref.current) return;
-    const seen = new IntersectionObserver(
-      (entries) => entries.some((e) => e.isIntersecting) && setNear(true),
-      { rootMargin: '300px' }
-    );
-    seen.observe(ref.current);
-    return () => seen.disconnect();
-  }, [near, ref]);
-  return near;
-}
-
 /** A franchise as a poster, and how far along its road the user is. */
 export function RoadTile({
   road,
@@ -44,14 +29,12 @@ export function RoadTile({
   picked?: boolean;
 }) {
   const { Accent: accent, Seen: seen, Of: of, Name: name } = road;
-  const button = React.useRef<HTMLButtonElement>(null);
-  const logo = useRoadLogo(road, useNear(button));
+  const logo = useRoadLogo(road);
   const [broken, setBroken] = React.useState<string>();
   const share = of ? (100 * seen) / of : 0;
   const bright = light(accent);
   return (
     <button
-      ref={button}
       type="button"
       data-ui="road-card"
       data-state={road.State}
@@ -66,7 +49,7 @@ export function RoadTile({
     >
       <span
         data-focus-frame
-        className="relative block aspect-[2/3] w-full overflow-hidden rounded-xl ring-1 ring-white/10"
+        className="relative block aspect-[2/3] w-full overflow-hidden [content-visibility:auto] rounded-xl ring-1 ring-white/10"
         style={{
           // eslint-disable-next-line lingui/no-unlocalized-strings -- CSS
           background: `radial-gradient(circle at 50% 18%, ${shade(accent, 0.62)}, ${shade(accent, 0.12)} 68%)`,
@@ -80,6 +63,7 @@ export function RoadTile({
             <CachedImage
               src={logo}
               alt=""
+              loading="lazy"
               onError={() => setBroken(logo)}
               className="max-h-full max-w-full object-contain"
             />

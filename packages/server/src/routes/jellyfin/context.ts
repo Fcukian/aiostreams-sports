@@ -328,6 +328,7 @@ export function bodyField(req: Request, name: string): unknown {
 
 /** Routes that must answer without a credential (clients send none). */
 const ANONYMOUS_OK = [
+  /^\/aiostreams\/roadmaps\/[a-z0-9-]+\/logo$/i,
   /^\/system\/info\/public$/i,
   /^\/system\/ping$/i,
   /^\/system\/endpoint$/i,
